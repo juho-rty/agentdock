@@ -4,8 +4,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-// Squirrel.Mac rejects every update to an ad-hoc signed build (no stable designated requirement).
-// For those builds a detached helper waits for the app to exit, unpacks the zip electron-updater
+// Squirrel.Mac rejects every update to an ad-hoc signed build (no stable designated requirement),
+// and a build sealed with AgentDock's self-signed release certificate has no trusted chain for it
+// to check either. For those builds a detached helper waits for the app to exit, unpacks the zip electron-updater
 // already downloaded and verified, swaps the bundle, and relaunches it.
 
 /** `/X/AgentDock.app/Contents/MacOS/AgentDock` → `/X/AgentDock.app`, or null outside a bundle. */
@@ -14,15 +15,20 @@ export function appBundlePathFromExecPath(execPath: string): string | null {
   return match?.[1] ?? null;
 }
 
-/** True when `codesign -dv` reports an ad-hoc signature (or no signature at all). */
+/**
+ * True when `codesign -dvv` reports an ad-hoc signature, no signature at all, or AgentDock's own
+ * self-signed release certificate.
+ */
 export function isAdHocSignature(codesignOutput: string): boolean {
   return (
-    /^Signature=adhoc$/m.test(codesignOutput) || /code object is not signed/.test(codesignOutput)
+    /^Signature=adhoc$/m.test(codesignOutput) ||
+    /code object is not signed/.test(codesignOutput) ||
+    /^Authority=AgentDock Code Signing$/m.test(codesignOutput)
   );
 }
 
 function isAdHocSignedBundle(bundlePath: string): boolean {
-  const result = NodeChildProcess.spawnSync("/usr/bin/codesign", ["-dv", bundlePath], {
+  const result = NodeChildProcess.spawnSync("/usr/bin/codesign", ["-dvv", bundlePath], {
     encoding: "utf8",
   });
   return isAdHocSignature(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);

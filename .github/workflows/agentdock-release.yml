@@ -73,6 +73,31 @@ jobs:
         shell: bash
         run: cargo ${{ matrix.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust_target }}"
 
+      # Seal the macOS app with the same self-signed certificate every release, so macOS keeps
+      # Local Network, folder and keychain grants across updates (scripts/mac-after-pack.ts).
+      - name: Import macOS signing certificate
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          CERT_P12: ${{ secrets.AGENTDOCK_MAC_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.AGENTDOCK_MAC_CERT_PASSWORD }}
+        run: |
+          if [[ -z "$CERT_P12" ]]; then
+            echo "::warning::AGENTDOCK_MAC_CERT_P12 is not set; sealing ad-hoc."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/agentdock-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/agentdock-signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/agentdock-signing.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+          rm -f "$RUNNER_TEMP/agentdock-signing.p12"
+          echo "AGENTDOCK_MAC_SIGN_IDENTITY=AgentDock Code Signing" >> "$GITHUB_ENV"
+          echo "AGENTDOCK_MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
       - name: Build desktop artifact
         shell: bash
         env:
@@ -81,7 +106,7 @@ jobs:
           # repo for updates. scripts/agentdock-publish-release.sh copies each
           # release there.
           T3CODE_DESKTOP_UPDATE_REPOSITORY: juho-rty/agentdock-releases
-          # Unsigned: macOS asks users to approve the app once (right-click > Open).
+          # No Apple certificate: macOS asks users to approve the app once (right-click > Open).
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           vp run dist:desktop:artifact \

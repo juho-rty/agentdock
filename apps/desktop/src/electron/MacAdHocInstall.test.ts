@@ -28,6 +28,14 @@ describe("isAdHocSignature", () => {
     expect(isAdHocSignature("/X.app: code object is not signed at all")).toBe(true);
   });
 
+  it("swaps builds sealed with AgentDock's self-signed release certificate", () => {
+    expect(
+      isAdHocSignature(
+        "Signature size=1187\nAuthority=AgentDock Code Signing\nTeamIdentifier=not set",
+      ),
+    ).toBe(true);
+  });
+
   it("leaves Developer ID builds to Squirrel.Mac", () => {
     expect(
       isAdHocSignature(

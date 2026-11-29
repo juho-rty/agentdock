@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { adHocSealArgs, rewriteExecutableUuid, uuidOffsets } from "./mac-after-pack.ts";
+import { adHocSealArgs, rewriteExecutableUuid, sealArgs, uuidOffsets } from "./mac-after-pack.ts";
 
 function thinMachO(uuid: Buffer): Buffer {
   const buffer = Buffer.alloc(32 + 16 + 24);
@@ -49,6 +49,29 @@ describe("adHocSealArgs", () => {
       "--deep",
       "--sign",
       "-",
+      "/out/AgentDock.app",
+    ]);
+  });
+});
+
+describe("sealArgs", () => {
+  it("seals ad-hoc when no signing identity is configured", () => {
+    expect(sealArgs("/out/AgentDock.app", {})).toEqual(adHocSealArgs("/out/AgentDock.app"));
+  });
+
+  it("seals with the release certificate from its keychain so updates keep macOS grants", () => {
+    expect(
+      sealArgs("/out/AgentDock.app", {
+        AGENTDOCK_MAC_SIGN_IDENTITY: "AgentDock Code Signing",
+        AGENTDOCK_MAC_SIGN_KEYCHAIN: "/tmp/ci.keychain-db",
+      }),
+    ).toEqual([
+      "--force",
+      "--deep",
+      "--sign",
+      "AgentDock Code Signing",
+      "--keychain",
+      "/tmp/ci.keychain-db",
       "/out/AgentDock.app",
     ]);
   });

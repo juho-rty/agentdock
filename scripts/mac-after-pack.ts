@@ -69,6 +69,27 @@ export function adHocSealArgs(appPath: string): ReadonlyArray<string> {
   return ["--force", "--deep", "--sign", "-", appPath];
 }
 
+// An ad-hoc signature changes with every build, so macOS treats each update as a new app and asks
+// for Local Network, folder and keychain access again. Sealing with the same self-signed
+// certificate every release gives a designated requirement (bundle id + certificate) that stays
+// the same, so those grants carry over. CI imports the certificate into its own keychain.
+export function sealArgs(
+  appPath: string,
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  const identity = env.AGENTDOCK_MAC_SIGN_IDENTITY;
+  if (!identity) return adHocSealArgs(appPath);
+  const keychain = env.AGENTDOCK_MAC_SIGN_KEYCHAIN;
+  return [
+    "--force",
+    "--deep",
+    "--sign",
+    identity,
+    ...(keychain ? ["--keychain", keychain] : []),
+    appPath,
+  ];
+}
+
 export default async function afterPack(context: AfterPackContext): Promise<void> {
   await prepareServerCompileCache(context);
   if (context.electronPlatformName !== "darwin") return;
@@ -82,5 +103,7 @@ export default async function afterPack(context: AfterPackContext): Promise<void
   NodeFS.writeFileSync(executable, binary);
   // Signed builds are sealed by electron-builder's own signing step after this hook.
   if (process.env.CSC_IDENTITY_AUTO_DISCOVERY !== "false") return;
-  NodeChildProcess.execFileSync("codesign", [...adHocSealArgs(appPath)], { stdio: "inherit" });
+  NodeChildProcess.execFileSync("codesign", [...sealArgs(appPath, process.env)], {
+    stdio: "inherit",
+  });
 }
