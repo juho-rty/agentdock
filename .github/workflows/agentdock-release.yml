@@ -95,7 +95,14 @@ jobs:
           security import "$RUNNER_TEMP/agentdock-signing.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
           rm -f "$RUNNER_TEMP/agentdock-signing.p12"
-          echo "AGENTDOCK_MAC_SIGN_IDENTITY=AgentDock Code Signing" >> "$GITHUB_ENV"
+          # codesign looks up the identity's certificate through the search list, not --keychain alone.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -p codesigning "$keychain" | awk '/"AgentDock Code Signing"/ { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            echo "::error::AgentDock Code Signing identity not found after import."
+            exit 1
+          fi
+          echo "AGENTDOCK_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "AGENTDOCK_MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
       - name: Build desktop artifact
