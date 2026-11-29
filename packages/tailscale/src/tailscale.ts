@@ -480,7 +480,17 @@ export const ensureTailscaleServe = Effect.fn("tailscale.ensureTailscaleServe")(
   }
   const servePort = input.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT;
   const localHost = input.localHost ?? "127.0.0.1";
-  const args = ["serve", "--bg", `--https=${servePort}`, `http://${localHost}:${input.localPort}`];
+  // `tailscale serve` on a port Funnel publishes turns Funnel off, which cuts every client that
+  // reaches this server over the public internet, so a funneled port is set again with `funnel`.
+  const funneled = yield* readTailscaleFunnelPorts.pipe(
+    Effect.orElseSucceed(() => new Set<number>()),
+  );
+  const args = [
+    funneled.has(servePort) ? "funnel" : "serve",
+    "--bg",
+    `--https=${servePort}`,
+    `http://${localHost}:${input.localPort}`,
+  ];
   return yield* runTailscaleCommand(args, TAILSCALE_SERVE_TIMEOUT);
 });
 
@@ -555,6 +565,8 @@ const TailscaleServeStatusJson = Schema.Struct({
   // A Tailscale Service's routes, and those of each `tailscale serve` still running in the foreground.
   Services: Schema.optional(Schema.Record(Schema.String, TailscaleServeConfigJson)),
   Foreground: Schema.optional(Schema.Record(Schema.String, TailscaleServeConfigJson)),
+  // `host:port` keys that Funnel also publishes to the public internet.
+  AllowFunnel: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
 });
 // A node without any Serve configuration prints `null`.
 const decodeTailscaleServeStatusJson = Schema.decodeUnknownOption(
@@ -671,6 +683,34 @@ export const parseTailscaleServeRoutesTo = (
     ),
   ];
 };
+
+/** The Serve ports that Funnel also publishes, or undefined when the status cannot be read. */
+export const parseTailscaleFunnelPorts = (
+  rawServeStatusJson: string,
+): ReadonlySet<number> | undefined => {
+  const status = decodeTailscaleServeStatusJson(rawServeStatusJson);
+  if (Option.isNone(status)) return undefined;
+  return new Set(
+    Object.entries(status.value?.AllowFunnel ?? {}).flatMap(([hostPort, on]) => {
+      const port = Number(hostPort.slice(hostPort.lastIndexOf(":") + 1));
+      return on && Number.isInteger(port) ? [port] : [];
+    }),
+  );
+};
+
+/** The Serve ports on this machine that Funnel also publishes. */
+export const readTailscaleFunnelPorts = readTailscaleOutput("serve", [
+  "serve",
+  "status",
+  "--json",
+]).pipe(
+  Effect.flatMap((status) => {
+    const ports = parseTailscaleFunnelPorts(status);
+    return ports === undefined
+      ? Effect.fail(new TailscaleStatusParseError({ cause: "unreadable serve status" }))
+      : Effect.succeed(ports);
+  }),
+);
 
 /** The Serve routes that forward to the server bound at `target` on this machine. */
 export const readTailscaleServeRoutesTo = (target: {

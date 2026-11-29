@@ -15,6 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   ensureTailscaleServe,
   parseTailscaleExitNode,
+  parseTailscaleFunnelPorts,
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
   parseTailscaleSshEnabled,
@@ -470,6 +471,40 @@ describe("tailscale", () => {
     });
   });
 
+  it("reads the ports Funnel publishes", () => {
+    assert.deepEqual(
+      [
+        ...parseTailscaleFunnelPorts(
+          `{"AllowFunnel":{"box.tail.ts.net:8443":true,"box.tail.ts.net:443":false}}`,
+        )!,
+      ],
+      [8443],
+    );
+    assert.deepEqual([...parseTailscaleFunnelPorts("null")!], []);
+    assert.isUndefined(parseTailscaleFunnelPorts("not json"));
+  });
+
+  // `tailscale serve` on a funneled port turns Funnel off and cuts phones on the internet.
+  it.effect("keeps Funnel on when it sets a funneled port again", () => {
+    const calls: Array<ReadonlyArray<string>> = [];
+    const layer = layerMockSpawner((_command, args) => {
+      calls.push(args);
+      if (args[0] === "serve" && args[1] === "status") {
+        return { stdout: `{"AllowFunnel":{"box.tail.ts.net:8443":true}}` };
+      }
+      return { stdout: args[0] === "status" ? tailscaleStatusJson : "" };
+    });
+    return Effect.gen(function* () {
+      yield* ensureTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(Effect.provide(layer));
+      yield* ensureTailscaleServe({ localPort: 3773, servePort: 443 }).pipe(Effect.provide(layer));
+      const setters = calls.filter((args) => args.includes("--bg"));
+      assert.deepEqual(setters, [
+        ["funnel", "--bg", "--https=8443", "http://127.0.0.1:3773"],
+        ["serve", "--bg", "--https=443", "http://127.0.0.1:3773"],
+      ]);
+    });
+  });
+
   // regression: #21609 - without forceKillAfter a timed-out probe only gets
   // SIGTERM, so a group member that ignores it outlives the call.
   it.effect("escalates timed-out probes to SIGKILL", () => {
@@ -492,7 +527,7 @@ describe("tailscale", () => {
       yield* readTailscaleStatus.pipe(Effect.provide(layer));
       yield* readTailscaleSshEnabled.pipe(Effect.provide(layer));
       yield* ensureTailscaleServe({ localPort: 45_678 }).pipe(Effect.provide(layer));
-      assert.deepEqual(killGraces, [500, 500, 500, 500]);
+      assert.deepEqual(killGraces, [500, 500, 500, 500, 500]);
     });
   });
 });

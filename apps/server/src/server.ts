@@ -238,6 +238,7 @@ import {
   disableTailscaleServe,
   ensureTailscaleServe,
   readTailscaleServeRootHolder,
+  readTailscaleFunnelPorts,
   readTailscaleServeRoutesTo,
   readTailscaleStatus,
 } from "@t3tools/tailscale";
@@ -1049,20 +1050,25 @@ const layerMakeServer = Layer.unwrap(
                         port: configured.localPort,
                       }),
                       readTailscaleStatus,
+                      readTailscaleFunnelPorts,
                     ],
-                    { concurrency: 2 },
+                    { concurrency: 3 },
                   ).pipe(
                     // Another service may hold the root route by now, or it may sit under a
                     // former name, where `off` would act on the current one; only ours goes.
-                    Effect.map(([routes, status]) =>
-                      routes.some(
-                        (route) =>
-                          route.servePort === configured.servePort &&
-                          route.mount === "/" &&
-                          route.owner === undefined &&
-                          route.ambiguous === undefined &&
-                          route.host?.toLowerCase() === status.magicDnsName?.toLowerCase(),
-                      ),
+                    // A port Funnel publishes stays: removing it turns Funnel off, and phones that
+                    // reach this server over the internet would stay cut off after a restart.
+                    Effect.map(
+                      ([routes, status, funneled]) =>
+                        !funneled.has(configured.servePort) &&
+                        routes.some(
+                          (route) =>
+                            route.servePort === configured.servePort &&
+                            route.mount === "/" &&
+                            route.owner === undefined &&
+                            route.ambiguous === undefined &&
+                            route.host?.toLowerCase() === status.magicDnsName?.toLowerCase(),
+                        ),
                     ),
                     Effect.orElseSucceed(() => false),
                     Effect.flatMap((ours) =>
