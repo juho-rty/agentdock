@@ -620,6 +620,12 @@ export interface ClaudeAgentSdkQueryPresetTools {
 export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgentSdkQueryPresetTools;
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
+// A Chat thread may also look things up on the web; it still writes and runs nothing.
+export const CLAUDE_CHAT_ALLOWED_TOOLS = [
+  ...CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+  "WebSearch",
+  "WebFetch",
+] as const;
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -3402,7 +3408,9 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     : requestedMode;
   const readOnlyTools =
     sandboxPolicyKindForClaudeRuntimePolicy(runtimePolicy) === "readOnly"
-      ? CLAUDE_READ_ONLY_ALLOWED_TOOLS
+      ? runtimePolicy.conversationOnly === true
+        ? CLAUDE_CHAT_ALLOWED_TOOLS
+        : CLAUDE_READ_ONLY_ALLOWED_TOOLS
       : undefined;
   const allowedTools =
     readOnlyTools !== undefined && readOnlyPolicyAllowsGlobalReads(runtimePolicy)

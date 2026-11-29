@@ -581,6 +581,34 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
   });
 
+  it("lets a Chat thread search and fetch the web on top of the read-only tools", () => {
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: "/workspace",
+        approvalPolicy: "never",
+        sandboxPolicy: {
+          type: "readOnly",
+          access: { type: "fullAccess" },
+          networkAccess: false,
+        },
+        conversationOnly: true,
+      }),
+    );
+
+    assert.deepEqual(queryPolicy, {
+      permissionMode: "dontAsk",
+      tools: ClaudeAdapterV2.CLAUDE_CHAT_ALLOWED_TOOLS,
+      allowedTools: ClaudeAdapterV2.CLAUDE_CHAT_ALLOWED_TOOLS,
+      installPermissionCallback: false,
+    });
+    assert.includeMembers(
+      [...ClaudeAdapterV2.CLAUDE_CHAT_ALLOWED_TOOLS],
+      ["WebSearch", "WebFetch"],
+    );
+  });
+
   it("does not auto-allow reads for canonical restricted read-only never policy", () => {
     const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
       ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
