@@ -562,3 +562,45 @@ export function markdownWithFileEmbeds(
   parts.push(markdown.slice(offset));
   return { markdown: parts.join(""), fileHrefs };
 }
+
+function isImageNode(node: MarkdownNode): boolean {
+  return node.type === "image" || node.type === "imageReference";
+}
+
+/**
+ * md4c draws an image inside running text at text size, so an image on its own line under a
+ * caption line (`**Panel a**\n![](a.png)`) shows as a tiny icon. Web draws it at full width,
+ * so give each such line its own paragraph.
+ */
+export function markdownWithImageBreaks(markdown: string): string {
+  if (!markdown.includes("![")) return markdown;
+  const edits: MarkdownEdit[] = [];
+  for (const block of parser.parse(markdown).children) {
+    if (block.type !== "paragraph" || !block.children.some(isImageNode)) continue;
+    if (block.children.every(isImageNode)) continue;
+    for (const [index, child] of block.children.entries()) {
+      if (!isImageNode(child)) continue;
+      const start = child.position?.start.offset;
+      const end = child.position?.end.offset;
+      if (start === undefined || end === undefined) continue;
+      let lineStart = start;
+      while (lineStart > 0 && /[ \t]/.test(markdown[lineStart - 1]!)) lineStart -= 1;
+      let lineEnd = end;
+      while (lineEnd < markdown.length && /[ \t]/.test(markdown[lineEnd]!)) lineEnd += 1;
+      const startsLine = index === 0 || lineStart === 0 || /[\r\n]/.test(markdown[lineStart - 1]!);
+      const endsLine =
+        index === block.children.length - 1 ||
+        lineEnd === markdown.length ||
+        /[\r\n]/.test(markdown[lineEnd]!);
+      if (!startsLine || !endsLine) continue;
+      const previous = edits.at(-1);
+      // The previous image already left a blank line before this one.
+      const afterBreak =
+        previous !== undefined && /^\r?\n$|^\r$/.test(markdown.slice(previous.start, lineStart));
+      if (index > 0 && !afterBreak) edits.push({ start: lineStart, end: lineStart, content: "\n" });
+      if (index < block.children.length - 1)
+        edits.push({ start: lineEnd, end: lineEnd, content: "\n" });
+    }
+  }
+  return applyMarkdownEdits(markdown, edits);
+}
