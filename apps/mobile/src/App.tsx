@@ -221,7 +221,7 @@ const appServiceDisposers = [
   installMobileLinkedDevicePairing(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
-  // Without T3 Connect push, the phone raises its own alerts from the live thread list.
+  // Without AgentDock Connect push, the phone raises its own alerts from the live thread list.
   ...(hasCloudPublicConfig() && supportsAgentAwarenessPush()
     ? []
     : [installLocalThreadNotifications(appAtomRegistry)]),

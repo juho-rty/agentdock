@@ -122,7 +122,7 @@ export function SettingsNotificationsRouteScreen() {
   return <ConfiguredSettingsNotificationsRouteScreen />;
 }
 
-/** Builds without T3 Connect: the phone posts its own alerts while it is open. */
+/** Builds without AgentDock Connect: the phone posts its own alerts while it is open. */
 function LocalSettingsNotificationsRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
@@ -263,7 +263,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           gt("Couldn't finish enabling notifications"),
           gt(
             "Notification access was granted, but this device could not be registered with {product}. Notifications will start once registration succeeds.",
-            { product: "T3 Connect" },
+            { product: "AgentDock Connect" },
           ),
         );
       }
@@ -294,9 +294,9 @@ function ConfiguredSettingsNotificationsRouteScreen() {
 
   const promptSignIn = () => {
     Dialog.alert(
-      gt("Sign in to {product}", { product: "T3 Connect" }),
+      gt("Sign in to {product}", { product: "AgentDock Connect" }),
       gt("Live Activity updates require {product} so relay can deliver updates to this device.", {
-        product: "T3 Connect",
+        product: "AgentDock Connect",
       }),
       [
         { text: gt("Cancel"), style: "cancel" },
@@ -409,7 +409,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
         gt("Couldn't finish enabling activity updates"),
         gt(
           "This device could not be registered with {product}, so activity updates won't appear yet. They'll start once registration succeeds.",
-          { product: "T3 Connect" },
+          { product: "AgentDock Connect" },
         ),
       );
     }

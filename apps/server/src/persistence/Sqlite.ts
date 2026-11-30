@@ -151,12 +151,12 @@ const makeLayerConfig = <E, R>(
     }),
   );
 
-// AgentDock fork: the server, not the CLI, also takes in a T3 Code install's threads once.
+// AgentDock fork: the server, not the CLI, also takes in an AgentDock install's threads once.
 export const layerConfig = makeLayerConfig(
   makeLayerFromPath(() => makeLayerSetup(runMigrations().pipe(Effect.andThen(importT3CodeData())))),
 );
 
-/** For CLI commands: pending migrations run only while no server owns the T3 home. */
+/** For CLI commands: pending migrations run only while no server owns the AgentDock home. */
 export const layerCliConfig = makeLayerConfig(
   makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
 );

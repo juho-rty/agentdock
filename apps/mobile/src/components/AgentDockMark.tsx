@@ -1,3 +1,4 @@
+import type { ColorValue } from "react-native";
 import Svg, { Rect } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
@@ -12,14 +13,20 @@ const MARK_RECTS = [
 ] as const;
 
 /** The colorless AgentDock mark, drawn in the theme foreground. */
-export function AgentDockMark(props: { readonly size: number; readonly colorClassName?: string }) {
+export function AgentDockMark(props: {
+  readonly size: number;
+  readonly color?: ColorValue;
+  readonly colorClassName?: string;
+}) {
   return (
     <Svg width={props.size} height={props.size} viewBox="0 0 24 24" accessible={false}>
       {MARK_RECTS.map(({ opacity, ...rect }) => (
         <ThemedRect
           key={`${rect.x}-${rect.y}`}
           {...rect}
-          colorClassName={props.colorClassName ?? "accent-foreground"}
+          {...(props.color !== undefined && props.colorClassName === undefined
+            ? { color: props.color }
+            : { colorClassName: props.colorClassName ?? "accent-foreground" })}
           fill="currentColor"
           fillOpacity={opacity}
         />

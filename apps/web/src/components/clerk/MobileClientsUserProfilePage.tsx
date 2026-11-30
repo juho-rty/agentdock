@@ -107,8 +107,8 @@ function EmptyMobileClients() {
         </EmptyTitle>
         <EmptyDescription>
           <T>
-            Install AgentDock on your phone and sign in to T3 Connect to get push notifications and
-            Live Activities.
+            Install AgentDock on your phone and sign in to AgentDock Connect to get push
+            notifications and Live Activities.
           </T>
         </EmptyDescription>
       </EmptyHeader>
