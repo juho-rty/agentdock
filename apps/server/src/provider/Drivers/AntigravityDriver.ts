@@ -154,8 +154,9 @@ export const AntigravityDriver: ProviderDriver<
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
     const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
+    const hostPlatform = yield* HostProcess.Platform;
     const userHome = resolveAntigravityUserHome(
-      yield* HostProcess.Platform,
+      hostPlatform,
       processEnvironment,
       yield* HostProcess.HomeDirectory,
     );
@@ -438,7 +439,28 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     // The `agy` CLI is a native binary that answers `/usage` in a few seconds without a model turn.
+    // Signed out, `agy -p` opens a browser sign-in; run every few minutes, that is a new Google
+    // login page each time. On macOS its login is a keychain item whose presence can be read
+    // without its secret or a prompt, so the probe stays quiet until someone signs in.
+    const keychainLoginPresent =
+      hostPlatform === "darwin"
+        ? Effect.gen(function* () {
+            const child = yield* spawner.spawn(
+              ChildProcess.make(
+                "/usr/bin/security",
+                ["find-generic-password", "-s", "gemini", "-a", "antigravity"],
+                { shell: false, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+              ),
+            );
+            return Number(yield* child.exitCode) === 0;
+          }).pipe(
+            Effect.scoped,
+            Effect.timeout("5 seconds"),
+            Effect.orElseSucceed(() => false),
+          )
+        : Effect.succeed(true);
     const readUsageCommand = Effect.gen(function* () {
+      if (!(yield* keychainLoginPresent)) return undefined;
       const executable = yield* installation.resolve(settings.binaryPath, processEnvironment);
       if (executable.harnessPath !== null) return undefined;
       const child = yield* spawner.spawn(
