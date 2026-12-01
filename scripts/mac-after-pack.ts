@@ -45,15 +45,18 @@ export function uuidOffsets(buffer: Buffer): Array<number> {
   return offsets;
 }
 
-// Every app built on the same Electron release ships the same main executable, with the same
-// LC_UUID. macOS Local Network privacy maps the blocked process back to an app by that UUID, so
-// it can land on another Electron app (an old T3 Code install, say), find that app's stored
-// answer, and never prompt for AgentDock. Give the executable a UUID derived from our app id.
-export function rewriteExecutableUuid(buffer: Buffer, appId: string): number {
+// Electron apps share one LC_UUID, and macOS Local Network privacy maps a process to an app by
+// it, caching the answer (AgentDock was once cached as com.t3tools.t3code and never prompted).
+// Derive the UUID from app id and version so each release gets one macOS has not cached yet.
+export function rewriteExecutableUuid(buffer: Buffer, appId: string, version: string): number {
   const offsets = uuidOffsets(buffer);
   for (const offset of offsets) {
     const original = buffer.subarray(offset, offset + 16);
-    const digest = NodeCrypto.createHash("sha256").update(appId).update(original).digest();
+    const digest = NodeCrypto.createHash("sha256")
+      .update(appId)
+      .update(version)
+      .update(original)
+      .digest();
     digest[6] = (digest[6]! & 0x0f) | 0x50;
     digest[8] = (digest[8]! & 0x3f) | 0x80;
     digest.copy(buffer, offset, 0, 16);
@@ -93,11 +96,11 @@ export function sealArgs(
 export default async function afterPack(context: AfterPackContext): Promise<void> {
   await prepareServerCompileCache(context);
   if (context.electronPlatformName !== "darwin") return;
-  const { id, productFilename } = context.packager.appInfo;
+  const { id, productFilename, version } = context.packager.appInfo;
   const appPath = NodePath.join(context.appOutDir, `${productFilename}.app`);
   const executable = NodePath.join(appPath, "Contents", "MacOS", productFilename);
   const binary = NodeFS.readFileSync(executable);
-  if (rewriteExecutableUuid(binary, id) === 0) {
+  if (rewriteExecutableUuid(binary, id, version) === 0) {
     throw new Error(`No LC_UUID found in ${executable}`);
   }
   NodeFS.writeFileSync(executable, binary);

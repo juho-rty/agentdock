@@ -22,23 +22,27 @@ describe("rewriteExecutableUuid", () => {
     expect(uuidOffsets(thinMachO(electronUuid))).toEqual([56]);
   });
 
-  it("replaces the shared Electron UUID with a stable one derived from the app id", () => {
+  it("replaces the shared Electron UUID with one derived from the app id and version", () => {
     const first = thinMachO(electronUuid);
     const second = thinMachO(electronUuid);
-    expect(rewriteExecutableUuid(first, "com.agentdock.desktop")).toBe(1);
-    rewriteExecutableUuid(second, "com.agentdock.desktop");
+    expect(rewriteExecutableUuid(first, "com.agentdock.desktop", "0.1.58")).toBe(1);
+    rewriteExecutableUuid(second, "com.agentdock.desktop", "0.1.58");
     const uuid = first.subarray(56, 72);
     expect(uuid.equals(electronUuid)).toBe(false);
     expect(uuid.equals(second.subarray(56, 72))).toBe(true);
     expect(uuid[6]! >> 4).toBe(5);
 
     const other = thinMachO(electronUuid);
-    rewriteExecutableUuid(other, "com.t3tools.t3code");
+    rewriteExecutableUuid(other, "com.t3tools.t3code", "0.1.58");
     expect(other.subarray(56, 72).equals(uuid)).toBe(false);
+
+    const nextRelease = thinMachO(electronUuid);
+    rewriteExecutableUuid(nextRelease, "com.agentdock.desktop", "0.1.59");
+    expect(nextRelease.subarray(56, 72).equals(uuid)).toBe(false);
   });
 
   it("ignores files that are not 64-bit Mach-O", () => {
-    expect(rewriteExecutableUuid(Buffer.alloc(64), "com.agentdock.desktop")).toBe(0);
+    expect(rewriteExecutableUuid(Buffer.alloc(64), "com.agentdock.desktop", "0.1.58")).toBe(0);
   });
 });
 
