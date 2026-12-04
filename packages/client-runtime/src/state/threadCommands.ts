@@ -36,6 +36,7 @@ import {
   forkThreadFromRun,
   markThreadUnread,
   mergeThreadBack,
+  moveThreadToProject,
   promoteQueuedRun,
   resumeThreadQueue,
   retryWorkspacePreparation,
@@ -246,6 +247,12 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    moveToProject: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:move-to-project",
+      execute: moveThreadToProject,
+      scheduler,
+      concurrency,
+    }),
     reorderActive: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:reorder-active",
       execute: reorderActiveThread,
@@ -447,6 +454,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: rowAction(sent.unsnooze),
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
+    moveToProject: rowAction(sent.moveToProject),
   };
   const optimistic = createOptimisticThreadLifecycle(snapshotAtom);
   const disconnectedAtom = Atom.family((environmentId: EnvironmentId) =>

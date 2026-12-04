@@ -17,6 +17,7 @@ import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.
 import * as DesktopConfig from "./DesktopConfig.ts";
 import * as DesktopConnectionCatalogStore from "./DesktopConnectionCatalogStore.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopLocalSecretKey from "./DesktopLocalSecretKey.ts";
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
@@ -27,6 +28,9 @@ const encodeLegacySavedEnvironments = Schema.encodeEffect(
   Schema.fromJsonString(
     Schema.Struct({ version: Schema.Literal(1), records: Schema.Array(Schema.Unknown) }),
   ),
+);
+const decodeSealedCatalogDocument = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ encryptedCatalog: Schema.String })),
 );
 function layerSafeStorageFor(available: boolean, failDecrypt: Ref.Ref<boolean> | null = null) {
   return Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, {
@@ -55,11 +59,15 @@ function layerFor(
   encryptionAvailable = true,
   failDecrypt: Ref.Ref<boolean> | null = null,
   fileSystemLayer: Layer.Layer<FileSystem.FileSystem> = NodeServices.layer,
+  options: {
+    readonly platform?: "darwin" | "linux";
+    readonly safeStorage?: Layer.Layer<ElectronSafeStorage.ElectronSafeStorage>;
+  } = {},
 ) {
   const layerEnvironment = DesktopEnvironment.layer({
     dirname: "/repo/apps/desktop/src",
     homeDirectory: baseDir,
-    platform: "darwin",
+    platform: options.platform ?? "linux",
     processArch: "arm64",
     appVersion: "1.2.3",
     appPath: "/repo",
@@ -71,7 +79,8 @@ function layerFor(
       Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({ AGENTDOCK_HOME: baseDir })),
     ),
   );
-  const layerSafeStorage = layerSafeStorageFor(encryptionAvailable, failDecrypt);
+  const layerSafeStorage =
+    options.safeStorage ?? layerSafeStorageFor(encryptionAvailable, failDecrypt);
   const layerDependencies = Layer.mergeAll(
     layerEnvironment,
     layerSafeStorage,
@@ -360,6 +369,93 @@ describe("DesktopConnectionCatalogStore", () => {
       assert.isTrue(yield* store.set(emptyCatalog));
 
       assert.isNotEmpty(yield* savedFilesHolding(stateDir, original));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  const readSealedCatalog = Effect.fn(function* (catalogPath: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const document = yield* decodeSealedCatalogDocument(
+      yield* fileSystem.readFileString(catalogPath),
+    );
+    return yield* Effect.fromResult(Base64.decode(document.encryptedCatalog));
+  });
+
+  // Any keychain read on macOS would ask for the login password again.
+  const layerKeychainForbidden = (keychainReads: Ref.Ref<number> | null) =>
+    Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, {
+      isEncryptionAvailable: Effect.die(new Error("The macOS keychain was checked.")),
+      encryptString: () => Effect.die(new Error("The macOS keychain sealed a value.")),
+      decryptString: (value) =>
+        keychainReads === null
+          ? Effect.die(new Error("The macOS keychain opened a value."))
+          : Ref.update(keychainReads, (count) => count + 1).pipe(
+              Effect.as(textDecoder.decode(value).slice("encrypted:".length)),
+            ),
+      selectedStorageBackend: Effect.succeedNone,
+    } satisfies ElectronSafeStorage.ElectronSafeStorage["Service"]);
+
+  it.effect("seals the catalog with a local key on macOS without the keychain", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(
+          layerFor(baseDir, true, null, NodeServices.layer, {
+            platform: "darwin",
+            safeStorage: layerKeychainForbidden(null),
+          }),
+        ),
+      );
+      const stateDir = path.join(baseDir, "userdata");
+      const catalog = '{"schemaVersion":1,"targets":[]}';
+
+      assert.isTrue(yield* store.set(catalog));
+      assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+      const sealed = yield* readSealedCatalog(path.join(stateDir, "connection-catalog.json"));
+      assert.isTrue(DesktopLocalSecretKey.isLocallySealed(sealed));
+      assert.notInclude(textDecoder.decode(sealed), "schemaVersion");
+      const key = yield* fileSystem.stat(path.join(stateDir, "connection-catalog.key"));
+      assert.equal(key.mode & 0o777, 0o600);
+      assert.equal(Number(key.size), 32);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect("moves a keychain-sealed catalog to the local key on macOS once", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const stateDir = path.join(baseDir, "userdata");
+      const catalogPath = path.join(stateDir, "connection-catalog.json");
+      const catalog = '{"schemaVersion":1,"targets":[]}';
+      // An older macOS build sealed the catalog through the keychain.
+      yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+      yield* fileSystem.writeFileString(
+        catalogPath,
+        JSON.stringify({
+          version: 1,
+          encryptedCatalog: Base64.encode(textEncoder.encode(`encrypted:${catalog}`)),
+        }),
+      );
+      const keychainReads = yield* Ref.make(0);
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(
+          layerFor(baseDir, true, null, NodeServices.layer, {
+            platform: "darwin",
+            safeStorage: layerKeychainForbidden(keychainReads),
+          }),
+        ),
+      );
+
+      assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+      assert.isTrue(DesktopLocalSecretKey.isLocallySealed(yield* readSealedCatalog(catalogPath)));
+      assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+      assert.equal(yield* Ref.get(keychainReads), 1);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

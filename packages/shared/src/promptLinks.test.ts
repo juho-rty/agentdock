@@ -100,8 +100,9 @@ describe("link round trips", () => {
       provider: "claudeAgent",
       model: "opus",
     });
+    expect(link).toMatch(/^t3code:\/\/new\?prompt=/);
     const path = promptLinkAppPath(link);
-    expect(path).toBe(new URL(link).pathname + new URL(link).search);
+    expect(path).toBe(`/new${new URL(link).search}`);
     const parsed = parseNewThreadLink(new URL(link).search);
     expect(parsed.ok && parsed.value.kind === "new" && parsed.value.prompt.text).toBe(
       "Swear count & rating?",

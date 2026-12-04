@@ -65,13 +65,51 @@ describe("buildThreadActionMenuItems", () => {
     },
   );
 
-  it("disables archive and turning into a project while the thread is running", () => {
+  it("disables archive and moving the thread to a project while the thread is running", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
       isRunning: true,
       canTurnIntoProject: true,
+      moveTargets: [{ id: "api", title: "API" }],
     });
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
+    expect(items.find((item) => item.id === "move-to-project")?.disabled).toBe(true);
+  });
+
+  it("lists the projects a thread can move to in the given order", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      moveTargets: [
+        { id: "api", title: "API" },
+        { id: "web", title: "web" },
+      ],
+    });
+    const move = items.find((item) => item.id === "move-to-project");
+    expect(move?.label).toBe("Move to project");
+    expect(move?.disabled).toBeFalsy();
+    expect(move?.children?.map((child) => [child.id, child.label])).toEqual([
+      ["move-to-project:api", "API"],
+      ["move-to-project:web", "web"],
+    ]);
+  });
+
+  it.each([undefined, []])("hides Move to project without a target (%j)", (moveTargets) => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      ...(moveTargets === undefined ? {} : { moveTargets }),
+    });
+    expect(items.some((item) => item.id === "move-to-project")).toBe(false);
+  });
+
+  it("disables every move target without permission", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      moveTargets: [{ id: "api", title: "API" }],
+    });
+    const move = items.find((item) => item.id === "move-to-project");
+    expect(move?.disabled).toBe(true);
+    expect(move?.children?.every((child) => child.disabled)).toBe(true);
   });
 });

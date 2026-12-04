@@ -57,6 +57,7 @@
   "2149577ae27c3d83": "Snabbfråga",
   "7fba2829db0e6b71": "Öppna {appName}",
   "4b375f39bfce229e": "Avsluta {appName}",
+  "0c468d1af606a9ec": "{appName} körs fortfarande i bakgrunden. Klicka på ikonen i systemfältet för Quick Ask eller högerklicka för att avsluta.",
   "1f12213f4d809e89": "Du har den senaste versionen!",
   "5ac343e428a1f6f6": "AgentDock {version} är den senaste tillgängliga versionen.",
   "b6e5b31255e011c5": "OK",

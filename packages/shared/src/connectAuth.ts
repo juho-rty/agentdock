@@ -9,6 +9,15 @@ const CONNECT_AUTHORIZE_PATH = "/connect";
 
 export const DEFAULT_HOSTED_APP_URL = "https://app.t3.codes";
 
+/** True for T3's own hosted app, which knows nothing about AgentDock machines. */
+export function isDefaultHostedAppUrl(value: string): boolean {
+  try {
+    return new URL(value).origin === new URL(DEFAULT_HOSTED_APP_URL).origin;
+  } catch {
+    return false;
+  }
+}
+
 export const CONNECT_OAUTH_SCOPES = ["openid", "profile", "email", "offline_access"] as const;
 
 export interface ConnectAuthorizeRequest {

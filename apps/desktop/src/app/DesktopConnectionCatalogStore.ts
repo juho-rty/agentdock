@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopLocalSecretKey from "./DesktopLocalSecretKey.ts";
 
 const EncryptedConnectionCatalogDocument = Schema.Struct({
   version: Schema.Literal(1),
@@ -389,21 +390,53 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const savedEnvironments = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
   const catalogPath = path.join(environment.stateDir, "connection-catalog.json");
-  const encryptionAvailable = safeStorage.isEncryptionAvailable.pipe(
-    Effect.mapError(
-      (cause) =>
-        new DesktopConnectionCatalogStoreProtectionError({
-          operation: "check-encryption-availability",
-          catalogPath,
-          cause,
-        }),
-    ),
-  );
+  // macOS keychain access is pinned to each self-signed build, so it asked for the login
+  // password after every update. The catalog is sealed with a local key file there instead.
+  const localKey =
+    environment.platform === "darwin"
+      ? Option.some(
+          yield* DesktopLocalSecretKey.make(
+            path.join(environment.stateDir, "connection-catalog.key"),
+          ),
+        )
+      : Option.none<DesktopLocalSecretKey.DesktopLocalSecretKey>();
+  const encryptionAvailable = Option.isSome(localKey)
+    ? Effect.succeed(true)
+    : safeStorage.isEncryptionAvailable.pipe(
+        Effect.mapError(
+          (cause) =>
+            new DesktopConnectionCatalogStoreProtectionError({
+              operation: "check-encryption-availability",
+              catalogPath,
+              cause,
+            }),
+        ),
+      );
+  const sealedLocally = (encryptedCatalog: Uint8Array) =>
+    Option.isSome(localKey) && DesktopLocalSecretKey.isLocallySealed(encryptedCatalog);
+  const encryptBytes = (
+    catalog: string,
+  ): Effect.Effect<
+    Uint8Array,
+    | DesktopLocalSecretKey.DesktopLocalSecretKeyError
+    | ElectronSafeStorage.ElectronSafeStorageEncryptError
+  > =>
+    Option.isSome(localKey) ? localKey.value.seal(catalog) : safeStorage.encryptString(catalog);
+  const decryptBytes = (
+    encryptedCatalog: Uint8Array,
+  ): Effect.Effect<
+    string,
+    | DesktopLocalSecretKey.DesktopLocalSecretKeyError
+    | ElectronSafeStorage.ElectronSafeStorageDecryptError
+  > =>
+    Option.isSome(localKey) && DesktopLocalSecretKey.isLocallySealed(encryptedCatalog)
+      ? localKey.value.open(encryptedCatalog)
+      : safeStorage.decryptString(encryptedCatalog);
 
   const decryptDocument = (document: EncryptedConnectionCatalogDocument) =>
     decodeSecretBytes(catalogPath, document.encryptedCatalog).pipe(
       Effect.flatMap((encryptedCatalog) =>
-        safeStorage.decryptString(encryptedCatalog).pipe(
+        decryptBytes(encryptedCatalog).pipe(
           Effect.mapError(
             (cause) =>
               new DesktopConnectionCatalogStoreProtectionError({
@@ -455,7 +488,7 @@ export const make = Effect.gen(function* () {
     catalog: string,
   ) {
     const encryptedCatalog = Base64.encode(
-      yield* safeStorage.encryptString(catalog).pipe(
+      yield* encryptBytes(catalog).pipe(
         Effect.mapError(
           (cause) =>
             new DesktopConnectionCatalogStoreProtectionError({
@@ -475,6 +508,21 @@ export const make = Effect.gen(function* () {
       suffix,
     });
   });
+
+  // The keychain asks one last time to read a catalog an older macOS build sealed; resealing it
+  // with the local key means later builds never ask. A failed reseal keeps the readable catalog.
+  const resealKeychainCatalog = Effect.fn("desktop.connectionCatalogStore.resealKeychainCatalog")(
+    function* (document: EncryptedConnectionCatalogDocument, catalog: string) {
+      if (Option.isNone(localKey)) return;
+      const encryptedCatalog = yield* decodeSecretBytes(catalogPath, document.encryptedCatalog);
+      if (sealedLocally(encryptedCatalog)) return;
+      yield* writeCatalog(catalog);
+      yield* Effect.logInfo("Moved the connection catalog from the macOS keychain to a local key.");
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not move the connection catalog off the macOS keychain.", cause),
+    ),
+  );
 
   const migrateLegacyCatalog = Effect.gen(function* () {
     if (!(yield* encryptionAvailable)) {
@@ -526,7 +574,9 @@ export const make = Effect.gen(function* () {
       if (!(yield* encryptionAvailable)) {
         return Option.none<string>();
       }
-      return Option.some(yield* decryptDocument(document.value));
+      const catalog = yield* decryptDocument(document.value);
+      yield* resealKeychainCatalog(document.value, catalog);
+      return Option.some(catalog);
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
       if (!(yield* encryptionAvailable)) {

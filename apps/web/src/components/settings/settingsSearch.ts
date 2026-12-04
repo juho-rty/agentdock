@@ -490,6 +490,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
+    id: "newest-first",
+    title: msg("Newest first"),
+    to: "/settings/general",
+    searchTerms: [msg("sort order recent latest sidebar threads chronological")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",

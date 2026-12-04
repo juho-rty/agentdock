@@ -1088,6 +1088,13 @@ export function firstValidTimestampMs(
 }
 
 export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
+
+/** Mobile's Newest first: open threads by the user's latest message. */
+export function sortThreadsNewestFirst<T extends { readonly id: string } & ThreadSortInput>(
+  threads: readonly T[],
+): T[] {
+  return sortThreads(threads, "updated_at");
+}
 export {
   prioritizeAttentionThreads,
   resolveThreadAttentionPriority,

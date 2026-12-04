@@ -9,6 +9,8 @@ export type ThreadActionMenuId =
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
+  | "move-to-project"
+  | `move-to-project:${string}`
   | "project-settings"
   | "pin"
   | "unpin"
@@ -121,6 +123,8 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** The projects the thread can move to, sorted for display; the submenu hides when empty. */
+  readonly moveTargets?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -233,6 +237,21 @@ export function buildThreadActionMenuItems(
             label: resolve(msg("Turn into project")),
             icon: "folder-plus",
             disabled: state.isRunning,
+          },
+        ]
+      : []),
+    ...(state.moveTargets !== undefined && state.moveTargets.length > 0
+      ? [
+          {
+            id: "move-to-project" as const,
+            label: resolve(msg("Move to project")),
+            icon: "folder-input",
+            // The server refuses to move a thread that is still working.
+            disabled: state.isRunning,
+            children: state.moveTargets.map((project) => ({
+              id: `move-to-project:${project.id}` as const,
+              label: project.title,
+            })),
           },
         ]
       : []),

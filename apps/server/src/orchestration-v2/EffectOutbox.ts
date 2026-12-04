@@ -6,6 +6,7 @@ import {
   ModelSelection,
   NodeId,
   NonNegativeInt,
+  ProjectId,
   ProviderSessionId,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -114,6 +115,11 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("scheduled-tasks.cleanup"),
   }),
+  /** Points the thread's bound scheduled tasks at the project it moved to. */
+  Schema.Struct({
+    type: Schema.Literal("scheduled-tasks.move"),
+    projectId: ProjectId,
+  }),
   Schema.Struct({
     type: Schema.Literal("terminal.cleanup"),
   }),
@@ -145,6 +151,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "provider-thread.rollback",
   "checkpoint.capture",
   "scheduled-tasks.cleanup",
+  "scheduled-tasks.move",
   "terminal.cleanup",
   "preview.cleanup",
   "attachment.cleanup",

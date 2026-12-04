@@ -57,6 +57,7 @@
   "2149577ae27c3d83": "快速提问",
   "7fba2829db0e6b71": "打开 {appName}",
   "4b375f39bfce229e": "退出 {appName}",
+  "0c468d1af606a9ec": "{appName} 仍在后台运行。点击托盘图标打开 Quick Ask，或右键点击退出。",
   "1f12213f4d809e89": "已是最新版本！",
   "5ac343e428a1f6f6": "AgentDock {version} 已是最新版本。",
   "b6e5b31255e011c5": "确定",

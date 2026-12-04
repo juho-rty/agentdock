@@ -74,6 +74,11 @@ import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
+import { moveThreadToProject, useThreadMoveTargets } from "./moveThreadToProject";
+import {
+  buildThreadMoveToProjectMenuItems,
+  threadMoveToProjectMenuTarget,
+} from "./thread-move-to-project-menu";
 import { threadCanArchive } from "../home/threadArchive";
 import { useCanShareWithGuest } from "./useCanShareWithGuest";
 import {
@@ -1060,6 +1065,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
+  const moveTargets = useThreadMoveTargets(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
     () => [
       {
@@ -1085,11 +1091,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             } satisfies MenuAction,
           ]
         : []),
+      ...buildThreadMoveToProjectMenuItems(
+        { targets: moveTargets, disabled: !threadCanArchive(thread.runtime) },
+        m,
+      ),
     ],
     [
       canTurnIntoProject,
       gt,
       m,
+      moveTargets,
       props.titleRegenerationSupported,
       thread.runtime,
       isRegeneratingTitle,
@@ -1222,6 +1233,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "rename") handleRename();
       if (nativeEvent.event === "regenerate-title") handleRegenerateTitle();
       if (nativeEvent.event === "turn-into-project") void turnThreadIntoProject(thread);
+      const moveTarget = threadMoveToProjectMenuTarget(nativeEvent.event, moveTargets);
+      if (moveTarget) void moveThreadToProject(thread, moveTarget.id);
       if (nativeEvent.event === "mark-unread") {
         void markThreadUnread({
           environmentId: thread.environmentId,
@@ -1288,6 +1301,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnsettle,
       handleUnsnooze,
       markThreadUnread,
+      moveTargets,
       setCustomSnoozeOpen,
       snoozePresets,
       props.snoozePresets,

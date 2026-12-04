@@ -23,6 +23,8 @@ export function ThreadHeader(props: {
   readonly hasThreadCwd: boolean;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  /** Absent when the thread cannot be changed from here, such as a draft or a read-only machine. */
+  readonly onRenameThread?: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -44,7 +46,24 @@ export function ThreadHeader(props: {
         },
       ]
     : [];
-  const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  // Desktop renames from the title's menu; this is the same entry point inside the thread.
+  const threadMenu: AppBarMenu | null = props.onRenameThread
+    ? {
+        title: gt("Thread"),
+        icon: "ellipsis.circle",
+        items: [
+          {
+            id: "rename-thread",
+            title: gt("Rename thread"),
+            icon: "square.and.pencil",
+            onPress: props.onRenameThread,
+          },
+        ],
+      }
+    : null;
+  const menus = [gitMenu, terminalMenu, threadMenu].filter(
+    (menu): menu is AppBarMenu => menu !== null,
+  );
 
   return (
     <AppBar

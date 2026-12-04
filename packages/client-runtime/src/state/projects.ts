@@ -259,3 +259,40 @@ export function filterThreadsForMode<
   if (mode === "agent" && chatKeys.size === 0) return threads;
   return threads.filter((thread) => isChatThread(thread, chatKeys) === (mode === "chat"));
 }
+
+/**
+ * The projects a thread can move to: the other regular projects of its environment, by title.
+ * A thread in its own worktree keeps that folder, so only a project rooted there can take it.
+ */
+export function threadMoveTargetProjects<
+  P extends {
+    readonly environmentId: string;
+    readonly id: string;
+    readonly title: string;
+    readonly workspaceRoot: string;
+    readonly archivedAt?: string | null | undefined;
+    readonly isScratch?: true | undefined;
+    readonly isChat?: true | undefined;
+  },
+>(
+  projects: ReadonlyArray<P>,
+  thread: {
+    readonly environmentId: string;
+    readonly projectId: string;
+    readonly worktreePath: string | null;
+  },
+): P[] {
+  return projects
+    .filter(
+      (project) =>
+        project.environmentId === thread.environmentId &&
+        project.id !== thread.projectId &&
+        project.archivedAt == null &&
+        project.isScratch !== true &&
+        project.isChat !== true &&
+        (thread.worktreePath === null || project.workspaceRoot === thread.worktreePath),
+    )
+    .sort(
+      (left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id),
+    );
+}

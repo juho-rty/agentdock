@@ -11553,6 +11553,240 @@ it.layer(layerSharedApplicationDataPlaneTest)("snooze projection", (it) => {
   );
 });
 
+it.layer(layerProjectDeletionTest)("moving a thread to another project", (it) => {
+  const setup = Effect.fn(function* (name: string) {
+    const projects = yield* ProjectService.ProjectService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const createProject = (
+      suffix: string,
+      workspaceRoot = `/tmp/runtime-layer-move-${name}-${suffix}`,
+    ) =>
+      projects.create({
+        commandId: CommandId.make(`move-${name}-${suffix}-project`),
+        projectId: ProjectId.make(`move-${name}-${suffix}`),
+        title: `${name} ${suffix}`,
+        workspaceRoot,
+      });
+    const source = yield* createProject("source");
+    const target = yield* createProject("target");
+    const createThread = (
+      suffix: string,
+      checkout: { readonly branch: string | null; readonly worktreePath: string | null } = {
+        branch: null,
+        worktreePath: null,
+      },
+    ) =>
+      orchestrator
+        .dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`move-${name}-${suffix}-create`),
+          threadId: ThreadId.make(`move-${name}-${suffix}`),
+          projectId: source.id,
+          title: `${name} ${suffix}`,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          ...checkout,
+        })
+        .pipe(Effect.as(ThreadId.make(`move-${name}-${suffix}`)));
+    const move = (threadId: ThreadId, projectId: ProjectId, attempt = "move") =>
+      orchestrator.dispatch({
+        type: "thread.project.move",
+        commandId: CommandId.make(`${threadId}-${attempt}`),
+        threadId,
+        projectId,
+      });
+    const startTurn = (threadId: ThreadId) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}-message`),
+        threadId,
+        messageId: MessageId.make(`${threadId}-message`),
+        text: "Keep going.",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+    return { source, target, createProject, createThread, move, startTurn };
+  });
+  // A session an earlier turn left open, as the session manager records it.
+  const attachSession = Effect.fn(function* (threadId: ThreadId, cwd: string) {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const providerSessionId = ProviderSessionId.make(`${threadId}-session`);
+    yield* eventSink.write({
+      commandId: CommandId.make(`${threadId}-session-attach`),
+      events: [
+        {
+          id: EventId.make(`${threadId}-session-attached`),
+          type: "provider-session.attached",
+          threadId,
+          driver,
+          occurredAt: now,
+          payload: {
+            id: providerSessionId,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            status: "ready",
+            cwd,
+            model: modelSelection.model,
+            capabilities: CodexProviderCapabilitiesV2,
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+        },
+      ],
+    });
+    return providerSessionId;
+  });
+
+  it.effect("moves an idle thread, its bound tasks and its next turn to the other project", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      const { source, target, createThread, move, startTurn } = yield* setup("idle");
+      const threadId = yield* createThread("thread", { branch: "main", worktreePath: null });
+      const providerSessionId = yield* attachSession(threadId, source.workspaceRoot);
+      const { task } = yield* tasks.upsert({
+        id: ScheduledTaskId.make("move-idle-bound"),
+        title: "Bound",
+        prompt: "Check in",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: source.id,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const moved = yield* move(threadId, target.id);
+
+      assert.deepEqual(
+        moved.storedEvents.map(({ event }) => event.type),
+        ["thread.metadata-updated", "provider-session.detached"],
+      );
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      assert.equal(shell?.projectId, target.id);
+      assert.isNull(shell?.worktreePath);
+      // The branch named the old folder's checkout.
+      assert.isNull(shell?.branch);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isFalse(
+        projection.providerSessions.some((session) => session.id === providerSessionId),
+      );
+
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const openedIn: Array<string | null> = [];
+      const openSpy = vi.spyOn(sessions, "open").mockImplementation((input) => {
+        openedIn.push(input.runtimePolicy.cwd);
+        return Effect.die("only the folder the next turn opens in matters here");
+      });
+      yield* Effect.gen(function* () {
+        // Runs the move's follow-ups: the session release and the task update.
+        yield* worker.drain();
+        const saved = (yield* tasks.list()).tasks.find((candidate) => candidate.id === task.id);
+        assert.equal(saved?.projectId, target.id);
+        yield* startTurn(threadId);
+        yield* worker.drain();
+      }).pipe(Effect.ensuring(Effect.sync(() => openSpy.mockRestore())));
+      assert.deepEqual(openedIn, [target.workspaceRoot]);
+    }),
+  );
+
+  it.effect("keeps the session of a thread whose worktree is the target project's folder", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { createProject, createThread, move } = yield* setup("folder");
+      const folder = "/tmp/runtime-layer-move-folder-worktree";
+      const folderProject = yield* createProject("worktree", folder);
+      const threadId = yield* createThread("thread", { branch: "feature", worktreePath: folder });
+      const providerSessionId = yield* attachSession(threadId, folder);
+
+      const moved = yield* move(threadId, folderProject.id);
+
+      // The thread still works in the same folder, so its session stays usable.
+      assert.deepEqual(
+        moved.storedEvents.map(({ event }) => event.type),
+        ["thread.metadata-updated"],
+      );
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      assert.equal(shell?.projectId, folderProject.id);
+      assert.isNull(shell?.worktreePath);
+      assert.equal(shell?.branch, "feature");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isTrue(
+        projection.providerSessions.some((session) => session.id === providerSessionId),
+      );
+    }),
+  );
+
+  it.effect("refuses a move it cannot make and leaves the thread where it was", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projects = yield* ProjectService.ProjectService;
+      const { source, target, createProject, createThread, move, startTurn } =
+        yield* setup("refused");
+      const idleId = yield* createThread("idle");
+      const worktreeId = yield* createThread("worktree", {
+        branch: "feature",
+        worktreePath: "/tmp/runtime-layer-move-refused-elsewhere",
+      });
+      const busyId = yield* createThread("busy");
+      const deletedId = yield* createThread("deleted");
+      const gone = yield* createProject("gone");
+      yield* projects.delete({
+        commandId: CommandId.make("move-refused-gone-delete"),
+        projectId: gone.id,
+        force: true,
+      });
+      yield* startTurn(busyId);
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("move-refused-deleted-delete"),
+        threadId: deletedId,
+      });
+      const refusal = (threadId: ThreadId, projectId: ProjectId, attempt: string) =>
+        move(threadId, projectId, attempt).pipe(
+          Effect.flip,
+          Effect.map((error) => ("cause" in error ? error.cause : error._tag)),
+        );
+
+      assert.deepEqual(
+        {
+          sameProject: yield* refusal(idleId, source.id, "same"),
+          missingProject: yield* refusal(idleId, ProjectId.make("move-refused-missing"), "missing"),
+          deletedProject: yield* refusal(idleId, gone.id, "gone"),
+          otherWorktree: yield* refusal(worktreeId, target.id, "worktree"),
+          busy: yield* refusal(busyId, target.id, "busy"),
+          deletedThread: yield* refusal(deletedId, target.id, "deleted"),
+        },
+        {
+          sameProject: "This thread is already in that project.",
+          missingProject: "That project no longer exists.",
+          deletedProject: "That project no longer exists.",
+          otherWorktree:
+            "This thread works in its own worktree, so it can only move to a project rooted at that worktree.",
+          busy: "This thread is still working. Finish or stop it first.",
+          deletedThread: "This thread was deleted.",
+        },
+      );
+      for (const threadId of [idleId, worktreeId, busyId]) {
+        assert.equal((yield* orchestrator.getThreadShell(threadId))?.projectId, source.id);
+      }
+    }),
+  );
+});
+
 it.layer(layerSharedApplicationDataPlaneTest)("visited projection", (it) => {
   it.effect("carries the visited watermark through the V2 shell projection", () =>
     Effect.gen(function* () {

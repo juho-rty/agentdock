@@ -57,6 +57,7 @@
   "2149577ae27c3d83": "Question rapide",
   "7fba2829db0e6b71": "Ouvrir {appName}",
   "4b375f39bfce229e": "Quitter {appName}",
+  "0c468d1af606a9ec": "{appName} est toujours en cours d’exécution en arrière-plan. Cliquez sur l’icône de la barre d’état pour Quick Ask ou faites un clic droit pour quitter.",
   "1f12213f4d809e89": "Vous êtes à jour !",
   "5ac343e428a1f6f6": "AgentDock {version} est actuellement la version la plus récente.",
   "b6e5b31255e011c5": "OK",

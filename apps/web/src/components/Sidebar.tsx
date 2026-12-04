@@ -128,6 +128,7 @@ import {
 } from "../threadSelectionStore";
 import {
   canTurnThreadIntoProject,
+  threadMoveTargets,
   useAcknowledgeThreadWoke,
   useThreadActions,
 } from "../hooks/useThreadActions";
@@ -148,7 +149,7 @@ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -223,6 +224,7 @@ import {
   sortInboxThreadsByReturn,
   sortPinnedThreadsForSidebar,
   sortThreadsForSidebar,
+  sortThreadsNewestFirst,
   sortWorkingThreadsBySend,
   useSnoozeWakeClock,
   threadShortcutContext,
@@ -246,6 +248,7 @@ import {
 } from "./Sidebar.snooze";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { deriveProviderEntriesByEnvironment } from "../providerInstances";
+import { useRemoveProjectMembers } from "../hooks/useRemoveProjectMembers";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
   resolveSidebarRouteReveal,
@@ -347,6 +350,7 @@ const sidebarProviderEntriesAtom = Atom.make((get) => {
 
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
+const NO_REORDERABLE_THREAD_KEYS: Set<string> = new Set();
 
 const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
@@ -378,6 +382,8 @@ interface SidebarThreadPartitionInput {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
+  /** Newest first: open threads by their latest message, never by hand or attention. */
+  readonly newestFirst: boolean;
   readonly stickyPriorityKey: string | null;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
   // on the clock, so the minute tick, the precise snooze-wake tick and the inbox
@@ -448,6 +454,7 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  readonly newestFirst: boolean;
 }) {
   const {
     projectScopeKey,
@@ -460,6 +467,7 @@ function useSidebarThreads(input: {
     routeRowThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    newestFirst,
   } = input;
   // Folders already separate the work, so boring mode has no Working shelf.
   const workingShelfEnabled =
@@ -527,6 +535,7 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
+    newestFirst,
     stickyPriorityKey,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
@@ -673,6 +682,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend,
+    newestFirst,
     stickyPriorityKey,
   } = input;
   const preciseNow = new Date().toISOString();
@@ -688,11 +698,16 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       : active;
   const snoozed: EnvironmentThreadShell[] = [];
   const settled: EnvironmentThreadShell[] = [];
-  const { draggableThreadKeys, activeReorderableThreadKeys } = resolveSidebarReorderableThreadKeys({
+  const reorderable = resolveSidebarReorderableThreadKeys({
     threads: visible,
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
+  const { draggableThreadKeys } = reorderable;
+  // Newest first orders by time alone, so a hand-placed row would only jump back.
+  const activeReorderableThreadKeys = newestFirst
+    ? NO_REORDERABLE_THREAD_KEYS
+    : reorderable.activeReorderableThreadKeys;
   for (const thread of visible) {
     const configLoaded = serverConfigs.has(thread.environmentId);
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -731,14 +746,17 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   }
   // Availability gates dragging only; sorting must stay consistent across clients.
   const sortedPinned = sortPinnedThreadsForSidebar(pinned);
-  const sortedActive = prioritizeAttentionThreads(
-    sortActiveBySend
-      ? sortWorkingThreadsBySend(active)
-      : workingShelfEnabled
-        ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt)
-        : sortThreadsForSidebar(active),
-    { stickyPriorityKey },
-  );
+  // Matches mobile's Newest first: the latest message alone decides the order.
+  const sortedActive = newestFirst
+    ? sortThreadsNewestFirst(active)
+    : prioritizeAttentionThreads(
+        sortActiveBySend
+          ? sortWorkingThreadsBySend(active)
+          : workingShelfEnabled
+            ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt)
+            : sortThreadsForSidebar(active),
+        { stickyPriorityKey },
+      );
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -903,6 +921,41 @@ function useSidebarLookups() {
   };
 }
 
+// The thread order, under the project filter like mobile's Sort menu beside its project filter.
+function SidebarSortOptions(props: { newestFirst: boolean }) {
+  const gt = useGT();
+  const options = [
+    { newestFirst: false, label: gt("Default") },
+    { newestFirst: true, label: gt("Newest first") },
+  ] as const;
+  return (
+    <div role="radiogroup" aria-label={gt("Sort")} className="border-t border-border p-1">
+      <div className="px-2 pt-1 pb-0.5 text-muted-foreground text-xs">
+        <T>Sort</T>
+      </div>
+      {options.map((option) => {
+        const selected = option.newestFirst === props.newestFirst;
+        return (
+          <button
+            key={option.label}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-left text-base outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] sm:min-h-7 sm:text-sm"
+            onClick={() => void updateClientSettings({ sidebarNewestFirst: option.newestFirst })}
+          >
+            <CheckIcon
+              className={cn("size-4 shrink-0 text-muted-foreground", !selected && "invisible")}
+              aria-hidden
+            />
+            <span className="min-w-0 truncate">{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ProjectScopeRowIcon(props: { isSelected: boolean; children: ReactNode }) {
   return (
     <span className="relative flex shrink-0">
@@ -989,6 +1042,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     confirmAndUnpinThread,
     setThreadAutoSettle,
     turnThreadIntoProject,
+    moveThreadToProject,
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,
@@ -1040,6 +1094,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   });
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const sidebarNewestFirst = useClientSettings((settings) => settings.sidebarNewestFirst);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
@@ -1334,6 +1389,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
+  const removeProjectMembers = useRemoveProjectMembers();
+  // Removes the whole project and its threads after Project settings' own confirmation.
+  const removeProjectGroup = useStableCallback(async (group: SidebarProjectSnapshot) => {
+    const routeShell =
+      routeThreadKey === null
+        ? undefined
+        : threads.find((candidate) => threadShellKey(candidate) === routeThreadKey);
+    const routeInGroup =
+      routeShell !== undefined &&
+      group.memberProjects.some(
+        (member) =>
+          member.environmentId === routeShell.environmentId && member.id === routeShell.projectId,
+      );
+    const outcome = await removeProjectMembers({
+      group,
+      members: group.memberProjects,
+      allMembers: group.memberProjects,
+      hasOtherMembers: false,
+    });
+    if (outcome === "removed-project" && routeInGroup) void router.navigate({ to: "/" });
+  });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     void handleNewThread(scopeProjectRef(group.environmentId, group.id));
@@ -1360,6 +1436,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ]
                 : []),
               { id: "project-settings", label: gt("Project settings"), icon: "settings" },
+              {
+                id: "remove-project",
+                label: gt("Remove project"),
+                icon: "trash",
+                destructive: true,
+                separatorBefore: true,
+              },
             ],
             position,
             source,
@@ -1369,6 +1452,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         switch (clicked.value) {
           case "new-thread":
             startThreadInProjectFolder(group);
+            return;
+          case "remove-project":
+            void removeProjectGroup(group);
             return;
           case "copy-path":
             copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
@@ -1431,8 +1517,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threads: listedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
+    // Newest first is one list in time order, so it skips the project folders.
     folderGroups:
-      boringSidebarEnabled && !isChatMode
+      boringSidebarEnabled && !isChatMode && !sidebarNewestFirst
         ? scopedProjectGroups.length === 0
           ? // An archived project keeps a folder for its active threads, below the rest.
             [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
@@ -1440,6 +1527,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+    newestFirst: sidebarNewestFirst,
   });
 
   // Ranked across environments as the palette ranks them, so one
@@ -2724,6 +2812,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
+        const moveTargets = threadMoveTargets(threadRef);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
@@ -2751,6 +2840,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              moveTargets,
               supports: {
                 settlement: configLoaded,
                 autoSettleOptOut: supportsAutoSettleOptOut,
@@ -2777,6 +2867,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   thread.environmentId,
                 );
           if (preset) attemptSnooze(threadRef, preset);
+          return;
+        }
+        if (clicked.value.startsWith("move-to-project:")) {
+          const project = moveTargets.find(
+            (candidate) => `move-to-project:${candidate.id}` === clicked.value,
+          );
+          if (!project) return;
+          const result = await moveThreadToProject(threadRef, project.id);
+          if (result._tag === "Success") {
+            toastManager.add({
+              type: "success",
+              title: gt("Moved to {project}", { project: project.title }),
+              description: thread.title,
+            });
+          } else if (!isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt("Failed to move thread"),
+                description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+              }),
+            );
+          }
           return;
         }
         switch (clicked.value) {
@@ -3283,6 +3397,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         );
                       }}
                     </ComboboxList>
+                    {isChatMode ? null : <SidebarSortOptions newestFirst={sidebarNewestFirst} />}
                   </ComboboxPopup>
                 </Combobox>
               }

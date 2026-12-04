@@ -533,6 +533,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt("Working section")]
       : []),
+    ...(settings.sidebarNewestFirst !== DEFAULT_UNIFIED_SETTINGS.sidebarNewestFirst
+      ? [gt("Newest first")]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt("Auto-settle inactive threads")]
       : []),
@@ -720,6 +723,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarNewestFirst: DEFAULT_UNIFIED_SETTINGS.sidebarNewestFirst,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -963,6 +967,36 @@ export function GeneralSettingsPanel() {
                 updateSettings({ sidebarWorkingShelfEnabled: Boolean(checked) })
               }
               aria-label={gt("Working section")}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("newest-first")}
+          description={
+            <T>
+              List open threads by their latest message, without project folders. Pinned threads
+              stay on top, and threads cannot be reordered by hand.
+            </T>
+          }
+          resetAction={
+            settings.sidebarNewestFirst !== DEFAULT_UNIFIED_SETTINGS.sidebarNewestFirst ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset newest first to default")}
+                onClick={() =>
+                  updateSettings({
+                    sidebarNewestFirst: DEFAULT_UNIFIED_SETTINGS.sidebarNewestFirst,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.sidebarNewestFirst}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarNewestFirst: Boolean(checked) })
+              }
+              aria-label={gt("Newest first")}
             />
           }
         />

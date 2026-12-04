@@ -9,7 +9,11 @@ interface AfterPackContext {
   readonly appOutDir: string;
   readonly electronPlatformName: string;
   readonly packager: {
-    readonly appInfo: { readonly id: string; readonly productFilename: string };
+    readonly appInfo: {
+      readonly id: string;
+      readonly productFilename: string;
+      readonly version: string;
+    };
   };
 }
 

@@ -57,7 +57,9 @@ function IosWirelessUpdateSection() {
     if (!outcome.ok && outcome.error) {
       Dialog.alert(
         gt("Update check failed"),
-        gt("Make sure Tailscale is connected ({reason}).", { reason: outcome.error }),
+        gt("Check your internet connection and try again ({reason}).", {
+          reason: outcome.error,
+        }),
       );
       return;
     }
