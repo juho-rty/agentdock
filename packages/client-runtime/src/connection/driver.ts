@@ -245,9 +245,21 @@ export const make = Effect.gen(function* () {
         yield* reportProgress({ stage: "preparing" });
         const prepared = yield* resolver.prepare(routeEntry(entry, route));
         yield* reportProgress({ stage: "opening", prepared });
-        const session = yield* sessions.connect(prepared);
-        yield* reportProgress({ stage: "synchronizing", prepared });
-        yield* session.ready;
+        const session = yield* Effect.gen(function* () {
+          const session = yield* sessions.connect(prepared);
+          yield* reportProgress({ stage: "synchronizing", prepared });
+          yield* session.ready;
+          return session;
+        }).pipe(
+          // Includes interruption: a socket that hangs until the attempt times out does not
+          // get to skip the host checks on the next one.
+          Effect.onError(() => remote.forgetConnection(prepared)),
+        );
+        // The descriptor the server reports over its socket is the one the next connect trusts.
+        const config = yield* session.initialConfig.pipe(Effect.option);
+        yield* remote.confirmConnection(
+          Option.isSome(config) ? { ...prepared, descriptor: config.value.environment } : prepared,
+        );
         // The server closes a socket when its session expires, unless the same key renewed it.
         if (prepared.httpAuthorization?._tag === "Dpop") {
           yield* remote

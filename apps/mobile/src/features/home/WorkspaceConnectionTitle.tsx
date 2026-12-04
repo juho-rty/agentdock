@@ -13,7 +13,8 @@ import {
   type WorkspaceConnectionStatusPresentation,
 } from "./workspace-connection-status";
 
-const STATUS_SHOW_DELAY_MS = 800;
+// A reconnect after a resume usually finishes inside this, so it shows no status at all.
+const STATUS_SHOW_DELAY_MS = 1_500;
 const FADE_IN_MS = 250;
 
 type ConnectionStatus = WorkspaceConnectionStatusPresentation & {

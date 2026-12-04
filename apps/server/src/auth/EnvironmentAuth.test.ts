@@ -1088,5 +1088,45 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
       ),
     );
+
+    // The iPhone app reconnects this way, without fetching a ticket first.
+    it.effect("accepts a DPoP access token and proof as headers on a socket upgrade", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const key = makeDpopKey();
+        const other = makeDpopKey();
+        const { access_token: token } = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+          "desktop-bootstrap-token",
+          ["orchestration:read"],
+          requestMetadata,
+          { proofKeyThumbprint: key.thumbprint },
+        );
+        const session = yield* sessions.verify(token);
+        const socketUrl = "http://192.168.1.50:3773/ws";
+        const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+        const upgrade = (proof: string) =>
+          serverAuth.authenticateWebSocketUpgrade(
+            {
+              method: "GET",
+              url: "/ws?orchestrationProtocol=2&connectionMethod=direct",
+              cookies: {},
+              headers: { host: "192.168.1.50:3773", authorization: `DPoP ${token}`, dpop: proof },
+            } as never,
+            "rpc",
+          );
+        const proof = key.sign({ method: "GET", url: socketUrl, token, iat });
+
+        expect((yield* upgrade(proof)).sessionId).toBe(session.sessionId);
+        const replayed = yield* Effect.flip(upgrade(proof));
+        expect(replayed._tag).toBe("ServerAuthInvalidCredentialError");
+        const wrongKey = yield* Effect.flip(
+          upgrade(other.sign({ method: "GET", url: socketUrl, token, iat })),
+        );
+        expect(wrongKey._tag).toBe("ServerAuthInvalidCredentialError");
+      }).pipe(
+        Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
+      ),
+    );
   },
 );

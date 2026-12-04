@@ -51,6 +51,16 @@ export class AnalyticsDevice extends Context.Reference<{
   defaultValue: () => ({ id: Effect.succeedNone }),
 }) {}
 
+/**
+ * Whether this platform's WebSocket sends handshake headers. Browsers cannot, so their sockets
+ * carry a ticket fetched first; a client that can sends its credential and proof as headers on
+ * the upgrade itself, which saves that round trip on every reconnect.
+ */
+export class SocketHandshakeHeaders extends Context.Reference<boolean>(
+  "@t3tools/client-runtime/platform/capabilities/SocketHandshakeHeaders",
+  { defaultValue: () => false },
+) {}
+
 export class ClientPresentation extends Context.Service<
   ClientPresentation,
   {

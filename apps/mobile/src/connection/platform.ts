@@ -21,6 +21,7 @@ import { AppState } from "react-native";
 
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
+import * as NativeWebSocket from "../native/nativeWebSocket";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
@@ -194,6 +195,7 @@ const layerCapabilities = Layer.effectContext(
           bearerToken: Effect.succeedNone,
         }),
       ),
+      Context.add(ClientCapabilities.SocketHandshakeHeaders, NativeWebSocket.sendsHandshakeHeaders),
       // The relay device id already persists in secure storage; analytics only sends its hash.
       Context.add(ClientCapabilities.AnalyticsDevice, {
         id: storage.loadOrCreateAgentAwarenessDeviceId.pipe(Effect.option),

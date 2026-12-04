@@ -27,7 +27,7 @@ import {
   DpopConnectionCredential,
 } from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
-import { BearerConnectionTarget } from "../connection/model.ts";
+import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import * as ConnectionProfileStore from "../connection/profileStore.ts";
 import * as ConnectionResolver from "../connection/resolver.ts";
 
@@ -128,6 +128,7 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
   readonly beforePut?: Effect.Effect<void>;
   readonly clerkToken?: ClientCapabilities.CloudSession["Service"]["clerkToken"];
   readonly credentials?: ReadonlyArray<readonly [string, ConnectionCredential]>;
+  readonly socketHandshakeHeaders?: boolean;
 }) {
   const tokens = yield* Ref.make(
     new Map(
@@ -223,6 +224,10 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
           deviceId: Effect.succeedSome("device-1"),
         }),
         Layer.succeed(TokenStore.RemoteDpopAccessTokenStore, tokenStore),
+        Layer.succeed(
+          ClientCapabilities.SocketHandshakeHeaders,
+          input.socketHandshakeHeaders ?? false,
+        ),
         ConnectionCredentialStore.layerMemory(input.credentials),
         Layer.succeed(
           ClientCapabilities.ClientPresentation,
@@ -388,6 +393,128 @@ describe("RemoteEnvironmentAuthorization", () => {
       ]);
     }),
   );
+
+  describe("reconnecting to a direct host that served a socket", () => {
+    const directTarget = new BearerConnectionTarget({
+      environmentId: ENVIRONMENT_ID,
+      label: DESCRIPTOR.label,
+      connectionId: "direct-1",
+    });
+    const directCredentials = [
+      [
+        "direct-1",
+        new DpopConnectionCredential({
+          accessToken: "direct-token",
+          expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+        }),
+      ],
+    ] as const;
+    const authorizeDirect = Effect.gen(function* () {
+      const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+      const authorized = yield* remote.authorizeDirectDpop({
+        expectedEnvironmentId: ENVIRONMENT_ID,
+        connectionId: "direct-1",
+        httpBaseUrl: ENDPOINT.httpBaseUrl,
+        wsBaseUrl: ENDPOINT.wsBaseUrl,
+      });
+      return { ...authorized, target: directTarget } satisfies PreparedConnection;
+    });
+
+    it.effect("puts the credential on the upgrade and skips the descriptor and ticket", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          responses: [websocketTicket("first-ticket"), websocketTicket("after-failure-ticket")],
+          descriptor: DESCRIPTOR,
+          credentials: directCredentials,
+          socketHandshakeHeaders: true,
+        });
+
+        yield* Effect.gen(function* () {
+          const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+          const first = yield* authorizeDirect;
+          expect(first.socketUrl).toContain("wsTicket=first-ticket");
+          expect(first.socketHeaders).toBeUndefined();
+          // The descriptor the server reported over the socket is the one kept.
+          const live: ExecutionEnvironmentDescriptor = {
+            ...DESCRIPTOR,
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.1-live",
+          };
+          yield* remote.confirmConnection({ ...first, descriptor: live });
+          const requestsBefore = harness.fetch.calls.length;
+
+          const second = yield* authorizeDirect;
+          expect(harness.fetch.calls).toHaveLength(requestsBefore);
+          const socketUrl = new URL(second.socketUrl);
+          expect(socketUrl.pathname).toBe("/ws");
+          expect(socketUrl.searchParams.has("wsTicket")).toBe(false);
+          expect(socketUrl.searchParams.get("connectionMethod")).toBe("direct");
+          expect(second.socketHeaders).toEqual({
+            authorization: "DPoP direct-token",
+            dpop: `proof:${ENDPOINT.httpBaseUrl}/ws`,
+          });
+          expect(second.descriptor).toEqual(live);
+          expect((yield* Ref.get(harness.proofInputs)).at(-1)).toEqual({
+            method: "GET",
+            url: `${ENDPOINT.httpBaseUrl}/ws`,
+            accessToken: "direct-token",
+          });
+
+          // A socket that fails before ready sends the next connect through the checks again.
+          yield* remote.forgetConnection(second);
+          const third = yield* authorizeDirect;
+          expect(third.socketUrl).toContain("wsTicket=after-failure-ticket");
+          expect(third.socketHeaders).toBeUndefined();
+        }).pipe(Effect.provide(harness.layer));
+
+        expect(requestsTo(harness, "/.well-known/t3/environment")).toBe(2);
+      }),
+    );
+
+    it.effect("keeps tickets when the socket cannot send handshake headers", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          responses: [websocketTicket("first-ticket"), websocketTicket("second-ticket")],
+          descriptor: DESCRIPTOR,
+          credentials: directCredentials,
+        });
+
+        const second = yield* Effect.gen(function* () {
+          const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+          yield* remote.confirmConnection(yield* authorizeDirect);
+          return yield* authorizeDirect;
+        }).pipe(Effect.provide(harness.layer));
+
+        expect(second.socketUrl).toContain("wsTicket=second-ticket");
+        expect(second.socketHeaders).toBeUndefined();
+      }),
+    );
+
+    it.effect("goes back to tickets once header sockets keep failing", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          responses: Array.from({ length: 5 }, (_, index) => websocketTicket(`ticket-${index}`)),
+          descriptor: DESCRIPTOR,
+          credentials: directCredentials,
+          socketHandshakeHeaders: true,
+        });
+
+        const used = yield* Effect.gen(function* () {
+          const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+          const used: Array<string> = [];
+          for (let round = 0; round < 4; round++) {
+            yield* remote.confirmConnection(yield* authorizeDirect);
+            const reconnect = yield* authorizeDirect;
+            used.push(reconnect.socketHeaders === undefined ? "ticket" : "headers");
+            yield* remote.forgetConnection(reconnect);
+          }
+          return used;
+        }).pipe(Effect.provide(harness.layer));
+
+        expect(used).toEqual(["headers", "headers", "headers", "ticket"]);
+      }),
+    );
+  });
 
   it.effect("renews another direct host while the first host is unresponsive", () =>
     Effect.gen(function* () {

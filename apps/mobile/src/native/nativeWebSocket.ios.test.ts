@@ -57,6 +57,42 @@ describe("NativeWebSocket", () => {
     expect(native.sendBinary).toHaveBeenCalledWith(id, bytes);
   });
 
+  it("sends handshake headers with the protocols through the native module", () => {
+    const native = {
+      connect: vi.fn(() => 1),
+      connectWithHeaders: vi.fn(() => 2),
+      sendText: vi.fn(),
+      sendBinary: vi.fn(),
+      close: vi.fn(),
+      addListener: vi.fn(() => ({ remove: () => {} })),
+    } satisfies NativeWebSocket.NativeModule;
+    const sockets = new NativeWebSocket.Sockets(native);
+    const headers = { authorization: "DPoP token", dpop: "proof" };
+
+    const withHeaders = new NativeWebSocket.Connection(sockets, "wss://host/ws", {
+      protocols: ["t3"],
+      headers,
+    });
+    const withoutHeaders = new NativeWebSocket.Connection(sockets, "wss://host/ws", {
+      protocols: "t3",
+    });
+
+    expect([withHeaders.url, withoutHeaders.url]).toEqual(["wss://host/ws", "wss://host/ws"]);
+    expect(native.connectWithHeaders).toHaveBeenCalledExactlyOnceWith(
+      "wss://host/ws",
+      ["t3"],
+      headers,
+    );
+    expect(native.connect).toHaveBeenCalledExactlyOnceWith("wss://host/ws", ["t3"]);
+  });
+
+  it("refuses handshake headers on a binary that cannot send them", () => {
+    const { sockets } = setup();
+    expect(
+      () => new NativeWebSocket.Connection(sockets, "wss://host/ws", { headers: { a: "b" } }),
+    ).toThrow(/cannot send handshake headers/);
+  });
+
   it("reports the server's close frame once and ignores later events", () => {
     const { emit, socket, events, id } = setup();
     emit("open", { id });

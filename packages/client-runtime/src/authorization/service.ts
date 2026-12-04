@@ -14,6 +14,7 @@ import {
   exchangeRemoteDpopAccessToken,
   type RemoteEnvironmentAuthError,
   resolveRemoteDpopWebSocketConnectionUrl,
+  resolveRemoteDpopWebSocketHeaders,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
 import {
@@ -30,6 +31,7 @@ import {
   ConnectionTransientError,
   type ConnectionAttemptError,
   type DirectDpopConnection,
+  type PreparedConnection,
 } from "../connection/model.ts";
 import { isNearbyAddress } from "../connection/routes.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
@@ -58,6 +60,7 @@ export interface AuthorizedRemoteEnvironment {
   readonly label: string;
   readonly httpBaseUrl: string;
   readonly socketUrl: string;
+  readonly socketHeaders?: Readonly<Record<string, string>>;
   readonly httpAuthorization: PreparedHttpAuthorization;
   readonly descriptor?: ExecutionEnvironmentDescriptor;
 }
@@ -116,6 +119,13 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       keepsItsHost: boolean,
     ) => Effect.Effect<void>;
     /**
+     * The socket of a prepared connection reached ready. A direct DPoP address that served
+     * one may then skip its descriptor read and ticket on the next connect.
+     */
+    readonly confirmConnection: (prepared: PreparedConnection) => Effect.Effect<void>;
+    /** The socket of a prepared connection failed before ready, so the next connect checks the host again. */
+    readonly forgetConnection: (prepared: PreparedConnection) => Effect.Effect<void>;
+    /**
      * Renews a live socket's token before it expires, so the server moves the
      * socket to the new session instead of closing it. Runs until interrupted.
      */
@@ -132,6 +142,12 @@ const DPOP_AUTHORIZATION_TIMEOUT_MS = 30_000;
 const CHECKED_DESCRIPTOR_TTL_NANOS = 5_000_000_000n;
 // A loopback or LAN host answers well inside this, so a dead one frees its attempt sooner.
 const NEARBY_DESCRIPTOR_TIMEOUT_MS = 3_000;
+// How long the descriptor a host reported over its last socket stands in for a read. Every
+// connect that reaches ready replaces it, so it is never older than the last session.
+const SERVED_HOST_TTL_MS = 24 * 60 * 60 * 1_000;
+// Connects that send their credential as handshake headers and fail before ready, one after
+// another, before the address goes back to tickets for the rest of the process.
+const MAX_HEADER_SOCKET_FAILURES = 3;
 
 /** A token with the descriptor its mint read. A cached token has none. */
 interface IssuedDpopToken {
@@ -184,6 +200,7 @@ export const make = Effect.gen(function* () {
   const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const httpClient = yield* HttpClient.HttpClient;
+  const socketHandshakeHeaders = yield* ClientCapabilities.SocketHandshakeHeaders;
   const tokenLock = yield* Semaphore.make(1);
   const directTokenLocks = yield* KeyedLock.make<string>();
   const tokenOwners = new Map<
@@ -207,6 +224,38 @@ export const make = Effect.gen(function* () {
     string,
     { readonly descriptor: ExecutionEnvironmentDescriptor; readonly at: bigint }
   >();
+
+  // Direct DPoP addresses whose last socket reached ready, with the descriptor that socket's
+  // server reported. Reconnecting to one, a client whose socket sends handshake headers puts
+  // its credential on the upgrade and skips the descriptor read and the ticket, two round
+  // trips. Only over HTTPS, where the certificate keeps the name on the same machine.
+  const servedHosts = new Map<
+    string,
+    { readonly descriptor: ExecutionEnvironmentDescriptor; readonly atMs: number }
+  >();
+  const headerSocketFailures = new Map<string, number>();
+
+  const isServedHostCandidate = (prepared: PreparedConnection) =>
+    socketHandshakeHeaders &&
+    prepared.httpBaseUrl.startsWith("https:") &&
+    prepared.httpAuthorization?._tag === "Dpop" &&
+    prepared.httpAuthorization.directConnection !== undefined;
+
+  const servedDescriptor = Effect.fnUntraced(function* (input: {
+    readonly expectedEnvironmentId: EnvironmentId;
+    readonly httpBaseUrl: string;
+  }) {
+    if (!socketHandshakeHeaders || !input.httpBaseUrl.startsWith("https:")) return undefined;
+    if ((headerSocketFailures.get(input.httpBaseUrl) ?? 0) >= MAX_HEADER_SOCKET_FAILURES) {
+      return undefined;
+    }
+    const served = servedHosts.get(input.httpBaseUrl);
+    if (served === undefined || served.descriptor.environmentId !== input.expectedEnvironmentId) {
+      return undefined;
+    }
+    const ageMs = (yield* Clock.currentTimeMillis) - served.atMs;
+    return ageMs >= 0 && ageMs <= SERVED_HOST_TTL_MS ? served.descriptor : undefined;
+  });
 
   /**
    * A saved LAN address can belong to another machine on a different network.
@@ -620,12 +669,44 @@ export const make = Effect.gen(function* () {
     function* (
       input: Parameters<RemoteEnvironmentAuthorization["Service"]["authorizeDirectDpop"]>[0],
     ) {
+      const connection = { connectionId: input.connectionId, httpBaseUrl: input.httpBaseUrl };
+      const served = yield* servedDescriptor(input);
+      yield* Effect.annotateCurrentSpan({
+        "connection.socket_authorization": served === undefined ? "ticket" : "headers",
+      });
+      if (served !== undefined) {
+        // A refused token fails the socket, and the connect after it goes through a ticket,
+        // which renews a token the host refuses.
+        const credential = yield* directDpopToken(connection);
+        const socket = yield* resolveRemoteDpopWebSocketHeaders({
+          wsBaseUrl: input.wsBaseUrl,
+          accessToken: credential.accessToken,
+          createProof: (proof) =>
+            signer
+              .createProof(proof)
+              .pipe(
+                Effect.mapError(
+                  proofError(msg("Could not create the websocket authorization proof.")),
+                ),
+              ),
+          clientMetadata: presentation.metadata,
+          connectionMethod: "direct",
+        });
+        return {
+          environmentId: served.environmentId,
+          label: served.label,
+          httpBaseUrl: input.httpBaseUrl,
+          socketUrl: socket.socketUrl,
+          socketHeaders: socket.socketHeaders,
+          descriptor: served,
+          httpAuthorization: directHttpAuthorization(connection, credential),
+        };
+      }
       const descriptor = yield* verifyDirectEndpoint({
         expectedEnvironmentId: input.expectedEnvironmentId,
         httpBaseUrl: input.httpBaseUrl,
         connectionMethod: "direct",
       });
-      const connection = { connectionId: input.connectionId, httpBaseUrl: input.httpBaseUrl };
       const openSocket = (credential: DpopConnectionCredential) =>
         resolveRemoteDpopWebSocketConnectionUrl({
           wsBaseUrl: input.wsBaseUrl,
@@ -763,6 +844,27 @@ export const make = Effect.gen(function* () {
         at: yield* Clock.monotonicTimeNanos,
       });
     }),
+    confirmConnection: Effect.fnUntraced(function* (prepared) {
+      if (!isServedHostCandidate(prepared)) return;
+      if (prepared.socketHeaders !== undefined) headerSocketFailures.delete(prepared.httpBaseUrl);
+      const descriptor = prepared.descriptor;
+      if (descriptor === undefined || descriptor.environmentId !== prepared.environmentId) {
+        servedHosts.delete(prepared.httpBaseUrl);
+        return;
+      }
+      servedHosts.set(prepared.httpBaseUrl, { descriptor, atMs: yield* Clock.currentTimeMillis });
+    }),
+    forgetConnection: Effect.fn("RemoteEnvironmentAuthorization.forgetConnection")(
+      function (prepared) {
+        return Effect.sync(() => {
+          if (!isServedHostCandidate(prepared)) return;
+          servedHosts.delete(prepared.httpBaseUrl);
+          if (prepared.socketHeaders === undefined) return;
+          const failures = headerSocketFailures.get(prepared.httpBaseUrl) ?? 0;
+          headerSocketFailures.set(prepared.httpBaseUrl, failures + 1);
+        });
+      },
+    ),
     authorizeDpop: Effect.fn("environment.authorization")(function (input) {
       return authorizeDpop(input);
     }),

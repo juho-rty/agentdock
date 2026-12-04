@@ -19,6 +19,12 @@ interface NativeEvents {
 
 export interface NativeModule {
   connect(url: string, protocols: ReadonlyArray<string>): number;
+  /** Absent from binaries built before sockets sent handshake headers. */
+  connectWithHeaders?(
+    url: string,
+    protocols: ReadonlyArray<string>,
+    headers: Readonly<Record<string, string>>,
+  ): number;
   sendText(id: number, text: string): void;
   sendBinary(id: number, bytes: Uint8Array): void;
   close(id: number, code: number, reason: string): void;
@@ -31,6 +37,26 @@ export interface NativeModule {
 interface Listener {
   readonly listener: (event: Socket.WebSocketEvent) => void;
   readonly once: boolean;
+}
+
+type ConnectionOptions = string | ReadonlyArray<string> | Socket.WebSocketClientOptions;
+
+const isProtocolList = (options: ConnectionOptions): options is ReadonlyArray<string> =>
+  Array.isArray(options);
+
+const protocolList = (protocols: string | ReadonlyArray<string> | undefined) =>
+  protocols === undefined ? [] : typeof protocols === "string" ? [protocols] : protocols;
+
+function openNative(native: NativeModule, url: string, options: ConnectionOptions | undefined) {
+  if (options === undefined || typeof options === "string" || isProtocolList(options)) {
+    return native.connect(url, protocolList(options));
+  }
+  const protocols = protocolList(options.protocols);
+  if (options.headers === undefined) return native.connect(url, protocols);
+  if (native.connectWithHeaders === undefined) {
+    throw new TypeError("This build's native WebSocket cannot send handshake headers");
+  }
+  return native.connectWithHeaders(url, protocols, options.headers);
 }
 
 /** Subset of the WHATWG WebSocket API that Effect's socket layer touches, over the native module. */
@@ -47,13 +73,10 @@ export class Connection implements Socket.WebSocketLike {
   readonly #sockets: Sockets;
   readonly #listeners = new Map<EventType, Array<Listener>>();
 
-  constructor(sockets: Sockets, url: string, protocols?: string | ReadonlyArray<string>) {
+  constructor(sockets: Sockets, url: string, options?: ConnectionOptions) {
     this.url = url;
     this.#sockets = sockets;
-    this.#id = sockets.native.connect(
-      url,
-      protocols === undefined ? [] : typeof protocols === "string" ? [protocols] : protocols,
-    );
+    this.#id = openNative(sockets.native, url, options);
     sockets.register(this.#id, this);
   }
 
@@ -176,12 +199,7 @@ function layerFromModule(native: NativeModule): Layer.Layer<Socket.WebSocketCons
         Effect.sync(() => new Sockets(native)),
         (sockets) => Effect.sync(() => sockets.dispose()),
       ),
-      (sockets) => (url, options) => {
-        if (options !== undefined && typeof options !== "string" && !Array.isArray(options)) {
-          throw new TypeError("WebSocket client options are not supported by the native WebSocket");
-        }
-        return new Connection(sockets, url, options);
-      },
+      (sockets) => (url, options) => new Connection(sockets, url, options),
     ),
   );
 }
@@ -191,3 +209,7 @@ const native = requireOptionalNativeModule<NativeModule>("T3WebSocket");
 // A dev client built before this module shipped still has SocketRocket.
 export const layer: Layer.Layer<Socket.WebSocketConstructor> =
   native === null ? Socket.layerWebSocketConstructorGlobal : layerFromModule(native);
+
+/** Whether this binary's sockets can carry a credential on the upgrade instead of a ticket. */
+export const sendsHandshakeHeaders =
+  native !== null && typeof native.connectWithHeaders === "function";

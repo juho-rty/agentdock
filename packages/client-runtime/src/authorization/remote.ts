@@ -359,3 +359,38 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
   );
   return url.toString();
 });
+
+/**
+ * For a socket that can send handshake headers: the access token and its proof go on the
+ * upgrade itself, as on any HTTP request, so no ticket is fetched first.
+ */
+export const resolveRemoteDpopWebSocketHeaders = Effect.fn(
+  "clientRuntime.authorization.resolveRemoteDpopWebSocketHeaders",
+)(function* <E>(input: {
+  readonly wsBaseUrl: string;
+  readonly accessToken: string;
+  readonly createProof: (input: {
+    readonly method: "GET";
+    readonly url: string;
+    readonly accessToken: string;
+  }) => Effect.Effect<string, E>;
+  readonly clientMetadata?: AuthClientPresentationMetadata;
+  readonly connectionMethod?: ClientConnectionMethod;
+}) {
+  const url = rpcSocketUrl(input.wsBaseUrl);
+  const proof = yield* input.createProof({
+    method: "GET",
+    url: `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}${url.pathname}`,
+    accessToken: input.accessToken,
+  });
+  appendClientConnectionParams(
+    url,
+    input.clientMetadata,
+    input.connectionMethod,
+    yield* readClientOwnerParams,
+  );
+  return {
+    socketUrl: url.toString(),
+    socketHeaders: { authorization: `DPoP ${input.accessToken}`, dpop: proof },
+  };
+});
