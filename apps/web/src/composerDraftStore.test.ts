@@ -94,6 +94,7 @@ import {
   composerFileNeedsReattach,
   hydrateImagesFromPersisted,
   partializeComposerDraftStoreState,
+  upgradeSyncedFolderDraftProjectKeys,
   useComposerDraftStore,
   DraftId,
 } from "./composerDraftStore";
@@ -2952,5 +2953,61 @@ describe("composerDraftStore checkout pull request", () => {
       vi.useRealTimers();
       resetComposerDraftStore();
     }
+  });
+});
+
+describe("upgradeSyncedFolderDraftProjectKeys", () => {
+  const draftThread = (logicalProjectKey: string) => ({
+    threadId: ThreadId.make(`thread-${logicalProjectKey.length}`),
+    environmentId: "mac",
+    projectId: ProjectId.make("project"),
+    logicalProjectKey,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+    branch: null,
+    worktreePath: null,
+    envMode: "local" as const,
+    startFromOrigin: false,
+    promotedTo: null,
+  });
+
+  it("moves a Dropbox project's draft from its machine key to the folder key", () => {
+    const machineKey = "mac:/Volumes/LAB_SSD/Dropbox/Research/Figure";
+    const upgraded = upgradeSyncedFolderDraftProjectKeys({
+      draftsByThreadKey: {},
+      draftThreadsByThreadKey: {
+        dropbox: draftThread(machineKey),
+        local: draftThread("mac:/Users/me/code"),
+      },
+      logicalProjectDraftThreadKeyByLogicalProjectKey: {
+        [machineKey]: "dropbox",
+        "mac:/Users/me/code": "local",
+        "github.com/t3tools/t3code": "repository",
+      },
+    });
+    expect(upgraded.logicalProjectDraftThreadKeyByLogicalProjectKey).toEqual({
+      "dropbox/research/figure": "dropbox",
+      "mac:/Users/me/code": "local",
+      "github.com/t3tools/t3code": "repository",
+    });
+    expect(upgraded.draftThreadsByThreadKey.dropbox?.logicalProjectKey).toBe(
+      "dropbox/research/figure",
+    );
+    expect(upgraded.draftThreadsByThreadKey.local?.logicalProjectKey).toBe("mac:/Users/me/code");
+  });
+
+  it("keeps a draft already under the folder key", () => {
+    const upgraded = upgradeSyncedFolderDraftProjectKeys({
+      draftsByThreadKey: {},
+      draftThreadsByThreadKey: {},
+      logicalProjectDraftThreadKeyByLogicalProjectKey: {
+        "windows:c:\\users\\me\\dropbox\\research\\figure": "older",
+        "dropbox/research/figure": "current",
+      },
+    });
+    expect(upgraded.logicalProjectDraftThreadKeyByLogicalProjectKey).toEqual({
+      "dropbox/research/figure": "current",
+    });
   });
 });

@@ -36,6 +36,11 @@ const mocks = vi.hoisted(() => ({
   serverConfig: vi.fn(),
   openScratch: vi.fn(),
   prepareTriage: vi.fn(),
+  createCommand: {},
+  createProject: vi.fn(),
+  waitForProject: vi.fn(),
+  connected: vi.fn(),
+  serverConfigs: vi.fn(),
 }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
@@ -48,13 +53,14 @@ vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
   useThreadShells: () => [],
   useEnvironmentServerConfig: () => mocks.serverConfig() ?? null,
-  useServerConfigs: () => new Map(),
+  useServerConfigs: () => mocks.serverConfigs(),
+  waitForProject: mocks.waitForProject,
 }));
 vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
 }));
 vi.mock("../../state/projects", () => ({
-  projectEnvironment: { readFile: mocks.readFile, openScratch: {} },
+  projectEnvironment: { readFile: mocks.readFile, openScratch: {}, create: mocks.createCommand },
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: mocks.session },
@@ -70,11 +76,14 @@ vi.mock("../../state/project-grouping", () => ({
   useMobileProjectGroupingSettings: () => ({ sidebarProjectGroupingMode: "none" }),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.openScratch }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: unknown) =>
+    command === mocks.createCommand ? mocks.createProject : mocks.openScratch,
+}));
 vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => mocks.prepareTriage }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
-  useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useRemoteConnectionStatus: () => ({ connectedEnvironments: mocks.connected() }),
   setPendingConnectionError: vi.fn(),
 }));
 vi.mock("../../state/use-model-option-memory", () => ({
@@ -110,6 +119,7 @@ vi.mock("../../state/workspace", () => ({
 }));
 vi.mock("../../state/shell", () => ({ useEnvironmentShellReadiness: () => ({}) }));
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => 0 }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "00000000-0000-4000-8000-000000000000" }));
 
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
 
@@ -136,6 +146,8 @@ function setup() {
   mocks.registry.mockReturnValue(registry);
   const projects = [project("one", "a"), project("one", "b"), project("two", "b")];
   mocks.projects.mockReturnValue(projects);
+  mocks.connected.mockReturnValue([]);
+  mocks.serverConfigs.mockReturnValue(new Map());
   mocks.presentation.mockReturnValue({
     isReady: true,
     presentation: { connection: { phase: "connected", error: null } },
@@ -461,3 +473,54 @@ it.each([
     expect(screen.current.selectedProject).toEqual(screen.projects[expectedProject]);
   },
 );
+
+it("opens a Dropbox project on a machine that syncs its folder but has no project for it", async () => {
+  using screen = setup();
+  const synced = {
+    ...project("one", "figure"),
+    workspaceRoot: "/Volumes/SSD/Dropbox/Research/Figure",
+  };
+  const elsewhere = {
+    ...project("two", "instinct"),
+    workspaceRoot: "C:\\Users\\me\\Dropbox\\Apps",
+  };
+  const opened = {
+    ...project("two", "opened"),
+    workspaceRoot: "C:\\Users\\me\\Dropbox\\Research\\Figure",
+  };
+  mocks.projects.mockReturnValue([synced, elsewhere]);
+  mocks.connected.mockReturnValue(
+    ["one", "two"].map((id) => ({
+      environmentId: EnvironmentId.make(id),
+      environmentLabel: `Machine ${id}`,
+      connectionState: "connected",
+    })),
+  );
+  mocks.createProject.mockResolvedValue({ _tag: "Success", value: undefined });
+  mocks.waitForProject.mockImplementation(async () => {
+    mocks.projects.mockReturnValue([synced, elsewhere, opened]);
+    return opened;
+  });
+  await screen.render(true, synced);
+  expect(screen.current.environments).toContainEqual({
+    environmentId: "two",
+    environmentLabel: "Machine two",
+    syncedWorkspaceRoot: opened.workspaceRoot,
+  });
+
+  let switched = false;
+  await act(async () => {
+    switched = await screen.current.switchEnvironment(EnvironmentId.make("two"));
+  });
+
+  expect(switched).toBe(true);
+  expect(mocks.createProject).toHaveBeenCalledWith({
+    environmentId: "two",
+    input: expect.objectContaining({
+      title: "figure",
+      workspaceRoot: opened.workspaceRoot,
+      createWorkspaceRootIfMissing: false,
+    }),
+  });
+  expect(screen.current.selectedProject).toEqual(opened);
+});

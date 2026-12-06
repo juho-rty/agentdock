@@ -11,6 +11,7 @@ import {
   resolveDraftProjectSelection,
   resolveEnvironmentProjectMatch,
   resolveNewTaskScratchOption,
+  syncedFolderPathForProject,
 } from "./new-task-project-selection";
 
 function makeProject(
@@ -151,6 +152,88 @@ describe("resolveEnvironmentProjectMatch", () => {
     expect(resolveEnvironmentProjectMatch([fork, unindexed], selected)).toBe(unindexed);
     expect(resolveEnvironmentProjectMatch([fork], selected)).toBe(fork);
     expect(isSameRepository(fork, selected)).toBe(false);
+  });
+
+  it("follows a Dropbox folder to its copy on a Windows machine", () => {
+    const selected = makeProject("figure", "mac", {
+      workspaceRoot: "/Volumes/LAB_SSD/Dropbox/Research/Hydrogel/05 Figure",
+    });
+    const target = [
+      makeProject("other-figure", "windows", {
+        title: "figure",
+        workspaceRoot: "C:\\Users\\me\\Desktop\\05 Figure",
+      }),
+      makeProject("synced", "windows", {
+        workspaceRoot: "C:\\Users\\me\\Dropbox\\Research\\Hydrogel\\05 Figure",
+      }),
+    ];
+    expect(resolveEnvironmentProjectMatch(target, selected)).toBe(target[1]);
+  });
+
+  it("matches a Windows folder's basename", () => {
+    const selected = makeProject("t3code", "mac", { workspaceRoot: "/Users/me/t3code" });
+    const target = [
+      makeProject("other", "windows"),
+      makeProject("srv", "windows", { workspaceRoot: "C:\\work\\t3code" }),
+    ];
+    expect(resolveEnvironmentProjectMatch(target, selected)).toBe(target[1]);
+  });
+});
+
+describe("syncedFolderPathForProject", () => {
+  const settings = {
+    sidebarProjectGroupingMode: "repository" as const,
+    sidebarProjectGroupingOverrides: {},
+  };
+  const selected = makeProject("figure", "mac", {
+    workspaceRoot: "/Volumes/LAB_SSD/Dropbox/Research/Hydrogel",
+  });
+  const windowsProjects = [
+    makeProject("instinct", "windows", { workspaceRoot: "C:\\Users\\me\\Dropbox\\Apps\\Instinct" }),
+  ];
+
+  it("puts the folder below the machine's reported Dropbox root", () => {
+    expect(
+      syncedFolderPathForProject({
+        project: selected,
+        groupingSettings: settings,
+        environmentId: EnvironmentId.make("windows"),
+        projects: [],
+        serverConfig: { syncedFolderRoots: ["D:\\Dropbox"] },
+      }),
+    ).toBe("D:\\Dropbox\\Research\\Hydrogel");
+  });
+
+  it("finds the root from the machine's other Dropbox projects", () => {
+    expect(
+      syncedFolderPathForProject({
+        project: selected,
+        groupingSettings: settings,
+        environmentId: EnvironmentId.make("windows"),
+        projects: windowsProjects,
+        serverConfig: undefined,
+      }),
+    ).toBe("C:\\Users\\me\\Dropbox\\Research\\Hydrogel");
+  });
+
+  it("offers nothing outside Dropbox, for a separate project, or without a known root", () => {
+    const input = {
+      groupingSettings: settings,
+      environmentId: EnvironmentId.make("windows"),
+      projects: windowsProjects,
+      serverConfig: undefined,
+    };
+    expect(
+      syncedFolderPathForProject({ ...input, project: makeProject("local", "mac") }),
+    ).toBeNull();
+    expect(
+      syncedFolderPathForProject({
+        ...input,
+        project: selected,
+        groupingSettings: { ...settings, sidebarProjectGroupingMode: "separate" },
+      }),
+    ).toBeNull();
+    expect(syncedFolderPathForProject({ ...input, project: selected, projects: [] })).toBeNull();
   });
 });
 

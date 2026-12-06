@@ -21,6 +21,11 @@ export interface EnvironmentOption {
   label: string;
   isPrimary: boolean;
   machine: EnvironmentMachineKind;
+  /**
+   * A machine that syncs the project's Dropbox folder but has no project for it yet: picking it
+   * adds the project at this folder.
+   */
+  syncedWorkspaceRoot?: string;
 }
 
 /** "Add to another machine" stays muted until hovered: easy to find, quieter than the machines. */

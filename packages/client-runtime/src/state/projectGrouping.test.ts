@@ -10,6 +10,8 @@ import {
   derivePhysicalProjectKey,
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
+  syncedFolderPathOnMachine,
+  upgradeLegacyProjectGroupKey,
   type ProjectGroupingSettings,
 } from "./projectGrouping.ts";
 
@@ -492,5 +494,131 @@ describe("sortProjectsByGroupOrder", () => {
       ],
     );
     expect(sorted.map((entry) => entry.id)).toEqual(["pinned", "recent", "archived", "unlisted"]);
+  });
+});
+
+describe("synced folders", () => {
+  const macbook = EnvironmentId.make("macbook");
+  const windows = EnvironmentId.make("windows");
+  const synced = (
+    id: string,
+    workspaceRoot: string,
+    env: EnvironmentId,
+    overrides: Partial<EnvironmentProject> = {},
+  ) =>
+    makeProject(id, workspaceRoot, { environmentId: env, repositoryIdentity: null, ...overrides });
+  const sameFolderOnThreeMachines = [
+    synced("mini", "/Volumes/LAB_SSD/Dropbox/Research/[2025]Hydrogel", environmentId, {
+      title: "Hydrogel",
+    }),
+    synced("macbook", "/Users/mac/Library/CloudStorage/Dropbox/Research/[2025]Hydrogel", macbook, {
+      title: "[2025]Hydrogel",
+    }),
+    synced("windows", "C:\\Users\\me\\Dropbox\\research\\[2025]Hydrogel", windows, {
+      title: "[2025]Hydrogel",
+    }),
+  ];
+
+  it.each(["repository", "repository_path"] as const)(
+    "makes one project of a Dropbox folder on every machine in %s mode",
+    (mode) => {
+      const groups = buildProjectGroups({
+        projects: sameFolderOnThreeMachines,
+        settings: settings(mode),
+        preferredEnvironmentId: environmentId,
+      });
+      expect(groups).toHaveLength(1);
+      expect(groups[0]?.key).toBe("dropbox/research/[2025]hydrogel");
+      expect(groups[0]?.label).toBe("Hydrogel");
+      expect(groups[0]?.memberProjectRefs.map((ref) => ref.environmentId)).toEqual([
+        environmentId,
+        macbook,
+        windows,
+      ]);
+    },
+  );
+
+  it("keeps each machine's copy apart in separate mode", () => {
+    const groups = buildProjectGroups({
+      projects: sameFolderOnThreeMachines,
+      settings: settings("separate"),
+    });
+    expect(groups).toHaveLength(3);
+  });
+
+  it("keeps other folders apart and leaves folders outside Dropbox keyed by machine", () => {
+    const other = synced(
+      "other",
+      "/Volumes/LAB_SSD/Dropbox/Research/[2025]Hydrogel/Figures",
+      macbook,
+    );
+    const local = synced("local", "/Users/mac/code/tool", macbook);
+    const groups = buildProjectGroups({
+      projects: [sameFolderOnThreeMachines[0]!, other, local],
+      settings: settings("repository"),
+    });
+    expect(groups.map((group) => group.key)).toEqual([
+      "dropbox/research/[2025]hydrogel",
+      "dropbox/research/[2025]hydrogel/figures",
+      derivePhysicalProjectKey(local),
+    ]);
+  });
+
+  it("groups a repository by its remote even inside Dropbox", () => {
+    const repository = makeProject("repo", "/Volumes/LAB_SSD/Dropbox/Apps/t3code");
+    expect(deriveLogicalProjectKeyFromSettings(repository, settings("repository"))).toBe(
+      "github.com/t3tools/t3code",
+    );
+  });
+
+  it("moves state stored under a synced folder's old machine key to its new key", () => {
+    for (const project of sameFolderOnThreeMachines) {
+      expect(upgradeLegacyProjectGroupKey(derivePhysicalProjectKey(project))).toBe(
+        "dropbox/research/[2025]hydrogel",
+      );
+    }
+    const local = synced("local", "/Users/mac/code/tool", macbook);
+    for (const key of [
+      derivePhysicalProjectKey(local),
+      "github.com/t3tools/t3code",
+      "github.com/t3tools/t3code::docs/Dropbox/notes",
+      `${environmentId}:project-id`,
+      "\0no-project",
+    ]) {
+      expect(upgradeLegacyProjectGroupKey(key)).toBe(key);
+    }
+  });
+
+  it("finds where another machine keeps the folder", () => {
+    const location = {
+      provider: "dropbox" as const,
+      account: "",
+      rootPath: "/Volumes/LAB_SSD/Dropbox",
+      relativePath: "Research/[2025]Hydrogel",
+    };
+    expect(
+      syncedFolderPathOnMachine({
+        location,
+        reportedRoots: ["C:\\Users\\me\\Dropbox"],
+        machineProjects: [],
+      }),
+    ).toBe("C:\\Users\\me\\Dropbox\\Research\\[2025]Hydrogel");
+    expect(
+      syncedFolderPathOnMachine({
+        location,
+        reportedRoots: undefined,
+        machineProjects: [
+          { workspaceRoot: "/Users/mac/code/tool" },
+          { workspaceRoot: "/Users/mac/Library/CloudStorage/Dropbox/Meetings/2026" },
+        ],
+      }),
+    ).toBe("/Users/mac/Library/CloudStorage/Dropbox/Research/[2025]Hydrogel");
+    expect(
+      syncedFolderPathOnMachine({
+        location,
+        reportedRoots: ["/Users/me/Dropbox (Acme)"],
+        machineProjects: [{ workspaceRoot: "/Users/me/code" }],
+      }),
+    ).toBeNull();
   });
 });

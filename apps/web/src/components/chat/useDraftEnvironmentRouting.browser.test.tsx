@@ -17,6 +17,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
@@ -29,7 +31,15 @@ const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
   pickedEnvironmentId: null as EnvironmentId | null,
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
+  runCommand: vi.fn<(value: unknown) => Promise<unknown>>(),
 }));
+function findProject(ref: { environmentId: EnvironmentId; projectId: ProjectId }) {
+  return (
+    resources.projects.find(
+      (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
+    ) ?? null
+  );
+}
 vi.mock("../../hooks/useLoadBalancedEnvironment", () => ({
   useLoadBalancedEnvironment: () => ({
     pending: false,
@@ -41,15 +51,17 @@ vi.mock("../../hooks/useLoadBalancedEnvironment", () => ({
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => resources.projects,
-  readProject: (ref: { environmentId: EnvironmentId; projectId: ProjectId }) =>
-    resources.projects.find(
-      (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
-    ) ?? null,
+  readProjects: () => resources.projects,
+  readProject: (ref: { environmentId: EnvironmentId; projectId: ProjectId }) => findProject(ref),
+  waitForProject: async (ref: { environmentId: EnvironmentId; projectId: ProjectId }) =>
+    findProject(ref) ?? Promise.reject(new Error("The project did not arrive.")),
 }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => resources.runCommand }));
 vi.mock("../../hooks/useScratchProject", () => ({ useScratchProject: () => ({}) }));
 
 function setup() {
   resources.refreshSelection.mockReset();
+  resources.runCommand.mockReset();
   resources.projects = [];
   resources.pickedEnvironmentId = null;
   const a = EnvironmentId.make("machine-a");
@@ -352,4 +364,124 @@ it.each([
   expect(draft?.activeProvider).toBe(codex);
   expect(draft?.modelSelectionByProvider[codex]?.model).toBe(model);
   expect(draft?.modelSelectionExplicit === true).toBe(explicit);
+});
+
+/** Machine C syncs the project's Dropbox folder but has no project for it yet. */
+function syncedFolderSetup() {
+  const routing = setup();
+  const { a, draftId, input, store } = routing;
+  const c = EnvironmentId.make("machine-c");
+  const workspaceRoot = "C:\\Users\\me\\Dropbox\\Research\\Hydrogel";
+  const sourceProject: EnvironmentProject = {
+    environmentId: a,
+    id: input.draftThread!.projectId,
+    title: "Hydrogel",
+    workspaceRoot: "/Volumes/LAB_SSD/Dropbox/Research/Hydrogel",
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-11-10T01:00:00.000Z",
+    updatedAt: "2026-11-10T01:00:00.000Z",
+  };
+  resources.projects = [sourceProject];
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "manual",
+    loadBalancedEnvironmentId: null,
+  });
+  const syncedInput: typeof input = {
+    ...input,
+    automaticEnvironment: false,
+    draftThread: store.getDraftSession(draftId),
+    logicalProjectEnvironments: [
+      input.logicalProjectEnvironments[0]!,
+      {
+        environmentId: c,
+        projectId: null,
+        label: c,
+        isPrimary: false,
+        machine: "desktop",
+        syncedWorkspaceRoot: workspaceRoot,
+      },
+    ],
+    environmentById: new Map([
+      ...input.environmentById,
+      [c, { ...input.environmentById.get(a)!, environmentId: c, label: c }],
+    ]),
+    providersByEnvironment: new Map([
+      ...input.providersByEnvironment,
+      [c, input.providersByEnvironment.get(a)!],
+    ]),
+  };
+  return { ...routing, c, sourceProject, syncedInput, workspaceRoot };
+}
+
+it("adds a Dropbox project on a machine that syncs its folder and moves the draft there", async () => {
+  const { c, draftId, store, syncedInput, workspaceRoot } = syncedFolderSetup();
+  resources.runCommand.mockImplementation(async (value) => {
+    const { environmentId, input } = value as {
+      environmentId: EnvironmentId;
+      input: { projectId: ProjectId; title: string; workspaceRoot: string };
+    };
+    resources.projects = [
+      ...resources.projects,
+      {
+        ...resources.projects[0]!,
+        environmentId,
+        id: input.projectId,
+        title: input.title,
+        workspaceRoot: input.workspaceRoot,
+      },
+    ];
+    return AsyncResult.success(undefined);
+  });
+  await using screen = await render(<Harness input={syncedInput} />);
+  await screen.getByRole("button", { name: `Switch to ${c}` }).click();
+  await expect.element(screen.getByText(c)).toBeInTheDocument();
+  expect(resources.runCommand).toHaveBeenCalledTimes(1);
+  expect(resources.runCommand).toHaveBeenCalledWith({
+    environmentId: c,
+    input: expect.objectContaining({
+      title: "Hydrogel",
+      workspaceRoot,
+      createWorkspaceRootIfMissing: false,
+    }),
+  });
+  const draft = store.getDraftSession(draftId);
+  expect(draft?.environmentId).toBe(c);
+  expect(draft?.projectId).toBe(resources.projects[1]!.id);
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+});
+
+it("reuses a project the machine already has at that folder", async () => {
+  const { c, draftId, sourceProject, store, syncedInput, workspaceRoot } = syncedFolderSetup();
+  const existing = {
+    ...sourceProject,
+    environmentId: c,
+    id: ProjectId.make("hydrogel-on-c"),
+    workspaceRoot,
+  };
+  resources.projects = [sourceProject, existing];
+  await using screen = await render(<Harness input={syncedInput} />);
+  await screen.getByRole("button", { name: `Switch to ${c}` }).click();
+  await expect.element(screen.getByText(c)).toBeInTheDocument();
+  expect(resources.runCommand).not.toHaveBeenCalled();
+  expect(store.getDraftSession(draftId)?.projectId).toBe(existing.id);
+});
+
+it("keeps the draft where it is when the folder has not synced to that machine", async () => {
+  const { a, c, draftId, store, syncedInput } = syncedFolderSetup();
+  let settle!: () => void;
+  const settled = new Promise<void>((done) => {
+    settle = done;
+  });
+  resources.runCommand.mockImplementation(async () => {
+    settle();
+    return AsyncResult.failure(Cause.fail(new Error("Workspace root does not exist.")));
+  });
+  await using screen = await render(<Harness input={syncedInput} />);
+  await screen.getByRole("button", { name: `Switch to ${c}` }).click();
+  await settled;
+  await act(async () => {});
+  await expect.element(screen.getByText(a)).toBeInTheDocument();
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
 });

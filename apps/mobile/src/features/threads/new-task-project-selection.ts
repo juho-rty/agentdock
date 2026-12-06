@@ -1,7 +1,14 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  derivePhysicalProjectKey,
+  syncedFolderPathOnMachine,
+  type ProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import { syncedFolderKey, syncedFolderLocationOf } from "@t3tools/shared/syncedFolder";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import type { HomeProjectScope } from "../home/homeThreadList";
@@ -75,6 +82,50 @@ export function resolveNewTaskScratchOption(input: {
   return environment ? { environmentId: environment.environmentId, ready: ready.length > 0 } : null;
 }
 
+/** The Dropbox folder a project sits in, keyed the same on every machine; null outside Dropbox. */
+export function syncedFolderKeyOfProject(
+  project: Pick<EnvironmentProject, "workspaceRoot"> | null,
+): string | null {
+  const location = project ? syncedFolderLocationOf(project.workspaceRoot) : null;
+  return location === null ? null : syncedFolderKey(location);
+}
+
+/** A workspace folder's last name, on either kind of path. */
+export function workspaceBasenameOf(workspaceRoot: string): string | null {
+  // Use || null: placeholder workspaceRoot can be empty, which supplies no useful basename.
+  return workspaceRoot.split(/[\\/]/).at(-1) || null;
+}
+
+/**
+ * Where a machine without the project keeps its copy of the project's Dropbox folder, so the
+ * project can open there. Null outside Dropbox, when the grouping setting keeps the project to one
+ * machine, or when nothing says where that machine's Dropbox is.
+ */
+export function syncedFolderPathForProject(input: {
+  readonly project: EnvironmentProject | null;
+  readonly groupingSettings: ProjectGroupingSettings;
+  readonly environmentId: EnvironmentId;
+  readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly serverConfig: Pick<ServerConfig, "syncedFolderRoots"> | undefined;
+}): string | null {
+  const { project } = input;
+  const location = project ? syncedFolderLocationOf(project.workspaceRoot) : null;
+  if (project === null || location === null) return null;
+  if (
+    deriveLogicalProjectKeyFromSettings(project, input.groupingSettings) ===
+    derivePhysicalProjectKey(project)
+  ) {
+    return null;
+  }
+  return syncedFolderPathOnMachine({
+    location,
+    reportedRoots: input.serverConfig?.syncedFolderRoots,
+    machineProjects: input.projects.filter(
+      (candidate) => candidate.environmentId === input.environmentId,
+    ),
+  });
+}
+
 export function resolveEnvironmentProjectMatch(
   projectsOnTarget: ReadonlyArray<EnvironmentProject>,
   selectedProject: EnvironmentProject | null,
@@ -82,8 +133,10 @@ export function resolveEnvironmentProjectMatch(
   const repositoryKey = selectedProject?.repositoryIdentity
     ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
     : null;
-  // Use || null: placeholder workspaceRoot can be empty, which supplies no useful basename.
-  const workspaceBasename = selectedProject?.workspaceRoot.split("/").at(-1) || null;
+  const syncedKey = syncedFolderKeyOfProject(selectedProject);
+  const workspaceBasename = selectedProject
+    ? workspaceBasenameOf(selectedProject.workspaceRoot)
+    : null;
   // Use weaker signals only when identity is unknown; different known repositories never match by basename or title.
   const isKnownMismatch = (project: EnvironmentProject) => {
     const projectKey = project.repositoryIdentity
@@ -100,11 +153,17 @@ export function resolveEnvironmentProjectMatch(
               : null) === repositoryKey,
         )
       : undefined) ??
+    // The same Dropbox folder sits at a different path on each machine.
+    (syncedKey !== null
+      ? projectsOnTarget.find(
+          (project) => !isKnownMismatch(project) && syncedFolderKeyOfProject(project) === syncedKey,
+        )
+      : undefined) ??
     (workspaceBasename !== null
       ? projectsOnTarget.find(
           (project) =>
             !isKnownMismatch(project) &&
-            project.workspaceRoot.split("/").at(-1) === workspaceBasename,
+            workspaceBasenameOf(project.workspaceRoot) === workspaceBasename,
         )
       : undefined) ??
     (selectedProject !== null

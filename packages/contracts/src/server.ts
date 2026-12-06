@@ -736,6 +736,11 @@ export const ServerConfig = Schema.Struct({
   chatWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**
+   * The Dropbox folders on this host. A project in one is the same project on every machine that
+   * syncs it, and clients put it below this root to open it here.
+   */
+  syncedFolderRoots: Schema.optionalKey(ForwardCompatibleArray(TrimmedNonEmptyString)),
+  /**
    * The latest stall long enough to notice, sent only for a few minutes after
    * it. A client that reconnects reads it to say why the host stopped
    * answering. Clients do not cache it, since it describes the host at connect.

@@ -7,6 +7,13 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import {
+  isSameSyncedFolderRoot,
+  syncedFolderKey,
+  syncedFolderLocationOf,
+  syncedFolderPathOn,
+  type SyncedFolderLocation,
+} from "@t3tools/shared/syncedFolder";
 
 import type { EnvironmentProject } from "./models.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
@@ -128,6 +135,53 @@ function deriveRepositoryScopedKey(
     : `${canonicalKey}::${relativeProjectPath}`;
 }
 
+/** A folder Dropbox syncs is one project on every machine that has it, wherever its Dropbox sits. */
+function deriveSyncedFolderProjectKey(
+  project: Pick<EnvironmentProject, "workspaceRoot">,
+): string | null {
+  const location = syncedFolderLocationOf(project.workspaceRoot);
+  return location === null ? null : syncedFolderKey(location);
+}
+
+function isAbsoluteProjectPath(path: string): boolean {
+  return path.startsWith("/") || path.startsWith("\\\\") || /^[a-z]:[\\/]/i.test(path);
+}
+
+/**
+ * Projects in a synced folder were keyed by machine and path before synced folders grouped, so
+ * state stored under such a key moves to the project's key now. Other keys come back unchanged.
+ */
+export function upgradeLegacyProjectGroupKey(key: string): string {
+  const separator = key.indexOf(":");
+  if (separator <= 0) return key;
+  const path = key.slice(separator + 1);
+  if (!isAbsoluteProjectPath(path)) return key;
+  const location = syncedFolderLocationOf(path);
+  return location === null ? key : syncedFolderKey(location);
+}
+
+/**
+ * Where a machine keeps a synced folder: below the sync root its server reports, or else below the
+ * root its own synced projects sit in. Null when neither says where that machine's root is.
+ */
+export function syncedFolderPathOnMachine(input: {
+  readonly location: SyncedFolderLocation;
+  readonly reportedRoots: ReadonlyArray<string> | undefined;
+  readonly machineProjects: ReadonlyArray<Pick<EnvironmentProject, "workspaceRoot">>;
+}): string | null {
+  const candidates = [
+    ...(input.reportedRoots ?? []),
+    ...input.machineProjects.map((project) => project.workspaceRoot),
+  ];
+  for (const candidate of candidates) {
+    const root = syncedFolderLocationOf(candidate);
+    if (root !== null && isSameSyncedFolderRoot(root, input.location)) {
+      return syncedFolderPathOn(root.rootPath, input.location.relativePath);
+    }
+  }
+  return null;
+}
+
 function deriveLogicalProjectKey(
   project: Pick<
     EnvironmentProject,
@@ -146,6 +200,7 @@ function deriveLogicalProjectKey(
 
   return (
     deriveRepositoryScopedKey(project, groupingMode) ??
+    deriveSyncedFolderProjectKey(project) ??
     derivePhysicalProjectKey(project) ??
     scopedProjectKey(scopeProjectRef(project.environmentId, project.id))
   );

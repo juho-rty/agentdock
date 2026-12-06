@@ -18,6 +18,7 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
+  ProjectId,
   repositoryGroupingKeyOf,
   ThreadId,
 } from "@t3tools/contracts";
@@ -26,7 +27,13 @@ import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triag
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
-import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import {
+  useProjects,
+  useServerConfigs,
+  useThreadShells,
+  waitForProject,
+} from "../../state/entities";
+import { uuidv4 } from "../../lib/uuid";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
@@ -74,7 +81,10 @@ import {
   useRemoteConnectionStatus,
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
-import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
+import {
+  availableScratchWorkspaceRoot,
+  canCreateProjectInEnvironment,
+} from "@t3tools/client-runtime/operations/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -92,7 +102,13 @@ import {
   resolveNewTaskBranchWorktreePath,
   resolveNewTaskLocalWorkspaceSelection,
 } from "./new-task-context-presentation";
-import { isSameRepository, resolveEnvironmentProjectMatch } from "./new-task-project-selection";
+import {
+  isSameRepository,
+  resolveEnvironmentProjectMatch,
+  syncedFolderKeyOfProject,
+  syncedFolderPathForProject,
+  workspaceBasenameOf,
+} from "./new-task-project-selection";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
 import { resolveNewThreadRuntimeMode } from "./thread-settings-options";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
@@ -165,6 +181,8 @@ type NewTaskFlowContextValue = {
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly environmentLabel: string;
+    /** A machine that syncs the project's Dropbox folder: switching there adds the project here. */
+    readonly syncedWorkspaceRoot?: string;
   }>;
   readonly selectedProject: EnvironmentProject | null;
   /** The machines the selected project's environment links to, whose threads it can read. */
@@ -355,6 +373,56 @@ export function NewTaskFlowProvider(
   const isScratchDraft = projectDefaults.isScratch;
   const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
+  const selectedRepositoryKey = selectedProject?.repositoryIdentity
+    ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
+    : null;
+  const selectedSyncedFolderKey = syncedFolderKeyOfProject(selectedProject);
+  const selectedWorkspaceBasename = selectedProject
+    ? workspaceBasenameOf(selectedProject.workspaceRoot)
+    : null;
+  const selectedProjectTitle = selectedProject?.title ?? null;
+  const hostsSelectedRepository = (project: EnvironmentProject) => {
+    if (selectedRepositoryKey === null && selectedSyncedFolderKey !== null) {
+      // The same Dropbox folder, wherever each machine keeps its Dropbox.
+      return syncedFolderKeyOfProject(project) === selectedSyncedFolderKey;
+    }
+    if (selectedRepositoryKey === null && selectedWorkspaceBasename === null) {
+      return true;
+    }
+    const projectKey = project.repositoryIdentity
+      ? repositoryGroupingKeyOf(project.repositoryIdentity)
+      : null;
+    if (selectedRepositoryKey !== null && projectKey !== null) {
+      return projectKey === selectedRepositoryKey;
+    }
+    return (
+      workspaceBasenameOf(project.workspaceRoot) === selectedWorkspaceBasename ||
+      (selectedProjectTitle !== null && project.title === selectedProjectTitle)
+    );
+  };
+  // Connected machines that sync the selected project's Dropbox folder but have no project for it.
+  const syncedFolderTargets = new Map<EnvironmentId, string>();
+  if (!isScratchDraft) {
+    for (const environment of connectedEnvironments) {
+      if (
+        !canCreateProjectInEnvironment(environment.connectionState) ||
+        projects.some(
+          (project) =>
+            project.environmentId === environment.environmentId && hostsSelectedRepository(project),
+        )
+      ) {
+        continue;
+      }
+      const workspaceRoot = syncedFolderPathForProject({
+        project: selectedProject,
+        groupingSettings,
+        environmentId: environment.environmentId,
+        projects,
+        serverConfig: serverConfigs.get(environment.environmentId),
+      });
+      if (workspaceRoot !== null) syncedFolderTargets.set(environment.environmentId, workspaceRoot);
+    }
+  }
   const selectedProjectDraftKey = selectedProject ? activeDraftKey : null;
   const activePendingKey =
     props.active === false
@@ -603,6 +671,7 @@ export function NewTaskFlowProvider(
   };
 
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const prepareTriage = usePrepareTriage();
   const [switchingToEnvironmentId, setSwitchingToEnvironmentId] = useState<EnvironmentId | null>(
     null,
@@ -614,13 +683,57 @@ export function NewTaskFlowProvider(
       setSwitchingToEnvironmentId(null);
       return true;
     }
-    if (!isScratchDraft) {
+    const syncedWorkspaceRoot = syncedFolderTargets.get(environmentId);
+    if (!isScratchDraft && syncedWorkspaceRoot === undefined) {
       selectEnvironment(environmentId);
       return true;
     }
     const request = {};
     latestSwitchRef.current = request;
     setSwitchingToEnvironmentId(environmentId);
+    if (syncedWorkspaceRoot !== undefined) {
+      // The machine syncs the project's Dropbox folder: the project opens at its copy. A folder
+      // Dropbox has not synced there fails instead of being created empty.
+      const { projectKey: switchingFromProjectKey } = readFlow();
+      const projectId = ProjectId.make(uuidv4());
+      const created = await createProject({
+        environmentId,
+        input: {
+          projectId,
+          title: selectedProject?.title ?? syncedWorkspaceRoot,
+          workspaceRoot: syncedWorkspaceRoot,
+          createWorkspaceRootIfMissing: false,
+          defaultModelSelection: null,
+        },
+      });
+      const project =
+        created._tag === "Success" ? await waitForProject({ environmentId, projectId }) : null;
+      if (latestSwitchRef.current !== request) return false;
+      latestSwitchRef.current = null;
+      setSwitchingToEnvironmentId(null);
+      // A project picked while this waited stands.
+      if (readFlow().projectKey !== switchingFromProjectKey) return false;
+      if (project !== null) {
+        setProject(project);
+        return true;
+      }
+      if (created._tag === "Success") {
+        Dialog.alert(
+          m(msg("Project added")),
+          m(
+            msg(
+              "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up.",
+            ),
+          ),
+        );
+      } else if (!isAtomCommandInterrupted(created)) {
+        Dialog.alert(
+          m(msg("Could not switch machine")),
+          errorDisplayMessage(squashAtomCommandFailure(created), m) ?? m(msg("An error occurred.")),
+        );
+      }
+      return false;
+    }
     // A triage draft takes its session along: the playbook and context files
     // exist only on the machine that prepared them.
     const { draftKey, projectKey } = readFlow();
@@ -809,12 +922,6 @@ export function NewTaskFlowProvider(
       ) !== null,
   );
 
-  const selectedRepositoryKey = selectedProject?.repositoryIdentity
-    ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
-    : null;
-  // Use || null: placeholder workspaceRoot can be empty, and an empty basename rejects real hosts.
-  const selectedWorkspaceBasename = selectedProject?.workspaceRoot.split("/").at(-1) || null;
-  const selectedProjectTitle = selectedProject?.title ?? null;
   const environments = (() => {
     if (isScratchDraft) {
       return scratchEnvironments.map((environment) => ({
@@ -826,22 +933,8 @@ export function NewTaskFlowProvider(
     const result: Array<{
       readonly environmentId: EnvironmentId;
       readonly environmentLabel: string;
+      readonly syncedWorkspaceRoot?: string;
     }> = [];
-    const hostsSelectedRepository = (project: EnvironmentProject) => {
-      if (selectedRepositoryKey === null && selectedWorkspaceBasename === null) {
-        return true;
-      }
-      const projectKey = project.repositoryIdentity
-        ? repositoryGroupingKeyOf(project.repositoryIdentity)
-        : null;
-      if (selectedRepositoryKey !== null && projectKey !== null) {
-        return projectKey === selectedRepositoryKey;
-      }
-      return (
-        project.workspaceRoot.split("/").at(-1) === selectedWorkspaceBasename ||
-        (selectedProjectTitle !== null && project.title === selectedProjectTitle)
-      );
-    };
     for (const project of projects) {
       if (!hostsSelectedRepository(project)) {
         continue;
@@ -857,6 +950,16 @@ export function NewTaskFlowProvider(
       result.push({
         environmentId: project.environmentId,
         environmentLabel: environment.environmentLabel,
+      });
+    }
+    for (const environment of connectedEnvironments) {
+      const syncedWorkspaceRoot = syncedFolderTargets.get(environment.environmentId);
+      if (syncedWorkspaceRoot === undefined || seen.has(environment.environmentId)) continue;
+      seen.add(environment.environmentId);
+      result.push({
+        environmentId: environment.environmentId,
+        environmentLabel: environment.environmentLabel,
+        syncedWorkspaceRoot,
       });
     }
     return result;

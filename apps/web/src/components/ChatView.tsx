@@ -1236,12 +1236,19 @@ export default function ChatView(props: ChatViewProps) {
       activeProject,
       environmentById.get(activeProject.environmentId)?.serverConfig?.scratchWorkspaceRoot ?? null,
     );
+  // An unsent draft can also move to a machine that syncs the project's Dropbox folder.
   const logicalProjectEnvironments = useLogicalProjectEnvironments(
     activeProject,
     activeProjectIsScratch && draftId !== null,
+    draftId !== null,
   );
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
-  const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
+  // Load balancing picks among machines that already have the project.
+  const projectMachineEnvironments = logicalProjectEnvironments.filter(
+    (environment) => environment.syncedWorkspaceRoot === undefined,
+  );
+  const canAutoBalanceEnvironments =
+    projectMachineEnvironments.length > 1 && !activeProjectIsScratch;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(
       (environment) => environment.environmentId === activeThread?.environmentId,
@@ -1343,7 +1350,7 @@ export default function ChatView(props: ChatViewProps) {
     !draftThread?.worktreePath,
   );
   const autoUpdateEnvironments = automaticEnvironment
-    ? logicalProjectEnvironments.flatMap(({ environmentId }) => {
+    ? projectMachineEnvironments.flatMap(({ environmentId }) => {
         const environment = environmentById.get(environmentId);
         return environment ? [environment] : [];
       })
@@ -2982,7 +2989,7 @@ export default function ChatView(props: ChatViewProps) {
     sendEnvMode,
     startFromOrigin,
     localCheckoutBranchMismatch,
-    logicalProjectEnvironments,
+    logicalProjectEnvironments: projectMachineEnvironments,
     providerInstanceEntries,
     composerRef,
     composerDraftTarget,

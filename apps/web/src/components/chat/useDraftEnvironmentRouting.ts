@@ -29,10 +29,16 @@ import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  findProjectByPath,
+  inferProjectTitleFromPath,
+} from "@t3tools/client-runtime/state/projects";
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { type EnvironmentPresentation, useEnvironmentProviders } from "../../state/environments";
 import { currentClientMetadata } from "../../connection/platform";
-import { useProjects } from "../../state/entities";
+import { readProjects, useProjects, waitForProject } from "../../state/entities";
+import { projectEnvironment } from "../../state/projects";
+import { newProjectId } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { DraftSessionState } from "../../composerDraftStore";
@@ -107,6 +113,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const setPrompt = useComposerDraftStore((store) => store.setPrompt);
   const prepareTriage = useAtomCommand(serverEnvironment.prepareTriage, { reportFailure: false });
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const setLogicalProjectDraftThreadId = useComposerDraftStore(
     (store) => store.setLogicalProjectDraftThreadId,
   );
@@ -118,6 +125,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
           return (
+            // Balancing never adds the project to a machine; only a manual pick does.
+            candidate.syncedWorkspaceRoot === undefined &&
             environment?.connection.phase === "connected" &&
             (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
             referencedThreadContexts.every(
@@ -246,7 +255,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       return;
     }
     loadBalancing.refresh(
-      logicalProjectEnvironments.map((environment) => environment.environmentId),
+      logicalProjectEnvironments.flatMap((environment) =>
+        environment.syncedWorkspaceRoot === undefined ? [environment.environmentId] : [],
+      ),
     );
     setDraftThreadContext(draftId, {
       environmentSelection: "auto",
@@ -362,6 +373,15 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       finish();
       return;
     }
+    const reportSwitchFailure = (error: unknown) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: m(msg("Could not switch machine")),
+          description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+        }),
+      );
+    };
     const prepareTriagePrompt = async () => {
       const prepared = await prepareTriage({
         environmentId: target.environmentId,
@@ -369,23 +389,53 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       });
       if (prepared._tag === "Success") return prepared.value.prompt;
       if (!isAtomCommandInterrupted(prepared)) {
-        const error = squashAtomCommandFailure(prepared);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: m(msg("Could not switch machine")),
-            description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
-          }),
-        );
+        reportSwitchFailure(squashAtomCommandFailure(prepared));
       }
       return null;
+    };
+    // The target machine syncs the project's Dropbox folder, so the project opens at its copy.
+    // A folder Dropbox has not synced there fails instead of being created empty.
+    const openSyncedFolderProject = async (workspaceRoot: string) => {
+      const existing = findProjectByPath(
+        readProjects().filter((project) => project.environmentId === target.environmentId),
+        workspaceRoot,
+      );
+      if (existing) return existing;
+      const projectRef = scopeProjectRef(target.environmentId, newProjectId());
+      const sourceProject = allProjects.find(
+        (project) =>
+          project.environmentId === originalDraft.environmentId &&
+          project.id === originalDraft.projectId,
+      );
+      const created = await createProject({
+        environmentId: target.environmentId,
+        input: {
+          projectId: projectRef.projectId,
+          title: sourceProject?.title ?? inferProjectTitleFromPath(workspaceRoot),
+          workspaceRoot,
+          createWorkspaceRootIfMissing: false,
+          defaultModelSelection: null,
+        },
+      });
+      if (created._tag === "Failure") {
+        if (!isAtomCommandInterrupted(created)) {
+          reportSwitchFailure(squashAtomCommandFailure(created));
+        }
+        return null;
+      }
+      return waitForProject(projectRef).catch((error: unknown) => {
+        reportSwitchFailure(error);
+        return null;
+      });
     };
     const switchMachine = async () => {
       const triagePrompt = followsTriage ? await prepareTriagePrompt() : undefined;
       if (triagePrompt === null) return;
       const project =
         knownProject ??
-        (await openScratchProject(target.environmentId, m(msg("Could not switch machine"))));
+        (target.syncedWorkspaceRoot === undefined
+          ? await openScratchProject(target.environmentId, m(msg("Could not switch machine")))
+          : await openSyncedFolderProject(target.syncedWorkspaceRoot));
       if (project) retarget(project, triagePrompt);
     };
     setBusyEnvironmentChange(request);

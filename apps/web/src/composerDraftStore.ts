@@ -55,6 +55,7 @@ import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { upgradeLegacyProjectGroupKey } from "@t3tools/client-runtime/state/project-grouping";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { getLocalStorageItem } from "./hooks/useLocalStorage";
 import { readThreadPreviewState } from "./previewStateStore";
@@ -117,7 +118,9 @@ const isPreviewAnnotationPayload = Schema.is(PreviewAnnotationPayloadSchema);
 const isResponseContextRecord = Schema.is(ResponseContextRecord);
 
 export const COMPOSER_DRAFT_STORAGE_KEY = "t3code:composer-drafts:v1";
-const COMPOSER_DRAFT_STORAGE_VERSION = 9;
+const COMPOSER_DRAFT_STORAGE_VERSION = 10;
+/** The first version that keys a Dropbox folder's project the same on every machine. */
+const SYNCED_FOLDER_PROJECT_KEYS_VERSION = 10;
 const DraftThreadEnvModeSchema = Schema.Literals(["local", "worktree"]);
 export type DraftThreadEnvMode = typeof DraftThreadEnvModeSchema.Type;
 
@@ -2341,10 +2344,49 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
   );
 }
 
+/**
+ * A project in a Dropbox folder was keyed by its machine and path until projects grouped across
+ * the machines that sync the folder, so its new-thread draft moves to the folder's key. A draft
+ * already under that key stays.
+ */
+export function upgradeSyncedFolderDraftProjectKeys(
+  state: PersistedComposerDraftStoreState,
+): PersistedComposerDraftStoreState {
+  const previous = state.logicalProjectDraftThreadKeyByLogicalProjectKey;
+  const next: Record<string, string> = {};
+  const moved: Array<readonly [string, string]> = [];
+  for (const [key, draftKey] of Object.entries(previous)) {
+    const upgraded = upgradeLegacyProjectGroupKey(key);
+    if (upgraded === key) next[key] = draftKey;
+    else moved.push([upgraded, draftKey]);
+  }
+  for (const [key, draftKey] of moved) next[key] ??= draftKey;
+  return {
+    ...state,
+    draftThreadsByThreadKey: Object.fromEntries(
+      Object.entries(state.draftThreadsByThreadKey).map(([threadKey, draftThread]) => [
+        threadKey,
+        draftThread.logicalProjectKey === undefined
+          ? draftThread
+          : {
+              ...draftThread,
+              logicalProjectKey: upgradeLegacyProjectGroupKey(draftThread.logicalProjectKey),
+            },
+      ]),
+    ),
+    logicalProjectDraftThreadKeyByLogicalProjectKey: next,
+  };
+}
+
 function migratePersistedComposerDraftStoreState(
   persistedState: unknown,
+  version: number,
 ): PersistedComposerDraftStoreState {
-  const normalized = normalizeCurrentPersistedComposerDraftStoreState(persistedState);
+  const current = normalizeCurrentPersistedComposerDraftStoreState(persistedState);
+  const normalized =
+    version < SYNCED_FOLDER_PROJECT_KEYS_VERSION
+      ? upgradeSyncedFolderDraftProjectKeys(current)
+      : current;
   return {
     ...normalized,
     draftsByThreadKey: stripLegacyModelSeedsFromEmptyDraftSessions(

@@ -255,6 +255,10 @@
       "types": "./src/path.ts",
       "import": "./src/path.ts"
     },
+    "./syncedFolder": {
+      "types": "./src/syncedFolder.ts",
+      "import": "./src/syncedFolder.ts"
+    },
     "./keybindings": {
       "types": "./src/keybindings.ts",
       "import": "./src/keybindings.ts"
