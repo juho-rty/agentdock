@@ -1991,6 +1991,82 @@ describe("EnvironmentSupervisor routes", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("connects over a route that answers late without waiting out a dead route", () =>
+    Effect.gen(function* () {
+      // A phone off the tailnet: its HTTPS route answers after the head start,
+      // while its learned tailnet address never answers.
+      const httpsTarget = new BearerConnectionTarget({
+        environmentId: TARGET.environmentId,
+        label: TARGET.label,
+        connectionId: "bearer:https",
+      });
+      const tailnetTarget = new BearerConnectionTarget({
+        environmentId: TARGET.environmentId,
+        label: TARGET.label,
+        connectionId: "bearer:tailnet",
+      });
+      const entry: ConnectionCatalogEntry = {
+        target: httpsTarget,
+        profile: Option.some(
+          new BearerConnectionProfile({
+            connectionId: httpsTarget.connectionId,
+            environmentId: TARGET.environmentId,
+            label: TARGET.label,
+            httpBaseUrl: "https://host.example.ts.net:8443/",
+            wsBaseUrl: "wss://host.example.ts.net:8443/",
+          }),
+        ),
+        alternateRoutes: [
+          {
+            target: tailnetTarget,
+            profile: Option.some(
+              new BearerConnectionProfile({
+                connectionId: tailnetTarget.connectionId,
+                environmentId: TARGET.environmentId,
+                label: TARGET.label,
+                httpBaseUrl: "http://100.100.1.2:3773/",
+                wsBaseUrl: "ws://100.100.1.2:3773/",
+                network: "tailscale",
+              }),
+            ),
+          },
+        ],
+        enabled: true,
+      };
+      const checksStartedAt = yield* Deferred.make<number>();
+      const preparedAt = yield* Ref.make<ReadonlyArray<number>>([]);
+      const harness = yield* makeHarness({
+        checkRoute: (route) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) => Deferred.succeed(checksStartedAt, now)),
+            Effect.andThen(
+              connectionRouteId(route.target) === tailnetTarget.connectionId
+                ? Effect.sleep("2500 millis").pipe(Effect.as("silent" as const))
+                : Effect.sleep("700 millis").pipe(Effect.as("answered" as const)),
+            ),
+          ),
+        prepare: (_attempt, target) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) => Ref.update(preparedAt, (times) => [...times, now])),
+            Effect.as(preparedFor(target)),
+          ),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(entry, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const startedAt = yield* Deferred.await(checksStartedAt);
+      yield* TestClock.adjust("2500 millis");
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(
+        connectionRouteId(
+          Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target,
+        ),
+      ).toBe("bearer:https");
+      expect((yield* Ref.get(preparedAt)).map((time) => time - startedAt)).toEqual([700]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("still tries a slow LAN route when relay fails", () =>
     Effect.gen(function* () {
       const checkingLan = yield* Deferred.make<void>();

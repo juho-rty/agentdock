@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -131,16 +132,38 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     // An incompatible server is the same server on every route.
     if (result.failure.reason === "unsupported") return yield* result.failure;
   }
-  const late = yield* Effect.forEach(silent, ({ index }) => Fiber.join(checks[index]!), {
-    concurrency: "unbounded",
-  });
-  const answeredLate = silent.filter((_, position) => late[position] !== "silent");
-  const stillSilent = silent.filter((_, position) => late[position] === "silent");
-  for (const { route } of [...answeredLate, ...stillSilent]) {
+  // A route that answers after the head start is tried as soon as it answers.
+  // Waiting for every check first held a phone off the tailnet for the whole
+  // check timeout of an unreachable tailnet address, long after its HTTPS route
+  // had answered.
+  const lateChecks = yield* Queue.unbounded<{
+    readonly route: ConnectionRoute;
+    readonly index: number;
+    readonly check: RouteCheck;
+  }>();
+  for (const entry of silent) {
+    yield* Fiber.join(checks[entry.index]!).pipe(
+      Effect.flatMap((check) => Queue.offer(lateChecks, { ...entry, check })),
+      Effect.forkChild,
+    );
+  }
+  const stillSilent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
+  for (let settled = 0; settled < silent.length; settled += 1) {
+    const late = yield* Queue.take(lateChecks);
+    if (late.check === "silent") {
+      stillSilent.push(late);
+      continue;
+    }
+    const result = yield* attempt(late.route);
+    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+    if (result.failure.reason === "unsupported") return yield* result.failure;
+  }
+  stillSilent.sort((left, right) => left.index - right.index);
+  for (const { route } of stillSilent) {
     // A route still silent after its whole check can hold the attempt open far
     // longer than the check did. Once another route failed in a way that
     // retries, the retry reaches it sooner than waiting here would.
-    if (transient !== undefined && stillSilent.some((entry) => entry.route === route)) break;
+    if (transient !== undefined) break;
     const result = yield* attempt(route);
     if (result._tag === "Success") return { ...result.success, refusedRouteIds };
     if (result.failure.reason === "unsupported") return yield* result.failure;

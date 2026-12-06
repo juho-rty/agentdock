@@ -145,6 +145,9 @@ function firstRouteParam(value: string | string[] | undefined): string | null {
 }
 
 const RECONNECT_ERROR_DELAY_MS = 5_000;
+// With messages on screen, the reconnect and catch-up after a resume finish
+// inside this, so the header shows no status for them.
+const QUIET_STATUS_DELAY_MS = 2_500;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
@@ -1006,6 +1009,7 @@ function ThreadRouteContent(
   const threadStatusLabel = useDelayedStatus(
     selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
+    contentPresentation.kind === "ready" ? QUIET_STATUS_DELAY_MS : undefined,
   );
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
