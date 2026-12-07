@@ -8,6 +8,7 @@ import {
   dropThreadContext,
   endThreadContextDrag,
   moveThreadContextDrag as moveThreadContextDragGhost,
+  showThreadMoveDrag,
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
@@ -237,6 +238,11 @@ import {
   createSidebarSortingStrategy,
   restrictBelowSidebarLabel,
 } from "./Sidebar.drag";
+import {
+  planSidebarFolderMove,
+  sidebarFolderKeyAtPoint,
+  type SidebarFolderMove,
+} from "./Sidebar.folderMove";
 import { SidebarPointerSensor } from "./Sidebar.pointer";
 import { createSidebarListMotion } from "./Sidebar.motion";
 import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
@@ -359,6 +365,12 @@ const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
 const inboxReturns = createInboxReturnTracker();
+
+/** Threads dropped on a project folder, and where each one goes. */
+type SidebarFolderMovePlan = {
+  readonly folder: SidebarProjectSnapshot;
+  readonly moves: readonly SidebarFolderMove[];
+};
 
 type SidebarOptimisticDrop = {
   readonly key: string;
@@ -1168,6 +1180,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const dragSensorRef = useRef<SidebarPointerSensor | null>(null);
   const contextDragKeyRef = useRef<string | null>(null);
   const dragScrollRef = useRef<{ readonly viewport: Element; readonly top: number } | null>(null);
+  // Boring mode: a drag inside the list moves threads into the project folder under the pointer.
+  const [folderMoveTargetKey, setFolderMoveTargetKey] = useState<string | null>(null);
+  const folderMoveRef = useRef<{
+    readonly folderKey: string | null;
+    readonly plan: SidebarFolderMovePlan | null;
+  } | null>(null);
+  const folderDragPointRef = useRef<{ x: number; y: number } | null>(null);
+  const detachFolderDragScrollRef = useRef<(() => void) | null>(null);
   const [actionSweep, setActionSweep] = useState<{
     action: SidebarSweepAction;
     keys: ReadonlySet<string>;
@@ -1606,6 +1626,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const orderedThreadKeysRef = useRef(orderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
+  const projectFoldersRef = useRef(projectFolders);
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
@@ -1901,16 +1922,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
   };
 
-  // Folder rows only drag out to the composer; folders own their order, so nothing drops in the list.
+  // Folders own their order, so their rows never reorder: inside the list a row drops on a folder
+  // to move there, and outside it on a composer.
   const isContextDrag =
     projectFolders !== null ||
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
+  // Inside the list, a boring mode drag moves threads between folders instead.
+  const isFolderMoveDrag = projectFolders !== null && dragState?.contextDrag === false;
   const finishThreadDrag = (started: boolean) => {
     dragSensorRef.current = null;
     contextDragKeyRef.current = null;
     dragScrollRef.current = null;
+    detachFolderDragScrollRef.current?.();
+    detachFolderDragScrollRef.current = null;
+    folderDragPointRef.current = null;
+    folderMoveRef.current = null;
+    setFolderMoveTargetKey(null);
     endThreadContextDrag();
     if (started) {
       listMotionRef.current?.release();
@@ -1943,6 +1972,117 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const scroll = dragScrollRef.current;
     if (scroll && scroll.viewport.scrollTop !== scroll.top) scroll.viewport.scrollTop = scroll.top;
   };
+  const contextDragTitle = () => {
+    const threadRef = parseScopedThreadKey(contextDragKeyRef.current ?? "");
+    return (threadRef && readThreadShell(threadRef)?.title.trim()) || gt("Thread");
+  };
+  // The sensor keeps the callbacks from the render that started the drag, so these read refs.
+  const planFolderMove = (folderKey: string): SidebarFolderMovePlan | null => {
+    const folder = projectFoldersRef.current?.find(
+      (candidate) => candidate.group.projectKey === folderKey,
+    );
+    if (folder === undefined) return null;
+    const moves = planSidebarFolderMove(
+      contextDragThreads().flatMap((threadRef) => {
+        const thread = readThreadShell(threadRef);
+        return thread
+          ? [
+              {
+                key: scopedThreadKey(threadRef),
+                environmentId: threadRef.environmentId,
+                projectId: thread.projectId,
+                running: !threadRuntimeCanArchive(thread.runtime),
+                targets: threadMoveTargets(threadRef),
+              },
+            ]
+          : [];
+      }),
+      folder.group,
+    );
+    return moves.length === 0 ? null : { folder: folder.group, moves };
+  };
+  const folderKeyAt = (point: { x: number; y: number }) => {
+    const list = threadListRef.current;
+    const key = list === null ? null : sidebarFolderKeyAtPoint(list, point);
+    // Gaps between rows keep the folder found last.
+    return key === undefined ? (folderMoveRef.current?.folderKey ?? null) : key;
+  };
+  const updateFolderMove = (point: { x: number; y: number }) => {
+    const folderKey = folderKeyAt(point);
+    let current = folderMoveRef.current;
+    if (current === null || current.folderKey !== folderKey) {
+      current = { folderKey, plan: folderKey === null ? null : planFolderMove(folderKey) };
+      folderMoveRef.current = current;
+      setFolderMoveTargetKey(current.plan === null ? null : folderKey);
+    }
+    showThreadMoveDrag(point, {
+      title: contextDragTitle(),
+      count: contextDragThreads().length,
+      destination: current.plan?.folder.displayName,
+    });
+  };
+  const leaveFolderMove = () => {
+    folderDragPointRef.current = null;
+    if (folderMoveRef.current === null) return;
+    folderMoveRef.current = null;
+    setFolderMoveTargetKey(null);
+  };
+  const commandFailure = (results: ReadonlyArray<AtomCommandResult<unknown, unknown>>) => {
+    for (const result of results) {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) return result;
+    }
+    return undefined;
+  };
+  const reportMoveFailure = (results: ReadonlyArray<AtomCommandResult<unknown, unknown>>) => {
+    const failure = commandFailure(results);
+    if (failure === undefined) return;
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: gt("Failed to move thread"),
+        description:
+          thrownErrorMessage(squashAtomCommandFailure(failure), m) ?? gt("An error occurred."),
+      }),
+    );
+  };
+  const moveThreadsIntoFolder = (plan: SidebarFolderMovePlan) => {
+    const moves = plan.moves.flatMap((move) => {
+      const threadRef = parseScopedThreadKey(move.key);
+      const thread = threadByKeyRef.current.get(move.key);
+      return threadRef && thread ? [{ ...move, threadRef, thread }] : [];
+    });
+    if (moves.length === 0 || !checkThreadOperations(moves.map(({ thread }) => thread))) return;
+    const project = plan.folder.displayName;
+    void (async () => {
+      const results = await Promise.all(
+        moves.map((move) => moveThreadToProject(move.threadRef, move.projectId)),
+      );
+      reportMoveFailure(results);
+      const moved = moves.filter((_, index) => results[index]?._tag === "Success");
+      if (moved.length === 0) return;
+      // A drop is easier to make by accident than a menu choice, so it can be taken back.
+      const toastId = toastManager.add({
+        type: "success",
+        title:
+          moved.length === 1
+            ? gt("Moved to {project}", { project })
+            : gt(
+                "Moved {count, plural, one {{count} thread} other {{count} threads}} to {project}",
+                { count: moved.length, project },
+              ),
+        ...(moved.length === 1 ? { description: moved[0]!.thread.title } : {}),
+        actionProps: {
+          children: gt("Undo"),
+          onClick: () => {
+            toastManager.close(toastId);
+            void Promise.all(
+              moved.map((move) => moveThreadToProject(move.threadRef, move.fromProjectId)),
+            ).then(reportMoveFailure);
+          },
+        },
+      });
+    })();
+  };
   const moveThreadContextDrag = (point: { x: number; y: number }) => {
     // Search results cannot reorder, so their context preview starts inside the list.
     const contextDrag = searchResultsListRef.current !== null || pointerOutsideThreadList(point);
@@ -1952,18 +2092,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : { ...current, contextDrag },
     );
     if (!contextDrag) {
-      endThreadContextDrag();
+      if (projectFoldersRef.current === null) {
+        endThreadContextDrag();
+        return false;
+      }
+      folderDragPointRef.current = point;
+      updateFolderMove(point);
+      // dnd-kit still follows the pointer, so it scrolls toward folders out of view.
       return false;
     }
+    leaveFolderMove();
     restoreDragScroll();
     const threads = contextDragThreads();
-    const threadRef = parseScopedThreadKey(contextDragKeyRef.current ?? "");
-    const title = (threadRef && readThreadShell(threadRef)?.title.trim()) || gt("Thread");
-    moveThreadContextDragGhost(point, { title, count: threads.length });
+    moveThreadContextDragGhost(point, { title: contextDragTitle(), count: threads.length });
     return true;
   };
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
-    if (!pointerOutsideThreadList(point)) return false;
+    if (!pointerOutsideThreadList(point)) {
+      if (projectFoldersRef.current === null) return false;
+      // Planned again at the drop: a thread may have started working since the pointer arrived.
+      const folderKey = folderKeyAt(point);
+      const plan = folderKey === null ? null : planFolderMove(folderKey);
+      if (plan === null) return false;
+      moveThreadsIntoFolder(plan);
+      return true;
+    }
     restoreDragScroll();
     dropThreadContext(point, contextDragThreads());
     return true;
@@ -1981,6 +2134,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
+    projectFoldersRef.current = projectFolders;
     orderedThreadKeysRef.current = orderedThreadKeys;
     threadByKeyRef.current = threadByKey;
     settledThreadKeysRef.current = settledThreadKeys;
@@ -2093,6 +2247,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const list = threadListRef.current;
     const viewport = list?.closest('[data-slot="scroll-area-viewport"]');
     dragScrollRef.current = viewport ? { viewport, top: viewport.scrollTop } : null;
+    detachFolderDragScrollRef.current?.();
+    detachFolderDragScrollRef.current = null;
+    if (projectFolders !== null && viewport) {
+      // Autoscroll moves folders under a still pointer, so the target follows the scroll too.
+      const followScroll = () => {
+        const point = folderDragPointRef.current;
+        if (point !== null) updateFolderMove(point);
+      };
+      viewport.addEventListener("scroll", followScroll, { passive: true });
+      detachFolderDragScrollRef.current = () =>
+        viewport.removeEventListener("scroll", followScroll);
+    }
     const header = list?.querySelector<HTMLElement>('[data-testid="sidebar-pinned-header"]');
     if (list && header) {
       const listRect = list.getBoundingClientRect();
@@ -3591,7 +3757,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             >
               <DndContext
                 sensors={dndSensors}
-                autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
+                autoScroll={isContextDrag && !isFolderMoveDrag ? false : SIDEBAR_AUTO_SCROLL}
                 collisionDetection={dndCollisionDetection}
                 modifiers={dndModifiers}
                 onDragStart={handleThreadDragStart}
@@ -3767,6 +3933,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 group={folder.group}
                                 collapsed={folder.collapsed}
                                 hiddenThreads={folder.hiddenThreads}
+                                isMoveTarget={folderMoveTargetKey === folder.group.projectKey}
                                 onToggle={toggleProjectFolder}
                                 onNewThread={startThreadInProjectFolder}
                                 onContextMenu={handleProjectFolderContextMenu}

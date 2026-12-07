@@ -40,6 +40,8 @@ export interface ThreadContextDragGhost {
   readonly y: number;
   readonly title: string;
   readonly count: number;
+  /** The project a drop here moves the threads to; only drags inside the sidebar set it. */
+  readonly destination?: string | undefined;
 }
 
 let ghost: ThreadContextDragGhost | null = null;
@@ -81,6 +83,29 @@ export function moveThreadContextDrag(
     overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
+  }
+  setGhost({ x: point.x, y: point.y, ...label });
+}
+
+/**
+ * Shows the dragged threads at the pointer inside the sidebar, where a drop moves them to the
+ * project folder under it instead of adding them to a composer.
+ */
+export function showThreadMoveDrag(
+  point: { x: number; y: number },
+  label: { title: string; count: number; destination: string | undefined },
+) {
+  overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
+  overTarget = null;
+  if (
+    ghost !== null &&
+    ghost.x === point.x &&
+    ghost.y === point.y &&
+    ghost.title === label.title &&
+    ghost.count === label.count &&
+    ghost.destination === label.destination
+  ) {
+    return;
   }
   setGhost({ x: point.x, y: point.y, ...label });
 }
