@@ -109,6 +109,13 @@ export function stripUnservedToolOutputImageBytes(
   if (item.type !== "dynamic_tool" || typeof item.output !== "object" || item.output === null) {
     return item;
   }
-  const output = strip(item.output, undefined, { output: item.output, served: undefined }, 0);
+  const hasViewedImagePath =
+    item.viewedImagePath !== undefined && item.viewedImagePath.trim().length > 0;
+  const output = strip(
+    item.output,
+    undefined,
+    { output: item.output, served: hasViewedImagePath ? [] : undefined },
+    0,
+  );
   return output === item.output ? item : { ...item, output };
 }

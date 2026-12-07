@@ -1,12 +1,22 @@
 import { Button } from "../../components/ui/Button";
+import * as ExpoAudio from "expo-audio";
 import { useAudioPlayerStatus } from "expo-audio";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { AppState, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { isMobileLiteBuild } from "../../lib/liteMode";
 import { useFullscreenVideoOpen, useMediaAudioSessionHold } from "../../lib/videoAudioSession";
 import { createAudioPlaybackSession } from "../../lib/audioSession";
 import { usePlaybackAudioPlayer } from "../voice-input/usePlaybackAudioPlayer";
+
+function isAudioPlaybackShimmed(): boolean {
+  return (
+    isMobileLiteBuild() ||
+    ("__agentdockLiteShim" in ExpoAudio &&
+      Boolean((ExpoAudio as { readonly __agentdockLiteShim?: boolean }).__agentdockLiteShim))
+  );
+}
 
 function timestamp(seconds: number) {
   const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
@@ -17,6 +27,7 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
   const player = usePlaybackAudioPlayer(props.uri);
   const gt = useGT();
   const status = useAudioPlayerStatus(player);
+  const audioUnavailableInBuild = isAudioPlaybackShimmed();
   const [playbackRequested, setPlaybackRequested] = useState(false);
   const playback = createAudioPlaybackSession(player, false, setPlaybackRequested);
   const [seekError, setSeekError] = useState(false);
@@ -42,6 +53,18 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
     setSeekError(false);
     void player.seekTo(seconds).catch(() => setSeekError(true));
   };
+  if (audioUnavailableInBuild) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 p-6">
+        <Text className="text-center text-foreground">
+          <T>
+            Audio playback is unavailable in this build. Save or share this file to open it in
+            another app.
+          </T>
+        </Text>
+      </View>
+    );
+  }
   return (
     <View className="flex-1 items-center justify-center gap-5 p-6">
       <Text className="text-foreground-muted">
@@ -59,7 +82,7 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
           label={
             playbackRequested || status.playing
               ? gt("Pause")
-              : !status.isLoaded
+              : !status.isLoaded && !status.error
                 ? gt("Loading…")
                 : gt("Play")
           }

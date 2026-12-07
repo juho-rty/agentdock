@@ -17,6 +17,11 @@ const mocks = vi.hoisted(() => ({
   unmounts: vi.fn(),
   write: vi.fn(async (_data: string, _reset: boolean) => {}),
   paste: (_text: string) => {},
+  fallbackInput: {
+    value: undefined as string | undefined,
+    onChangeText: (_text: string) => {},
+    onSubmitEditing: () => {},
+  },
 }));
 
 function RawView({ ref: nativeRef, initialBuffer, onResize, onPaste }: NativeTerminalSurfaceProps) {
@@ -51,7 +56,28 @@ vi.mock("expo", () => ({
   requireOptionalNativeModule: () =>
     mocks.revision === null ? {} : { outputRevision: mocks.revision },
 }));
-vi.mock("react-native", () => ({ View: ({ children }: { children: ReactNode }) => children }));
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => children ?? null,
+  ScrollView: ({ children }: { children?: ReactNode }) => children ?? null,
+  Pressable: ({ children }: { children?: ReactNode }) => children ?? null,
+  TextInput: ({
+    value,
+    onChangeText,
+    onSubmitEditing,
+  }: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    onSubmitEditing?: () => void;
+  }) => {
+    useLayoutEffect(() => {
+      mocks.fallbackInput.value = value;
+      mocks.fallbackInput.onChangeText = onChangeText ?? (() => {});
+      mocks.fallbackInput.onSubmitEditing = onSubmitEditing ?? (() => {});
+    }, [value, onChangeText, onSubmitEditing]);
+    return null;
+  },
+}));
+vi.mock("gt-react-native", () => ({ useGT: () => (text: string) => text }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../lib/typography", () => ({ MOBILE_TYPOGRAPHY: { label: { fontSize: 10 } } }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
@@ -64,7 +90,7 @@ vi.mock("./terminalTheme", () => ({
 
 import { TerminalSurface } from "./NativeTerminalSurface";
 
-function setup(revision: number | null) {
+function setup(revision: number | null, options: { readonly nativeAvailable?: boolean } = {}) {
   mocks.revision = revision;
   mocks.initialBuffers = [];
   mocks.write.mockReset();
@@ -83,7 +109,9 @@ function setup(revision: number | null) {
   };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
-  vi.stubGlobal("expo", { getViewConfig: () => ({}) });
+  vi.stubGlobal("expo", {
+    getViewConfig: () => (options.nativeAvailable === false ? undefined : {}),
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(container as unknown as HTMLElement);
   return {
@@ -93,6 +121,7 @@ function setup(revision: number | null) {
       input: {
         isRunning?: boolean;
         readOnly?: boolean;
+        onInput?: (data: string) => void;
         onPaste?: (text: string) => void;
       } = {},
     ) {
@@ -122,6 +151,22 @@ function setup(revision: number | null) {
     },
   };
 }
+
+it("clears the fallback text field on submit and sends CR on an empty return", async () => {
+  await using harness = setup(null, { nativeAvailable: false });
+  const sent: string[] = [];
+  await harness.render(EMPTY_TERMINAL_BUFFER_STATE, undefined, {
+    onInput: (data) => sent.push(data),
+  });
+  expect(mocks.fallbackInput.value).toBe("");
+  await act(async () => mocks.fallbackInput.onChangeText("git status"));
+  expect(mocks.fallbackInput.value).toBe("git status");
+  await act(async () => mocks.fallbackInput.onSubmitEditing());
+  expect(mocks.fallbackInput.value).toBe("");
+  expect(sent).toEqual(["git status\r"]);
+  await act(async () => mocks.fallbackInput.onSubmitEditing());
+  expect(sent).toEqual(["git status\r", "\r"]);
+});
 
 it.each([null, 1])(
   "preserves the native view across rollover and uses legacy history on older binaries (revision %s)",

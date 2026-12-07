@@ -410,6 +410,8 @@ describe("sidebar priority surfacing", () => {
 
     const alpha = project("alpha");
     const beta = project("beta");
+    const gamma = project("gamma");
+    const archived = { ...project("archived"), archivedAt: "2026-05-01T00:00:00.000Z" };
     const readAlpha = makeThreadFixture({
       environmentId: alpha.environmentId,
       projectId: alpha.id,
@@ -451,7 +453,7 @@ describe("sidebar priority surfacing", () => {
     });
 
     vi.mocked(useNowMinute).mockReturnValue("2026-06-01T06:00");
-    vi.mocked(useProjects).mockReturnValue([alpha, beta]);
+    vi.mocked(useProjects).mockReturnValue([alpha, beta, gamma, archived]);
     vi.mocked(useQuietThreadShells).mockReturnValue([readAlpha, unreadBeta, workingBeta]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
@@ -478,5 +480,15 @@ describe("sidebar priority surfacing", () => {
       ...screen.container.querySelectorAll<HTMLElement>("li[data-thread-item]"),
     ].map((el) => el.dataset.threadItem);
     expect(orderedKeys).toEqual(["local:working-beta", "local:unread-beta", "local:read-alpha"]);
+
+    // Unarchived projects keep their folders even when empty or when all active threads are surfaced above.
+    const folderKeys = [
+      ...screen.container.querySelectorAll<HTMLElement>("[data-project-folder]"),
+    ].map((el) => el.dataset.projectFolder);
+    expect(folderKeys).toEqual([
+      "local:/projects/alpha",
+      "local:/projects/beta",
+      "local:/projects/gamma",
+    ]);
   });
 });

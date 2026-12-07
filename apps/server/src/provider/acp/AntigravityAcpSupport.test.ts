@@ -42,7 +42,7 @@ function makeModelRuntime(
     if (failure) return yield* failure;
     selections.push(model);
   });
-  const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(function* (
+  const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(function (
     configId: string,
     value: string | boolean,
     options?: { readonly allowUnlistedValue?: boolean },
@@ -50,7 +50,7 @@ function makeModelRuntime(
     selections.push(
       `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
     );
-    return { configOptions };
+    return Effect.succeed({ configOptions });
   });
   return {
     runtime: { getConfigOptions: Effect.succeed(configOptions), setModel, setConfigOption },

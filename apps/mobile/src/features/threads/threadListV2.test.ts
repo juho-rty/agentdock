@@ -1906,3 +1906,56 @@ describe("queued messages keep a settled thread active", () => {
     expect(layout.settledCount).toBe(1);
   });
 });
+
+describe("simultaneous Agent and Chat settled sort cache", () => {
+  it("reuses sorted settled arrays across interleaved Agent and Chat builds without thrashing", () => {
+    const agentSettled = [
+      makeThread({
+        id: ThreadId.make("agent-1"),
+        title: "Agent 1",
+        settledOverride: "settled",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("agent-2"),
+        title: "Agent 2",
+        settledOverride: "settled",
+        updatedAt: "2026-06-01T12:00:00.000Z",
+      }),
+    ];
+    const chatSettled = [
+      makeThread({
+        id: ThreadId.make("chat-1"),
+        title: "Chat 1",
+        settledOverride: "settled",
+        updatedAt: "2026-06-01T11:00:00.000Z",
+      }),
+    ];
+    const firstAgent = buildThreadListV2Items({
+      threads: agentSettled,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    const firstChat = buildThreadListV2Items({
+      threads: chatSettled,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    const secondAgent = buildThreadListV2Items({
+      threads: [...agentSettled],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    const secondChat = buildThreadListV2Items({
+      threads: [...chatSettled],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(secondAgent.listedSettledThreads).toBe(firstAgent.listedSettledThreads);
+    expect(secondChat.listedSettledThreads).toBe(firstChat.listedSettledThreads);
+  });
+});

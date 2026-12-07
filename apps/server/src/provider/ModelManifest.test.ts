@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -254,15 +255,29 @@ const layerHttpClient = (handler: () => Response) =>
     HttpClient.make((request) => Effect.succeed(HttpClientResponse.fromWeb(request, handler()))),
   );
 
+const TEST_REMOTE_MANIFEST_URL = "https://manifest.agentdock.test/model-manifest.json";
+
 const layerService = (input: {
   readonly prefix: string;
   readonly response: () => Response;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly manifestUrl?: string | null;
 }) =>
   ServerConfig.layerTest(process.cwd(), { prefix: input.prefix }).pipe(
     Layer.provideMerge(NodeServices.layer),
     Layer.provideMerge(ServerSettings.layerTest(input.settings ?? {})),
     Layer.provideMerge(layerHttpClient(input.response)),
+    Layer.provideMerge(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown(
+          input.manifestUrl === null
+            ? {}
+            : {
+                T3CODE_MODEL_MANIFEST_URL: input.manifestUrl ?? TEST_REMOTE_MANIFEST_URL,
+              },
+        ),
+      ),
+    ),
   );
 
 describe("ModelManifest service", () => {
@@ -427,5 +442,43 @@ describe("ModelManifest service", () => {
         }),
       ),
     ),
+  );
+
+  it.effect(
+    "uses the bundled manifest without loading unconfigured disk cache or fetching when T3CODE_MODEL_MANIFEST_URL is unset",
+    () =>
+      Effect.gen(function* () {
+        let fetchCount = 0;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const cachePath = path.join(config.stateDir, "model-manifest.json");
+        yield* fs.writeFileString(
+          cachePath,
+          yield* ModelManifest.encodeManifestCache({ fetchedAtMs: 0, manifest: REMOTE_MANIFEST }),
+        );
+
+        const service = yield* ModelManifest.make.pipe(
+          Effect.provide(
+            layerHttpClient(() => {
+              fetchCount += 1;
+              return Response.json(REMOTE_MANIFEST);
+            }),
+          ),
+        );
+        assert.deepStrictEqual(yield* service.current, ModelManifest.BUNDLED_MODEL_MANIFEST);
+        assert.deepStrictEqual(yield* service.refresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+        assert.deepStrictEqual(yield* service.forceRefresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+        assert.strictEqual(fetchCount, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerService({
+            prefix: "model-manifest-default-bundled-test",
+            response: () => Response.json(REMOTE_MANIFEST),
+            manifestUrl: null,
+          }),
+        ),
+      ),
   );
 });

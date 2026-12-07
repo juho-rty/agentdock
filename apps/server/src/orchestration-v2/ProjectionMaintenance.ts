@@ -1,3 +1,4 @@
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -12,6 +13,7 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -42,7 +44,14 @@ export class ProjectionMaintenanceV2 extends Context.Service<
 const RETAINED_EVENT_HISTORY = Duration.days(1);
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
+const BLOATED_TURN_ITEM_PAGE_SIZE = 10;
+const BLOATED_VIEWED_IMAGE_MIN_BYTES = 16_384;
 const REFERENCE_SCAN_WINDOW = 1000;
+const VIEWED_IMAGE_TURN_ITEMS_STRIPPED = "viewed-image-turn-items-stripped-v1";
+
+const MetadataJsonCodec = Schema.fromJsonString(Schema.Unknown);
+const decodeUnknownJson = Schema.decodeEffect(MetadataJsonCodec);
+const encodeUnknownJson = Schema.encodeEffect(MetadataJsonCodec);
 
 type MetadataRow = {
   readonly projection_name: string;
@@ -252,6 +261,109 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return { deletedEventCount, deletedReceiptCount };
     });
 
+    // Permanently deleted threads (deleted_at IS NOT NULL) never serve timelines again; drop their
+    // retained turn_items and position rows in small batches without running subqueries on the writer.
+    const pruneDeletedThreadTurnItems = Effect.fnUntraced(function* (
+      betweenPages: Effect.Effect<void>,
+    ) {
+      let deletedCount = 0;
+      for (;;) {
+        const rows = yield* sql<{ readonly turn_item_id: string }>`
+          SELECT item.turn_item_id
+          FROM orchestration_v2_projection_threads AS thread
+          JOIN orchestration_v2_projection_turn_items AS item
+            ON item.thread_id = thread.thread_id
+          WHERE thread.deleted_at IS NOT NULL
+          LIMIT ${PAGE_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.yieldNow;
+        if (rows.length === 0) break;
+        const turnItemIds = rows.map((row) => row.turn_item_id);
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_turn_items
+          WHERE turn_item_id IN ${sql.in(turnItemIds)}
+        `;
+        deletedCount += turnItemIds.length;
+        yield* Effect.yieldNow;
+        yield* betweenPages;
+        if (rows.length < PAGE_SIZE) break;
+      }
+      for (;;) {
+        const rows = yield* sql<{ readonly thread_id: string }>`
+          SELECT DISTINCT pos.thread_id
+          FROM orchestration_v2_projection_threads AS thread
+          JOIN orchestration_v2_turn_item_positions AS pos
+            ON pos.thread_id = thread.thread_id
+          WHERE thread.deleted_at IS NOT NULL
+          LIMIT ${PAGE_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.yieldNow;
+        if (rows.length === 0) break;
+        const threadIds = rows.map((row) => row.thread_id);
+        yield* sql`
+          DELETE FROM orchestration_v2_turn_item_positions
+          WHERE thread_id IN ${sql.in(threadIds)}
+        `;
+        deletedCount += threadIds.length;
+        yield* Effect.yieldNow;
+        yield* betweenPages;
+        if (rows.length < PAGE_SIZE) break;
+      }
+      return deletedCount;
+    });
+
+    // One-time idempotent sweep for historical Read image rows that stored inline Base64 beside viewedImagePath.
+    const stripBloatedViewedImageTurnItems = Effect.fnUntraced(function* (
+      betweenPages: Effect.Effect<void>,
+    ) {
+      let updatedCount = 0;
+      for (let cursor = 0; ;) {
+        const rows = yield* sql<{
+          readonly row_id: number;
+          readonly turn_item_id: string;
+          readonly payload_json: string;
+        }>`
+          SELECT
+            rowid AS row_id,
+            turn_item_id,
+            payload_json
+          FROM orchestration_v2_projection_turn_items
+          WHERE rowid > ${cursor}
+            AND type = 'dynamic_tool'
+            AND LENGTH(payload_json) > ${BLOATED_VIEWED_IMAGE_MIN_BYTES}
+            AND payload_json LIKE '%"viewedImagePath"%'
+            AND json_extract(payload_json, '$.viewedImagePath') IS NOT NULL
+          ORDER BY rowid ASC
+          LIMIT ${BLOATED_TURN_ITEM_PAGE_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.yieldNow;
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          const nextPayloadJson = yield* decodeUnknownJson(row.payload_json).pipe(
+            Effect.flatMap((parsed) => {
+              if (typeof parsed !== "object" || parsed === null) return Effect.succeed(null);
+              const stripped = stripUnservedToolOutputImageBytes(parsed as OrchestrationV2TurnItem);
+              return stripped === parsed ? Effect.succeed(null) : encodeUnknownJson(stripped);
+            }),
+            Effect.orElseSucceed(() => null),
+          );
+          if (nextPayloadJson !== null && nextPayloadJson.length < row.payload_json.length) {
+            yield* sql`
+              UPDATE orchestration_v2_projection_turn_items
+              SET payload_json = ${nextPayloadJson}
+              WHERE turn_item_id = ${row.turn_item_id}
+            `;
+            updatedCount += 1;
+            yield* Effect.yieldNow;
+          }
+        }
+        yield* betweenPages;
+        if (rows.length < BLOATED_TURN_ITEM_PAGE_SIZE) break;
+        cursor = rows.at(-1)?.row_id ?? cursor;
+      }
+      return updatedCount;
+    });
+
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
     const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(
@@ -261,7 +373,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           SELECT projection_name, last_sequence, updated_at
           FROM orchestration_v2_projection_metadata
           WHERE projection_name IN (
-            'thread-projections', ${EVENT_LOG_PRUNE_MARK}, ${EVENT_LOG_PRUNED_THROUGH}
+            'thread-projections',
+            ${EVENT_LOG_PRUNE_MARK},
+            ${EVENT_LOG_PRUNED_THROUGH},
+            ${VIEWED_IMAGE_TURN_ITEMS_STRIPPED}
           )
         `.pipe(NodeSqliteClient.readOnly);
         const read = (name: string) => metadata.find((row) => row.projection_name === name);
@@ -297,6 +412,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           betweenPages,
         );
         deletedEventCount += legacy.deletedEventCount;
+
+        const deletedTurnRows = yield* pruneDeletedThreadTurnItems(betweenPages);
+        let strippedViewedImageRows = 0;
+        if (read(VIEWED_IMAGE_TURN_ITEMS_STRIPPED) === undefined) {
+          strippedViewedImageRows = yield* stripBloatedViewedImageTurnItems(betweenPages);
+          yield* writeMetadata(VIEWED_IMAGE_TURN_ITEMS_STRIPPED, 1, now);
+        }
+        if (deletedTurnRows > 0 || strippedViewedImageRows > 0) {
+          yield* sql`PRAGMA incremental_vacuum`;
+        }
 
         const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;

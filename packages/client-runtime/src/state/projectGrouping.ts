@@ -182,6 +182,29 @@ export function syncedFolderPathOnMachine(input: {
   return null;
 }
 
+function hasRemoteRepositoryIdentity(identity: EnvironmentProject["repositoryIdentity"]): boolean {
+  if (!identity) return false;
+  const locator = identity.locator as
+    | { readonly source?: string; readonly remoteUrl?: string | null }
+    | null
+    | undefined;
+  if (
+    !locator ||
+    locator.source !== "git-remote" ||
+    typeof locator.remoteUrl !== "string" ||
+    locator.remoteUrl.trim().length === 0
+  ) {
+    return false;
+  }
+  const remoteCanonicalKey = (identity.origin?.canonicalKey ?? identity.canonicalKey)?.trim();
+  return Boolean(
+    remoteCanonicalKey &&
+    !remoteCanonicalKey.includes("\0") &&
+    !isAbsoluteProjectPath(remoteCanonicalKey) &&
+    !remoteCanonicalKey.startsWith("local:"),
+  );
+}
+
 function deriveLogicalProjectKey(
   project: Pick<
     EnvironmentProject,
@@ -198,9 +221,14 @@ function deriveLogicalProjectKey(
     return derivePhysicalProjectKey(project);
   }
 
+  const remoteRepositoryKey = hasRemoteRepositoryIdentity(project.repositoryIdentity)
+    ? deriveRepositoryScopedKey(project, groupingMode)
+    : null;
+
   return (
-    deriveRepositoryScopedKey(project, groupingMode) ??
+    remoteRepositoryKey ??
     deriveSyncedFolderProjectKey(project) ??
+    deriveRepositoryScopedKey(project, groupingMode) ??
     derivePhysicalProjectKey(project) ??
     scopedProjectKey(scopeProjectRef(project.environmentId, project.id))
   );

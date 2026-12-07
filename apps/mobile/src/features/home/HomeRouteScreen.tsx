@@ -2,9 +2,10 @@ import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useMemo, useState } from "react";
-import { Platform, View } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -181,7 +182,11 @@ export function HomeRouteScreen() {
   });
   const pageFiltersHeight = (mode: ThreadListMode) =>
     filtersHeights[mode] || filtersHeights[mode === "chat" ? "agent" : "chat"];
-  const [pagerWidth, setPagerWidth] = useState(0);
+  const { width: windowWidth } = useWindowDimensions();
+  const columnMetrics = useNativeColumnLayoutMetrics();
+  const [measuredPagerWidth, setMeasuredPagerWidth] = useState(0);
+  const pagerWidth =
+    measuredPagerWidth > 0 ? measuredPagerWidth : (columnMetrics?.width ?? windowWidth);
   const pageOffset = useSharedValue(chatMode ? 1 : 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the native slide animation toward the selected mode
   useEffect(() => {
@@ -238,7 +243,7 @@ export function HomeRouteScreen() {
 
         <View
           style={{ flex: 1, overflow: "hidden" }}
-          onLayout={(event) => setPagerWidth(event.nativeEvent.layout.width)}
+          onLayout={(event) => setMeasuredPagerWidth(event.nativeEvent.layout.width)}
         >
           <Animated.View
             style={[

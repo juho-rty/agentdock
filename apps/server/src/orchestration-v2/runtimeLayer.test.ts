@@ -11730,6 +11730,173 @@ it.layer(layerProjectDeletionTest)("moving a thread to another project", (it) =>
     }),
   );
 
+  it.effect(
+    "restores worktreePath, branch, and live session when undoing a worktree project move",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projects = yield* ProjectService.ProjectService;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "move-worktree-undo-" });
+        const repoDir = path.join(root, "repo");
+        const worktreeDir = path.join(root, "repo-feature");
+        const worktreeGitDir = path.join(repoDir, ".git", "worktrees", "repo-feature");
+        yield* fileSystem.makeDirectory(worktreeGitDir, { recursive: true });
+        yield* fileSystem.makeDirectory(worktreeDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(worktreeGitDir, "commondir"), "../..\n");
+        yield* fileSystem.writeFileString(
+          path.join(worktreeDir, ".git"),
+          `gitdir: ${worktreeGitDir}\n`,
+        );
+
+        const repoProject = yield* projects.create({
+          commandId: CommandId.make("move-undo-repo-project"),
+          projectId: ProjectId.make("move-undo-repo"),
+          title: "Main Repo",
+          workspaceRoot: repoDir,
+        });
+        const worktreeProject = yield* projects.create({
+          commandId: CommandId.make("move-undo-worktree-project"),
+          projectId: ProjectId.make("move-undo-worktree"),
+          title: "Feature Worktree",
+          workspaceRoot: worktreeDir,
+        });
+        const threadId = ThreadId.make("move-undo-thread");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("move-undo-thread-create"),
+          threadId,
+          projectId: repoProject.id,
+          title: "Worktree thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "feature",
+          worktreePath: worktreeDir,
+        });
+        const providerSessionId = yield* attachSession(threadId, worktreeDir);
+
+        const movedToWorktreeProject = yield* orchestrator.dispatch({
+          type: "thread.project.move",
+          commandId: CommandId.make("move-undo-forward"),
+          threadId,
+          projectId: worktreeProject.id,
+        });
+        assert.deepEqual(
+          movedToWorktreeProject.storedEvents.map(({ event }) => event.type),
+          ["thread.metadata-updated"],
+        );
+        const afterForward = yield* orchestrator.getThreadShell(threadId);
+        assert.equal(afterForward?.projectId, worktreeProject.id);
+        assert.isNull(afterForward?.worktreePath);
+        assert.equal(afterForward?.branch, "feature");
+
+        const movedBackToRepo = yield* orchestrator.dispatch({
+          type: "thread.project.move",
+          commandId: CommandId.make("move-undo-backward"),
+          threadId,
+          projectId: repoProject.id,
+        });
+        assert.deepEqual(
+          movedBackToRepo.storedEvents.map(({ event }) => event.type),
+          ["thread.metadata-updated"],
+        );
+        const afterUndo = yield* orchestrator.getThreadShell(threadId);
+        assert.equal(afterUndo?.projectId, repoProject.id);
+        assert.equal(afterUndo?.worktreePath, worktreeDir);
+        assert.equal(afterUndo?.branch, "feature");
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.isTrue(
+          projection.providerSessions.some((session) => session.id === providerSessionId),
+        );
+      }),
+  );
+
+  it.effect("refuses moves involving archived, Chat, or Scratch targets and Chat sources", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projects = yield* ProjectService.ProjectService;
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      const { source, target, createProject, createThread, move } = yield* setup("managed");
+      const archived = yield* createProject("archived");
+      yield* projects.update({
+        commandId: CommandId.make("move-managed-archive"),
+        projectId: archived.id,
+        archived: true,
+      });
+      const chatProject = yield* createProject(
+        "chats",
+        ManagedProjectFolders.chatFolderRoot(serverConfig.baseDir, path),
+      );
+      const scratchProject = yield* createProject(
+        "scratch",
+        ManagedProjectFolders.scratchFolderRoot(serverConfig.baseDir, path),
+      );
+      const normalThreadId = yield* createThread("normal");
+      const chatThreadId = ThreadId.make("move-managed-chat-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("move-managed-chat-thread-create"),
+        threadId: chatThreadId,
+        projectId: chatProject.id,
+        title: "Chat thread",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const scratchThreadId = ThreadId.make("move-managed-scratch-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("move-managed-scratch-thread-create"),
+        threadId: scratchThreadId,
+        projectId: scratchProject.id,
+        title: "Scratch thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+
+      const refusal = (threadId: ThreadId, projectId: ProjectId, attempt: string) =>
+        move(threadId, projectId, attempt).pipe(
+          Effect.flip,
+          Effect.map((error) => ("cause" in error ? error.cause : error._tag)),
+        );
+
+      assert.deepEqual(
+        {
+          toArchived: yield* refusal(normalThreadId, archived.id, "to-archived"),
+          toChat: yield* refusal(normalThreadId, chatProject.id, "to-chat"),
+          toScratch: yield* refusal(normalThreadId, scratchProject.id, "to-scratch"),
+          fromChat: yield* refusal(chatThreadId, target.id, "from-chat"),
+        },
+        {
+          toArchived: "That project is archived. Unarchive it first.",
+          toChat: "This thread cannot move to Chats.",
+          toScratch: "This thread cannot move to No project.",
+          fromChat: "Chat threads cannot move to a project.",
+        },
+      );
+      assert.equal((yield* orchestrator.getThreadShell(normalThreadId))?.projectId, source.id);
+      assert.equal((yield* orchestrator.getThreadShell(chatThreadId))?.projectId, chatProject.id);
+
+      // Moving out of Scratch to an unarchived normal project remains allowed.
+      yield* move(scratchThreadId, target.id, "from-scratch");
+      assert.equal((yield* orchestrator.getThreadShell(scratchThreadId))?.projectId, target.id);
+    }),
+  );
+
   it.effect("refuses a move it cannot make and leaves the thread where it was", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

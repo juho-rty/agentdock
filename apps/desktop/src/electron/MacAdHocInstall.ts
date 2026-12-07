@@ -42,12 +42,22 @@ export const MAC_SWAP_SCRIPT = `#!/bin/bash
 set -u
 unset ELECTRON_RUN_AS_NODE CHROME_CRASHPAD_PIPE_NAME
 pid="$1"; zip="$2"; app="$3"
+work=""
 open() { "\${AGENTDOCK_SWAP_OPEN:-/usr/bin/open}" "$@"; }
-for _ in $(seq 1 600); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
-if kill -0 "$pid" 2>/dev/null; then exit 1; fi
-work="$(mktemp -d "\${TMPDIR:-/tmp}/agentdock-update.XXXXXX")" || { open "$app"; exit 1; }
-cleanup() { rm -rf "$work"; rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null; }
+is_alive() { kill -0 "$pid" 2>/dev/null && ! /bin/ps -o state= -p "$pid" 2>/dev/null | /usr/bin/grep -q '^Z'; }
+cleanup() { [ -n "$work" ] && rm -rf "$work"; rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null; }
 trap cleanup EXIT
+for _ in $(seq 1 "\${AGENTDOCK_SWAP_WAIT_STEPS:-600}"); do is_alive || break; sleep "\${AGENTDOCK_SWAP_WAIT_INTERVAL:-0.2}"; done
+if is_alive; then
+  kill -TERM "$pid" 2>/dev/null
+  sleep "\${AGENTDOCK_SWAP_KILL_GRACE:-2}"
+  if is_alive; then
+    kill -KILL "$pid" 2>/dev/null
+    sleep 0.5
+  fi
+fi
+if is_alive; then open "$app"; exit 1; fi
+work="$(mktemp -d "\${TMPDIR:-/tmp}/agentdock-update.XXXXXX")" || { open "$app"; exit 1; }
 if ! /usr/bin/ditto -x -k "$zip" "$work"; then open "$app"; exit 1; fi
 new="$(/usr/bin/find "$work" -maxdepth 1 -name '*.app' -type d | head -n 1)"
 if [ -z "$new" ]; then open "$app"; exit 1; fi

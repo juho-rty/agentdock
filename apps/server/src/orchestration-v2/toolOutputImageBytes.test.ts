@@ -121,6 +121,42 @@ describe("stripUnservedToolOutputImageBytes", () => {
     ]);
   });
 
+  it("strips inline base64 image blocks when viewedImagePath serves the image from disk", () => {
+    const item: OrchestrationV2TurnItem = {
+      ...itemBase,
+      type: "dynamic_tool",
+      toolName: "Read",
+      input: { file_path: "/tmp/shot.png" },
+      viewedImagePath: "/tmp/shot.png",
+      output: {
+        content: [
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: PNG_BASE64 },
+          },
+          { type: "image", data: PADDED_BASE64, mimeType: "image/jpeg" },
+        ],
+      },
+    };
+
+    const stripped = stripUnservedToolOutputImageBytes(item);
+
+    expect(stripped).not.toBe(item);
+    expect(outputOf(stripped)).toEqual({
+      content: [
+        {
+          type: "image",
+          source: { type: "base64", media_type: "image/png", sizeBytes: PNG_BYTES },
+        },
+        { type: "image", mimeType: "image/jpeg", sizeBytes: PNG_BYTES + 1 },
+      ],
+    });
+    expect(toolOutputImages(outputOf(stripped))).toEqual([
+      { mimeType: "image/png" },
+      { mimeType: "image/jpeg" },
+    ]);
+  });
+
   it("strips only the images past the last one an asset can serve", () => {
     const images = Array.from({ length: MAX_TOOL_OUTPUT_IMAGES + 2 }, () => ({
       type: "image",

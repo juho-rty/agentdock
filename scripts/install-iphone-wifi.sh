@@ -255,6 +255,10 @@ PY
     -allowProvisioningDeviceRegistration \
     DEVELOPMENT_TEAM="$TEAM_ID" \
     CODE_SIGN_STYLE=Automatic \
+    DEPLOYMENT_POSTPROCESSING=YES \
+    STRIP_INSTALLED_PRODUCT=YES \
+    STRIP_STYLE=non-global \
+    COPY_PHASE_STRIP=NO \
     build | tail -n 40
 
   BUILT_APP="$(find "$DERIVED_DATA_DIR/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)"

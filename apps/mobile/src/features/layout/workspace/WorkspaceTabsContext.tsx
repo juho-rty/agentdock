@@ -2,12 +2,13 @@ import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { createContext, use, useState, type Dispatch, type ReactNode } from "react";
 
+import { isMobileLiteBuild } from "../../../lib/liteMode";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
 import {
   isSharedSlotTab,
   sharedSlotAbsentee,
   navigationCustomizationAvailable,
-  resolveHiddenNavigationTabs,
+  resolveEffectiveHiddenNavigationTabs,
   resolveSelectedNavigationTab,
 } from "./navigation-tab-order";
 import {
@@ -45,12 +46,13 @@ function resolveWorkspaceTabsSelection(
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder);
-  const hidden = [
-    ...(navigationCustomizationAvailable()
-      ? resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs)
-      : []),
-    sharedSlotAbsentee(state.selectedTab, saved?.sharedSlotTab),
-  ];
+  const liteBuild = isMobileLiteBuild();
+  const userHidden = navigationCustomizationAvailable()
+    ? resolveEffectiveHiddenNavigationTabs(saved?.hiddenNavigationTabs, liteBuild)
+    : resolveEffectiveHiddenNavigationTabs(undefined, liteBuild);
+  // In Lite mode, Pull Requests and Issues remain reachable from the top of Settings even when hidden from the bottom bar.
+  const disallowedTabs = liteBuild ? userHidden.filter((tab) => !isSharedSlotTab(tab)) : userHidden;
+  const hidden = [...disallowedTabs, sharedSlotAbsentee(state.selectedTab, saved?.sharedSlotTab)];
   const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
   return selected && selected !== state.selectedTab
     ? workspaceTabsReducer(state, { type: "select", tab: selected })

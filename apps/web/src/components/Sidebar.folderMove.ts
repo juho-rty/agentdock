@@ -57,10 +57,29 @@ export function planSidebarFolderMove(
 
 const FOLDER_ROW_PREFIX = "folder:";
 
+function isWithinFolderZone(list: Element, y: number): boolean {
+  const folders = list.querySelectorAll<HTMLElement>("[data-project-folder]");
+  const firstFolder = folders[0];
+  const lastFolder = folders[folders.length - 1];
+  if (!firstFolder || !lastFolder) return false;
+  if (y < firstFolder.getBoundingClientRect().top) return false;
+  const folderChildren = list.querySelectorAll<HTMLElement>(
+    `[data-sidebar-parent^="${FOLDER_ROW_PREFIX}"]`,
+  );
+  const lastFolderChild = folderChildren[folderChildren.length - 1];
+  const lastFolderRow =
+    lastFolderChild?.closest<HTMLElement>("[data-thread-item]") ?? lastFolderChild;
+  const bottomBoundary = Math.max(
+    lastFolder.getBoundingClientRect().bottom,
+    lastFolderRow?.getBoundingClientRect().bottom ?? Number.NEGATIVE_INFINITY,
+  );
+  return y <= bottomBoundary;
+}
+
 /**
  * The project folder under a point: its header or one of its thread rows. `null` means a row
- * outside every folder, or a point off the list. `undefined` means a gap between rows, where
- * the caller keeps the folder it found last so the highlight does not flicker.
+ * or gap outside the folder zone, or a point off the list. `undefined` means a gap between
+ * folder rows, where the caller keeps the folder it found last so the highlight does not flicker.
  */
 export function sidebarFolderKeyAtPoint(
   list: Element,
@@ -71,7 +90,9 @@ export function sidebarFolderKeyAtPoint(
   const header = element.closest<HTMLElement>("[data-project-folder]");
   if (header !== null && list.contains(header)) return header.dataset.projectFolder ?? null;
   const row = element.closest<HTMLElement>("[data-thread-item]");
-  if (row === null || !list.contains(row)) return element === list ? undefined : null;
+  if (row === null || !list.contains(row)) {
+    return element === list && isWithinFolderZone(list, point.y) ? undefined : null;
+  }
   const parent = row.querySelector<HTMLElement>("[data-sidebar-parent]")?.dataset.sidebarParent;
   return parent?.startsWith(FOLDER_ROW_PREFIX) ? parent.slice(FOLDER_ROW_PREFIX.length) : null;
 }

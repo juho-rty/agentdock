@@ -91,6 +91,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
   const fontSize = props.fontSize ?? MOBILE_TYPOGRAPHY.label.fontSize;
   const gt = useGT();
   const inputRef = useRef<TextInputInstance>(null);
+  const [inputText, setInputText] = useState("");
   const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
   const statusLabel = props.readOnly
@@ -111,7 +112,9 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
       inputRef.current?.blur();
       requestAnimationFrame(() => inputRef.current?.focus());
     },
-    resetInput: () => {},
+    resetInput: () => {
+      setInputText("");
+    },
   }));
 
   return (
@@ -169,6 +172,8 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
           placeholder={gt("type and press return")}
           placeholderTextColor={theme.mutedForeground}
           returnKeyType="send"
+          value={inputText}
+          onChangeText={setInputText}
           className="text-sm"
           style={{
             color: theme.foreground,
@@ -176,12 +181,12 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
             fontFamily: "Menlo",
             padding: 0,
           }}
-          onSubmitEditing={(event) => {
-            const text = event.nativeEvent.text;
-            if (text.length > 0) {
-              // Terminal Enter is CR. LF is Ctrl+J and raw-mode TUIs can treat it as J.
-              props.onInput(`${text}\r`);
-            }
+          onSubmitEditing={() => {
+            if (!props.isRunning || props.readOnly) return;
+            setInputText("");
+            // Terminal Enter is CR. LF is Ctrl+J and raw-mode TUIs can treat it as J.
+            // Send CR even when empty so Return accepts CLI [Y/n] defaults.
+            props.onInput(`${inputText}\r`);
           }}
         />
         <Pressable

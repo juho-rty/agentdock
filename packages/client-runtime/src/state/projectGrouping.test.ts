@@ -571,6 +571,55 @@ describe("synced folders", () => {
     );
   });
 
+  it("groups a local-only git repository inside Dropbox by its synced folder across machines", () => {
+    const localGitOn = (
+      rootPath: string,
+    ): NonNullable<EnvironmentProject["repositoryIdentity"]> => ({
+      canonicalKey: `local:${rootPath}`,
+      rootPath,
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "",
+      },
+      name: "Agentdock",
+      displayName: "Agentdock",
+    });
+    const localGitProjects = [
+      synced("mini", "/Volumes/LAB_SSD/Dropbox/Apps/remotely-save/Agentdock", environmentId, {
+        repositoryIdentity: localGitOn("/Volumes/LAB_SSD/Dropbox/Apps/remotely-save/Agentdock"),
+      }),
+      synced(
+        "macbook",
+        "/Users/mac/Library/CloudStorage/Dropbox/Apps/remotely-save/Agentdock",
+        macbook,
+        {
+          repositoryIdentity: localGitOn(
+            "/Users/mac/Library/CloudStorage/Dropbox/Apps/remotely-save/Agentdock",
+          ),
+        },
+      ),
+      synced("windows", "C:\\Users\\me\\Dropbox\\Apps\\remotely-save\\Agentdock", windows, {
+        repositoryIdentity: localGitOn("C:\\Users\\me\\Dropbox\\Apps\\remotely-save\\Agentdock"),
+      }),
+    ];
+
+    for (const mode of ["repository", "repository_path"] as const) {
+      const groups = buildProjectGroups({
+        projects: localGitProjects,
+        settings: settings(mode),
+        preferredEnvironmentId: environmentId,
+      });
+      expect(groups).toHaveLength(1);
+      expect(groups[0]?.key).toBe("dropbox/apps/remotely-save/agentdock");
+      expect(groups[0]?.memberProjectRefs.map((ref) => ref.environmentId)).toEqual([
+        environmentId,
+        macbook,
+        windows,
+      ]);
+    }
+  });
+
   it("moves state stored under a synced folder's old machine key to its new key", () => {
     for (const project of sameFolderOnThreeMachines) {
       expect(upgradeLegacyProjectGroupKey(derivePhysicalProjectKey(project))).toBe(

@@ -56,15 +56,18 @@ function setup() {
   vi.useFakeTimers();
   mocks.searchEntries.mockClear();
   const root = createRoot(document.createElement("div"));
-  let latest: ReturnType<typeof useComposerPathSearch> | null = null;
+  const latestRef = { current: null as ReturnType<typeof useComposerPathSearch> | null };
   function Probe({ target }: { readonly target: ComposerPathSearchTarget }) {
-    latest = useComposerPathSearch(target);
+    const result = useComposerPathSearch(target);
+    useLayoutEffect(() => {
+      latestRef.current = result;
+    });
     return null;
   }
 
   return {
     get result() {
-      return latest;
+      return latestRef.current;
     },
     render(target: ComposerPathSearchTarget) {
       act(() => root.render(<Probe target={{ ...target }} />));

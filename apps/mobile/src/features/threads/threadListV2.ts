@@ -692,25 +692,44 @@ export function buildThreadListV2ListItems(input: {
 }
 
 // Immutable shells and field-only sorting make element-identical inputs produce identical output.
-let lastSettledInput: ReadonlyArray<EnvironmentThreadShell> = [];
-let lastSettledOutput: ReadonlyArray<EnvironmentThreadShell> = [];
+// Keep 4 entries so simultaneous Agent and Chat lists (plus split-view sidebars) hit cache without thrashing.
+const SETTLED_SORT_CACHE_CAPACITY = 4;
+const settledSortCache: Array<{
+  readonly input: ReadonlyArray<EnvironmentThreadShell>;
+  readonly output: ReadonlyArray<EnvironmentThreadShell>;
+}> = [];
+
+function areThreadArraysElementIdentical(
+  left: ReadonlyArray<EnvironmentThreadShell>,
+  right: ReadonlyArray<EnvironmentThreadShell>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
 
 function sortSettledThreadsReusingLast(
   settled: ReadonlyArray<EnvironmentThreadShell>,
 ): ReadonlyArray<EnvironmentThreadShell> {
-  if (settled.length === lastSettledInput.length) {
-    let same = true;
-    for (let index = 0; index < settled.length; index += 1) {
-      if (settled[index] !== lastSettledInput[index]) {
-        same = false;
-        break;
+  for (let cacheIndex = 0; cacheIndex < settledSortCache.length; cacheIndex += 1) {
+    const entry = settledSortCache[cacheIndex]!;
+    if (areThreadArraysElementIdentical(settled, entry.input)) {
+      if (cacheIndex > 0) {
+        settledSortCache.splice(cacheIndex, 1);
+        settledSortCache.unshift(entry);
       }
+      return entry.output;
     }
-    if (same) return lastSettledOutput;
   }
-  lastSettledInput = settled;
-  lastSettledOutput = sortSettledThreads(settled);
-  return lastSettledOutput;
+  const output = sortSettledThreads(settled);
+  settledSortCache.unshift({ input: settled, output });
+  if (settledSortCache.length > SETTLED_SORT_CACHE_CAPACITY) {
+    settledSortCache.length = SETTLED_SORT_CACHE_CAPACITY;
+  }
+  return output;
 }
 
 export function buildThreadListV2Items(input: {

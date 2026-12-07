@@ -3,6 +3,8 @@ import { msg } from "gt-react-native";
 export const NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number];
 
+export const LITE_DEFAULT_HIDDEN_TABS: readonly NavigationTab[] = ["pullRequests", "issues"];
+
 const SHARED_SLOT_TABS = ["pullRequests", "issues"] as const;
 export type SharedSlotTab = (typeof SHARED_SLOT_TABS)[number];
 
@@ -22,7 +24,7 @@ export function sharedSlotAbsentee(selected: NavigationTab, last: unknown): Shar
 export function navigationCustomizationAvailable(
   registeredSections: number = NAVIGATION_TAB_ORDER.length - 1,
 ) {
-  return registeredSections > 4;
+  return registeredSections >= 3;
 }
 
 export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string>> = {
@@ -55,16 +57,50 @@ export function moveNavigationTab(
   return order;
 }
 
+export function defaultHiddenNavigationTabs(liteBuild = false): readonly NavigationTab[] {
+  return liteBuild ? LITE_DEFAULT_HIDDEN_TABS : [];
+}
+
 export function resolveHiddenNavigationTabs(saved?: readonly unknown[]): readonly NavigationTab[] {
   return [...new Set(saved?.filter(isNavigationTab) ?? [])];
+}
+
+export function resolveEffectiveHiddenNavigationTabs(
+  saved: readonly unknown[] | undefined,
+  liteBuild = false,
+): readonly NavigationTab[] {
+  if (saved === undefined) {
+    return defaultHiddenNavigationTabs(liteBuild);
+  }
+  return resolveHiddenNavigationTabs(saved);
 }
 
 export function toggleNavigationTabVisibility(
   saved: readonly unknown[] | undefined,
   tab: NavigationTab,
+  liteBuild = false,
 ) {
-  const hidden = resolveHiddenNavigationTabs(saved);
+  const hidden = resolveEffectiveHiddenNavigationTabs(saved, liteBuild);
   return hidden.includes(tab) ? hidden.filter((candidate) => candidate !== tab) : [...hidden, tab];
+}
+
+export function settingsOverflowNavigationTabs(
+  saved?: readonly unknown[],
+  hidden?: readonly unknown[],
+  options?: { readonly liteBuild?: boolean; readonly capacity?: number },
+): readonly NavigationTab[] {
+  const capacity = options?.capacity ?? 4;
+  const order = resolveNavigationTabOrder(saved);
+  const barTabs = visibleNavigationTabs(order, hidden, capacity);
+  const overflow = enabledNavigationTabs(order, hidden).slice(capacity);
+  if (!options?.liteBuild) return overflow;
+  const reachable = new Set<NavigationTab>(overflow);
+  for (const tab of order) {
+    if (isSharedSlotTab(tab) && !barTabs.includes(tab)) {
+      reachable.add(tab);
+    }
+  }
+  return order.filter((tab) => reachable.has(tab));
 }
 
 export function enabledNavigationTabs(saved?: readonly unknown[], hidden?: readonly unknown[]) {

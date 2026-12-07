@@ -120,6 +120,7 @@ import {
   threadRouteIsHydrating,
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
+import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { ThreadHeader } from "./ThreadHeader";
 import { resumeThread } from "./resume-thread";
 import {
@@ -1051,6 +1052,7 @@ function ThreadRouteContent(
                 onRenameThread={
                   canOperateThread ? () => renameThreadPrompt(selectedThread) : undefined
                 }
+                thread={canOperateThread && creationState === null ? selectedThread : null}
               />
             )
           }
@@ -1163,6 +1165,7 @@ function ThreadRouteContent(
       ) : null}
 
       {renderThreadRouteBody()}
+      {!props.inspectorPresentation && !layout.usesSplitView ? <ThreadUndoNotice visible /> : null}
     </>
   );
 }

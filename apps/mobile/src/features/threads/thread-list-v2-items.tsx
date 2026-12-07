@@ -73,7 +73,7 @@ import { useThreadPr } from "../../state/use-thread-pr";
 import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
-import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
+import { turnThreadIntoProject, useCanTurnThreadIntoProject } from "./turnThreadIntoProject";
 import { moveThreadToProject, useThreadMoveTargets } from "./moveThreadToProject";
 import {
   buildThreadMoveToProjectMenuItems,
@@ -1064,7 +1064,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [],
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
-  const canTurnIntoProject = canTurnThreadIntoProject(thread);
+  const canTurnIntoProject = useCanTurnThreadIntoProject(thread);
   const moveTargets = useThreadMoveTargets(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
     () => [

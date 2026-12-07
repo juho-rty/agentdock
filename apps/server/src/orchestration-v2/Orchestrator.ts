@@ -209,6 +209,8 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ServerConfig from "../config.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -1554,6 +1556,96 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const managedFoldersOption = yield* Effect.serviceOption(
+    ManagedProjectFolders.ManagedProjectFolders,
+  );
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const canonicalPath = (target: string) =>
+    fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+  const isManagedRootByConfig = (
+    workspaceRoot: string,
+    rootFor: (baseDir: string, pathService: Path.Path) => string,
+  ): Effect.Effect<boolean> =>
+    Option.match(serverConfigOption, {
+      onNone: () => Effect.succeed(false),
+      onSome: (config) =>
+        Effect.all([
+          canonicalPath(workspaceRoot),
+          canonicalPath(rootFor(config.baseDir, path)),
+        ]).pipe(Effect.map(([left, right]) => left === right)),
+    });
+  const isChatProject = (project: ProjectStore.ProjectRow): Effect.Effect<boolean> =>
+    Option.match(managedFoldersOption, {
+      onSome: (managedFolders) =>
+        managedFolders
+          .isChatProject(project.projectId)
+          .pipe(
+            Effect.catchDefect(() =>
+              isManagedRootByConfig(project.workspaceRoot, ManagedProjectFolders.chatFolderRoot),
+            ),
+          ),
+      onNone: () =>
+        isManagedRootByConfig(project.workspaceRoot, ManagedProjectFolders.chatFolderRoot),
+    });
+  const isScratchProject = (project: ProjectStore.ProjectRow): Effect.Effect<boolean> =>
+    Option.match(managedFoldersOption, {
+      onSome: (managedFolders) =>
+        managedFolders
+          .isScratchProject(project.projectId)
+          .pipe(
+            Effect.catchDefect(() =>
+              isManagedRootByConfig(project.workspaceRoot, ManagedProjectFolders.scratchFolderRoot),
+            ),
+          ),
+      onNone: () =>
+        isManagedRootByConfig(project.workspaceRoot, ManagedProjectFolders.scratchFolderRoot),
+    });
+  const isLinkedGitWorktreeOf = Effect.fnUntraced(function* (
+    worktreeRoot: string,
+    repoRoot: string,
+  ) {
+    const pointer = yield* fileSystem
+      .readFileString(path.join(worktreeRoot, ".git"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const gitDirRaw = /^gitdir:\s*(.+)$/m.exec(pointer)?.[1]?.trim();
+    if (!gitDirRaw) return false;
+    const worktreeGitDir = path.resolve(worktreeRoot, gitDirRaw);
+    const commonDirRaw = (yield* fileSystem
+      .readFileString(path.join(worktreeGitDir, "commondir"))
+      .pipe(Effect.orElseSucceed(() => ""))).trim();
+    const rawSourceCommonDir =
+      commonDirRaw.length > 0
+        ? path.resolve(worktreeGitDir, commonDirRaw)
+        : path.basename(path.dirname(worktreeGitDir)) === "worktrees"
+          ? path.dirname(path.dirname(worktreeGitDir))
+          : undefined;
+    if (rawSourceCommonDir === undefined) return false;
+    const sourceCommonDir = yield* canonicalPath(rawSourceCommonDir);
+    if (
+      path.basename(sourceCommonDir) === ".git" &&
+      (yield* canonicalPath(path.dirname(sourceCommonDir))) === (yield* canonicalPath(repoRoot))
+    ) {
+      return true;
+    }
+    const targetDotGit = path.join(repoRoot, ".git");
+    const targetPointer = yield* fileSystem
+      .readFileString(targetDotGit)
+      .pipe(Effect.orElseSucceed(() => ""));
+    const targetGitDirRaw = /^gitdir:\s*(.+)$/m.exec(targetPointer)?.[1]?.trim();
+    if (targetGitDirRaw) {
+      const targetGitDir = path.resolve(repoRoot, targetGitDirRaw);
+      const targetCommonRaw = (yield* fileSystem
+        .readFileString(path.join(targetGitDir, "commondir"))
+        .pipe(Effect.orElseSucceed(() => ""))).trim();
+      const targetCommonDir =
+        targetCommonRaw.length > 0 ? path.resolve(targetGitDir, targetCommonRaw) : targetGitDir;
+      return (yield* canonicalPath(targetCommonDir)) === sourceCommonDir;
+    }
+    const targetGitExists = yield* fileSystem
+      .exists(targetDotGit)
+      .pipe(Effect.orElseSucceed(() => false));
+    return targetGitExists && (yield* canonicalPath(targetDotGit)) === sourceCommonDir;
+  });
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
@@ -5665,12 +5757,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (threadHasUnfinishedWork(projection)) {
         return yield* reject("This thread is still working. Finish or stop it first.");
       }
-      const target = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+      const [source, target] = yield* Effect.all([
+        projects.get(thread.projectId).pipe(mapDispatchError(command)),
+        projects.get(command.projectId).pipe(mapDispatchError(command)),
+      ]);
       if (Option.isNone(target) || target.value.deletedAt !== null) {
         return yield* reject("That project no longer exists.");
       }
+      if (target.value.archivedAt !== null) {
+        return yield* reject("That project is archived. Unarchive it first.");
+      }
+      if (Option.isSome(source) && (yield* isChatProject(source.value))) {
+        return yield* reject("Chat threads cannot move to a project.");
+      }
+      if (yield* isChatProject(target.value)) {
+        return yield* reject("This thread cannot move to Chats.");
+      }
+      if (yield* isScratchProject(target.value)) {
+        return yield* reject("This thread cannot move to No project.");
+      }
+      const restoresWorktree =
+        thread.worktreePath === null &&
+        Option.isSome(source) &&
+        (yield* isLinkedGitWorktreeOf(source.value.workspaceRoot, target.value.workspaceRoot));
+      const nextWorktreePath = restoresWorktree ? source.value.workspaceRoot : null;
       // A worktree stays where it is, so only a project rooted at it can take the thread.
-      const keepsFolder = thread.worktreePath === target.value.workspaceRoot;
+      const keepsFolder = restoresWorktree || thread.worktreePath === target.value.workspaceRoot;
       if (thread.worktreePath !== null && !keepsFolder) {
         return yield* reject(
           "This thread works in its own worktree, so it can only move to a project rooted at that worktree.",
@@ -5696,7 +5808,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...thread,
           projectId: command.projectId,
-          worktreePath: null,
+          worktreePath: nextWorktreePath,
           // The branch named the old folder's checkout; the new folder reports its own.
           ...(keepsFolder ? {} : { branch: null }),
           updatedAt: now,

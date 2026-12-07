@@ -67,8 +67,23 @@ describe("syncedFolderLocationOf", () => {
     expect(syncedFolderLocationOf("/Users/me/Desktop/project")).toBeNull();
     expect(syncedFolderLocationOf("/Users/me/Dropbox stuff/project")).toBeNull();
     expect(syncedFolderLocationOf("/Users/me/MyDropbox/project")).toBeNull();
+    expect(syncedFolderLocationOf("/Users/me/dev/dropbox-sdk/examples")).toBeNull();
+    expect(syncedFolderLocationOf("/Users/me/dropbox-sdk/examples")).toBeNull();
+    expect(syncedFolderLocationOf("/Users/me/code/dropbox/client")).toBeNull();
+    expect(syncedFolderLocationOf("/Users/me/app/node_modules/dropbox/lib")).toBeNull();
+    expect(syncedFolderLocationOf("C:\\Users\\me\\code\\dropbox\\client")).toBeNull();
     expect(syncedFolderLocationOf("Dropbox/project")).toBeNull();
+    expect(syncedFolderLocationOf("Users/me/Dropbox/project")).toBeNull();
     expect(syncedFolderLocationOf("")).toBeNull();
+  });
+
+  it("recognizes Windows drive-root Dropbox folders", () => {
+    expect(syncedFolderLocationOf("D:\\Dropbox\\Apps\\Agentdock")).toEqual({
+      provider: "dropbox",
+      account: "",
+      rootPath: "D:\\Dropbox",
+      relativePath: "Apps/Agentdock",
+    });
   });
 });
 

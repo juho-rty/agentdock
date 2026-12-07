@@ -89,14 +89,22 @@ export function ThreadUndoNotice(props: { readonly visible: boolean }) {
             ? gt("Settled thread")
             : notice.action === "Snoozed"
               ? gt("Snoozed thread")
-              : gt("Unpinned thread")
+              : notice.action === "MovedToProject"
+                ? notice.projectTitle
+                  ? gt("Moved to {project}", { project: notice.projectTitle })
+                  : gt("Moved thread")
+                : gt("Unpinned thread")
         }
-        action={{
-          label: gt("Undo"),
-          onPress: () => {
-            void notice.undo();
-          },
-        }}
+        action={
+          notice.showUndoAction !== false
+            ? {
+                label: gt("Undo"),
+                onPress: () => {
+                  void notice.undo();
+                },
+              }
+            : undefined
+        }
         dismissMode="swipe"
         onDismiss={() => {
           // A newer action can replace the notice while the swipe is animating out.

@@ -66,6 +66,7 @@ const LITE_SHIM_FILES = {
     "};",
   ].join("\n"),
   "expo-audio.js": [
+    "exports.__agentdockLiteShim = true;",
     "exports.AudioModule = { AudioRecorder: class AudioRecorder {}, setAudioSessionOwner() {} };",
     "exports.RecordingPresets = { HIGH_QUALITY: {}, LOW_QUALITY: {} };",
     "exports.createAudioPlayer = function createAudioPlayer() {",
@@ -81,6 +82,7 @@ const LITE_SHIM_FILES = {
     "    id: 0, playing: false, muted: false, loop: false, didJustFinish: false,",
     "    isBuffering: false, isLoaded: false, playbackRate: 1, timeControlStatus: 'paused',",
     "    reasonForWaitingToPlay: '', currentTime: 0, duration: 0,",
+    "    error: 'Audio playback is unavailable in this build.',",
     "  };",
     "};",
     "const denied = { status: 'denied', granted: false, canAskAgain: false, expires: 'never' };",
@@ -90,6 +92,7 @@ const LITE_SHIM_FILES = {
     "exports.setIsAudioActiveAsync = async () => {};",
   ].join("\n"),
   "empty-translations.json": "{}\n",
+  "noop.js": "",
 };
 
 const LITE_MODULE_REDIRECTS = {
@@ -110,6 +113,8 @@ const LITE_MODULE_REDIRECTS = {
 
 const LITE_TRIMMED_TRANSLATION_RE =
   /(?:^|[/\\])translations[/\\](?:es|zh|pt-BR|fr|de|ja|ru|sv)\.json$/;
+const LITE_TRIMMED_PLURALRULES_RE =
+  /^@formatjs\/intl-pluralrules\/locale-data\/(?:de|es|fr|ja|pt|ru|sv|zh)(?:\.js)?$/;
 
 const upstreamResolveRequest = config.resolver?.resolveRequest;
 
@@ -142,6 +147,12 @@ config.resolver = {
         return {
           type: "sourceFile",
           filePath: path.join(generatedLiteShimsRoot, "empty-translations.json"),
+        };
+      }
+      if (LITE_TRIMMED_PLURALRULES_RE.test(moduleName)) {
+        return {
+          type: "sourceFile",
+          filePath: path.join(generatedLiteShimsRoot, "noop.js"),
         };
       }
     }
@@ -194,18 +205,6 @@ async function generateMobileThirdPartyLicenses() {
 }
 
 async function prepareStreamScripts() {
-  if (isLiteBuild) {
-    await Promise.all(
-      [generatedDeviceStreamRoot, generatedPreviewStreamRoot].map(async (root) => {
-        await fs.promises.mkdir(root, { recursive: true });
-        await Promise.all([
-          writeFileIfChanged(path.join(root, "index.js"), 'module.exports = "";\n'),
-          writeFileIfChanged(path.join(root, "package.json"), '{"main":"index.js"}\n'),
-        ]);
-      }),
-    );
-    return;
-  }
   const { generateDeviceStreamScript, generatePreviewStreamScript } = await import(
     pathToFileURL(path.join(__dirname, "scripts", "generate-device-stream.mts")).href
   );

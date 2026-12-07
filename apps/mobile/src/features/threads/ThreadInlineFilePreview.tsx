@@ -1,5 +1,6 @@
 import { useIsFocused } from "@react-navigation/native";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import * as ExpoAudio from "expo-audio";
 import { useAudioPlayerStatus } from "expo-audio";
 import { useGT, useMessages } from "gt-react-native";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import { filePreviewKey } from "../../lib/filePreviewGallery";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { isMobileLiteBuild } from "../../lib/liteMode";
 import { useFullscreenVideoOpen, useMediaAudioSessionHold } from "../../lib/videoAudioSession";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { ThreadMediaRetainContext, ThreadMediaVisibleContext } from "./ThreadMarkdownVideo";
@@ -55,6 +57,14 @@ function FileCardHeader(props: PreviewProps) {
       </View>
       <SymbolView name="chevron.right" size={12} tintColorClassName="accent-foreground-muted" />
     </Pressable>
+  );
+}
+
+function isInlineAudioUnavailable(): boolean {
+  return (
+    isMobileLiteBuild() ||
+    ("__agentdockLiteShim" in ExpoAudio &&
+      Boolean((ExpoAudio as { readonly __agentdockLiteShim?: boolean }).__agentdockLiteShim))
   );
 }
 
@@ -131,7 +141,12 @@ function InlineAudio(
       subscription.remove();
     };
   }, [player, requestPlayback]);
+  const attemptedPlay = useRef(false);
   const toggle = () => {
+    if (isInlineAudioUnavailable() || (Boolean(status.error) && !attemptedPlay.current)) {
+      props.onOpen();
+      return;
+    }
     if (status.playing || playRequested.current) {
       requestPlayback(false);
       return pauseAudioPlayer(player);
@@ -149,6 +164,7 @@ function InlineAudio(
       },
     );
     if (!isAudioSessionOwner(token)) return;
+    attemptedPlay.current = true;
     props.onPlaybackStart?.();
     onPlaybackActivityChange?.(true);
     audioToken.current = token;
@@ -264,6 +280,7 @@ export function ThreadInlineFilePreview(props: PreviewProps) {
   const visible = useContext(ThreadMediaVisibleContext);
   const focused = useIsFocused();
   const retainRow = useContext(ThreadMediaRetainContext);
+  const audioUnavailable = isInlineAudioUnavailable();
   // Unmounting disposes the native player, so a started player stays mounted off-screen
   // (and its feed row out of recycling) until it finishes or fails. Leaving the screen
   // disposes it, so the latch resets too; the feed drops its row pin on blur itself.
@@ -278,7 +295,9 @@ export function ThreadInlineFilePreview(props: PreviewProps) {
       className="my-1 overflow-hidden rounded-xl border border-border bg-card"
       style={{ width: 280, maxWidth: "100%" }}
     >
-      {focused && (visible || playbackActive) ? (
+      {audioUnavailable ? (
+        <FileCardHeader {...props} />
+      ) : focused && (visible || playbackActive) ? (
         <VisibleFilePreview
           key={filePreviewKey(props.source)}
           {...props}

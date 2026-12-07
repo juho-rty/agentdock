@@ -480,6 +480,7 @@ it.effect("starts a named project as a committed repository, and suffixes a take
         );
         assert.include(readme, "# Pinball Stats");
         assert.include(readme, `src="assets/icon.svg"`);
+        assert.include(readme, "https://github.com/juho-rty/agentdock-releases");
         const icon = yield* fileSystem.readFileString(
           path.join(first.workspaceRoot, "assets", "icon.svg"),
         );

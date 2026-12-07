@@ -464,7 +464,7 @@ function useSidebarThreads(input: {
   readonly routeRowThreadKey: string | null;
   // Set in boring mode: the project groups to fold active threads into, in order.
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
-  // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
+  // Keeps folders with no active threads, such as open projects or ones the user filtered to.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
   readonly newestFirst: boolean;
 }) {
@@ -1546,7 +1546,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           : scopedProjectGroups
         : null,
     keepEmptyFolders: (group) =>
-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+      scopedProjectGroups.length > 0 ||
+      (!group.archived &&
+        !(
+          group.memberProjects.length > 0 &&
+          group.memberProjects.every((project) =>
+            isScratchProject(
+              project,
+              serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
+            ),
+          )
+        )),
     newestFirst: sidebarNewestFirst,
   });
 
@@ -1848,10 +1858,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettle), [attemptSettle]);
+  const resolveMovableThread = (
+    threadRef: ScopedThreadRef,
+    key = scopedThreadKey(threadRef),
+  ): EnvironmentThreadShell | undefined => {
+    const thread = readThreadShell(threadRef) ?? threadByKeyRef.current.get(key);
+    return thread && thread.archivedAt == null && thread.deletedAt == null ? thread : undefined;
+  };
+  const resolveThreadByKey = (threadKey: string): EnvironmentThreadShell | undefined => {
+    const thread = threadByKeyRef.current.get(threadKey);
+    if (thread) return thread;
+    const threadRef = parseScopedThreadKey(threadKey);
+    return threadRef ? resolveMovableThread(threadRef, threadKey) : undefined;
+  };
   const settleThreads = (threadKeys: readonly string[]) => {
     const coSettlingKeys = new Set(threadKeys);
     for (const threadKey of threadKeys) {
-      const thread = threadByKeyRef.current.get(threadKey);
+      const thread = resolveThreadByKey(threadKey);
       if (!thread || thread.settledOverride === "settled") continue;
       attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
     }
@@ -1964,17 +1987,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const pointerOutsideThreadList = (point: { x: number; y: number }) => {
     // Search results replace the thread list, so only one of them is mounted.
-    const bounds = (threadListRef.current ?? searchResultsListRef.current)?.getBoundingClientRect();
-    return bounds !== undefined && (point.x < bounds.left || point.x > bounds.right);
+    const list = threadListRef.current ?? searchResultsListRef.current;
+    const bounds = list?.getBoundingClientRect();
+    if (bounds === undefined) return false;
+    const viewportBounds = list
+      ?.closest('[data-slot="scroll-area-viewport"]')
+      ?.getBoundingClientRect();
+    const top =
+      viewportBounds && viewportBounds.height > 0
+        ? Math.max(bounds.top, viewportBounds.top)
+        : bounds.top;
+    const bottom =
+      viewportBounds && viewportBounds.height > 0
+        ? Math.min(bounds.bottom, viewportBounds.bottom)
+        : bounds.bottom;
+    return point.x < bounds.left || point.x > bounds.right || point.y < top || point.y > bottom;
   };
   // The path out of the list often crosses dnd-kit's edge zone, which autoscrolls the sidebar.
   const restoreDragScroll = () => {
     const scroll = dragScrollRef.current;
     if (scroll && scroll.viewport.scrollTop !== scroll.top) scroll.viewport.scrollTop = scroll.top;
   };
-  const contextDragTitle = () => {
-    const threadRef = parseScopedThreadKey(contextDragKeyRef.current ?? "");
-    return (threadRef && readThreadShell(threadRef)?.title.trim()) || gt("Thread");
+  const contextDragTitle = (keyOverride?: string | null) => {
+    const key = keyOverride ?? contextDragKeyRef.current ?? "";
+    const threadRef = parseScopedThreadKey(key);
+    return (threadRef && resolveMovableThread(threadRef, key)?.title.trim()) || gt("Thread");
   };
   // The sensor keeps the callbacks from the render that started the drag, so these read refs.
   const planFolderMove = (folderKey: string): SidebarFolderMovePlan | null => {
@@ -1984,11 +2021,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (folder === undefined) return null;
     const moves = planSidebarFolderMove(
       contextDragThreads().flatMap((threadRef) => {
-        const thread = readThreadShell(threadRef);
+        const key = scopedThreadKey(threadRef);
+        const thread = resolveMovableThread(threadRef, key);
         return thread
           ? [
               {
-                key: scopedThreadKey(threadRef),
+                key,
                 environmentId: threadRef.environmentId,
                 projectId: thread.projectId,
                 running: !threadRuntimeCanArchive(thread.runtime),
@@ -2015,9 +2053,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       folderMoveRef.current = current;
       setFolderMoveTargetKey(current.plan === null ? null : folderKey);
     }
+    const leadMoveKey =
+      current.plan === null
+        ? null
+        : current.plan.moves.some((move) => move.key === contextDragKeyRef.current)
+          ? contextDragKeyRef.current
+          : (current.plan.moves[0]?.key ?? null);
     showThreadMoveDrag(point, {
-      title: contextDragTitle(),
-      count: contextDragThreads().length,
+      title: contextDragTitle(leadMoveKey),
+      count: current.plan ? current.plan.moves.length : contextDragThreads().length,
       destination: current.plan?.folder.displayName,
     });
   };
@@ -2048,10 +2092,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const moveThreadsIntoFolder = (plan: SidebarFolderMovePlan) => {
     const moves = plan.moves.flatMap((move) => {
       const threadRef = parseScopedThreadKey(move.key);
-      const thread = threadByKeyRef.current.get(move.key);
-      return threadRef && thread ? [{ ...move, threadRef, thread }] : [];
+      if (!threadRef) return [];
+      const thread = resolveMovableThread(threadRef, move.key);
+      return thread ? [{ ...move, threadRef, thread }] : [];
     });
     if (moves.length === 0 || !checkThreadOperations(moves.map(({ thread }) => thread))) return;
+    if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
+      clearSelection();
+    }
     const project = plan.folder.displayName;
     void (async () => {
       const results = await Promise.all(
@@ -2075,8 +2123,53 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           children: gt("Undo"),
           onClick: () => {
             toastManager.close(toastId);
+            let runningSkippedCount = 0;
+            const undoable = moved.flatMap((move) => {
+              const current = resolveMovableThread(move.threadRef, move.key);
+              if (!current || current.projectId !== move.projectId) {
+                return [];
+              }
+              if (!threadRuntimeCanArchive(current.runtime)) {
+                runningSkippedCount += 1;
+                return [];
+              }
+              return [{ ...move, current }];
+            });
+            const skippedCount = moved.length - undoable.length;
+            if (skippedCount > 0) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title:
+                    undoable.length === 0
+                      ? moved.length === 1
+                        ? gt("Could not undo move")
+                        : gt("Could not undo moves")
+                      : gt(
+                          "{count, plural, one {Could not undo {count} thread} other {Could not undo {count} threads}}",
+                          { count: skippedCount },
+                        ),
+                  description:
+                    runningSkippedCount === skippedCount
+                      ? runningSkippedCount === 1
+                        ? gt("Stop the running thread before moving it back.")
+                        : gt("Stop running threads before moving them back.")
+                      : runningSkippedCount === 0
+                        ? skippedCount === 1
+                          ? gt("The thread was already moved or removed.")
+                          : gt("The threads were already moved or removed.")
+                        : gt("Running or already moved threads stay where they are."),
+                }),
+              );
+            }
+            if (
+              undoable.length === 0 ||
+              !checkThreadOperations(undoable.map(({ current }) => current))
+            ) {
+              return;
+            }
             void Promise.all(
-              moved.map((move) => moveThreadToProject(move.threadRef, move.fromProjectId)),
+              undoable.map((move) => moveThreadToProject(move.threadRef, move.fromProjectId)),
             ).then(reportMoveFailure);
           },
         },
@@ -2288,7 +2381,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
         return { kind: "thread", key, section };
       });
-    // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
+    // Boring mode keeps open projects and any project the user filtered to, so it can start a thread.
     if (
       !hasProjectFolders &&
       pinnedThreads.length +
@@ -2632,21 +2725,106 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  const buildMultiSelectMoveOptions = (
+    threadsToMove: ReadonlyArray<EnvironmentThreadShell>,
+  ): ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly folder: SidebarProjectSnapshot;
+    readonly moves: readonly SidebarFolderMove[];
+  }> => {
+    const candidates = threadsToMove.map((thread) => {
+      const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+      return {
+        key: scopedThreadKey(threadRef),
+        environmentId: thread.environmentId,
+        projectId: thread.projectId,
+        running: !threadRuntimeCanArchive(thread.runtime),
+        targets: threadMoveTargets(threadRef),
+      };
+    });
+    const candidatesIgnoringRunning = candidates.map((candidate) => ({
+      ...candidate,
+      running: false,
+    }));
+    const openGroups = pickableProjectGroups(projectGroupsRef.current);
+    const groupOptions = openGroups.flatMap((group) => {
+      if (planSidebarFolderMove(candidatesIgnoringRunning, group).length === 0) {
+        return [];
+      }
+      return [
+        {
+          id: group.projectKey,
+          label: group.displayName,
+          folder: group,
+          moves: planSidebarFolderMove(candidates, group),
+        },
+      ];
+    });
+    if (groupOptions.length > 0) return groupOptions;
+
+    const firstEnvironmentId = candidates[0]?.environmentId;
+    if (
+      !firstEnvironmentId ||
+      openGroups.length === 0 ||
+      !candidates.every((candidate) => candidate.environmentId === firstEnvironmentId)
+    ) {
+      return [];
+    }
+    const targetById = new Map<string, (typeof candidates)[number]["targets"][number]>();
+    for (const candidate of candidatesIgnoringRunning) {
+      for (const target of candidate.targets) {
+        if (target.id !== candidate.projectId) {
+          targetById.set(target.id, target);
+        }
+      }
+    }
+    return [...targetById.values()].map((target) => {
+      const singleFolder: SidebarProjectSnapshot = {
+        ...(openGroups.find((group) =>
+          group.memberProjectRefs.some(
+            (ref) => ref.environmentId === target.environmentId && ref.projectId === target.id,
+          ),
+        ) ?? openGroups[0]!),
+        id: target.id,
+        environmentId: target.environmentId,
+        displayName: target.title,
+        projectKey: `${target.environmentId}:${target.id}`,
+        memberProjectRefs: [{ environmentId: target.environmentId, projectId: target.id }],
+      };
+      return {
+        id: singleFolder.projectKey,
+        label: target.title,
+        folder: singleFolder,
+        moves: planSidebarFolderMove(candidates, singleFolder),
+      };
+    });
+  };
+
   const handleMultiSelectContextMenu = useStableCallback(
     async (position: { x: number; y: number }, source: ContextMenuSource) => {
       const api = readLocalApi();
       if (!api) return;
       const selectedThreadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
-      const threadKeys = selectedThreadKeys.filter((threadKey) =>
-        threadByKeyRef.current.has(threadKey),
+      const threadKeys = selectedThreadKeys.filter(
+        (threadKey) => resolveThreadByKey(threadKey) !== undefined,
       );
       if (threadKeys.length === 0) return;
       const count = threadKeys.length;
       const selectionNow = new Date();
       const selectedThreads = threadKeys.flatMap((threadKey) => {
-        const thread = threadByKeyRef.current.get(threadKey);
+        const thread = resolveThreadByKey(threadKey);
         return thread ? [thread] : [];
       });
+      const moveProjectOptions = buildMultiSelectMoveOptions(selectedThreads);
+      const canOperateMovePlan = (moves: readonly SidebarFolderMove[]) =>
+        moves.length > 0 &&
+        moves.every((move) => {
+          const ref = parseScopedThreadKey(move.key);
+          return (
+            ref !== null && readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
+          );
+        });
       const settlingThreads = selectedThreads.filter(
         (thread) => thread.settledOverride !== "settled",
       );
@@ -2712,6 +2890,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   },
                 ]
               : []),
+            ...(moveProjectOptions.length > 0
+              ? [
+                  {
+                    id: "move-to-project",
+                    label: gt("Move to project"),
+                    disabled: !moveProjectOptions.some((option) =>
+                      canOperateMovePlan(option.moves),
+                    ),
+                    children: moveProjectOptions.map((option) => ({
+                      id: `move-to-project:${option.id}`,
+                      label: option.label,
+                      disabled: !canOperateMovePlan(option.moves),
+                    })),
+                  },
+                ]
+              : []),
             ...(titleRegenerationMenuItem
               ? [
                   {
@@ -2735,6 +2929,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ),
       );
       if (clicked._tag === "Failure" || clicked.value === null) return;
+      if (clicked.value.startsWith("move-to-project:")) {
+        const optionId = clicked.value.slice("move-to-project:".length);
+        const freshThreads = threadKeys.flatMap((threadKey) => {
+          const thread = resolveThreadByKey(threadKey);
+          return thread ? [thread] : [];
+        });
+        const option = buildMultiSelectMoveOptions(freshThreads).find(
+          (candidate) => candidate.id === optionId,
+        );
+        if (!option || option.moves.length === 0) return;
+        moveThreadsIntoFolder({ folder: option.folder, moves: option.moves });
+        return;
+      }
       const actionTargets =
         clicked.value === "unpin"
           ? pinnedSelectedThreads
@@ -2742,7 +2949,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? regeneratableTitleThreads
             : clicked.value === "settle"
               ? settlingThreads.flatMap((thread) => {
-                  const current = threadByKeyRef.current.get(
+                  const current = resolveThreadByKey(
                     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
                   );
                   return current && current.settledOverride !== "settled" ? [current] : [];
@@ -2829,7 +3036,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (clicked.value === "mark-unread") {
         for (const threadKey of threadKeys) {
-          const thread = threadByKeyRef.current.get(threadKey);
+          const thread = resolveThreadByKey(threadKey);
           if (thread) markThreadUnread(scopeThreadRef(thread.environmentId, thread.id));
         }
         clearSelection();
@@ -2853,7 +3060,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (
         !checkThreadOperations(
           threadKeys.flatMap((threadKey) => {
-            const thread = threadByKeyRef.current.get(threadKey);
+            const thread = resolveThreadByKey(threadKey);
             return thread ? [thread] : [];
           }),
         )
@@ -2862,7 +3069,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const { deletedThreadKeys, firstFailure } = await deleteSelectedThreadEntries({
         entries: threadKeys.map((threadKey) => ({ threadKey })),
         delete: async ({ threadKey }, deletedThreadKeys) => {
-          const thread = threadByKeyRef.current.get(threadKey);
+          const thread = resolveThreadByKey(threadKey);
           if (!thread) return null;
           return deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
             deletedThreadKeys,

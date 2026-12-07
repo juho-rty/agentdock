@@ -80,7 +80,9 @@ function acpPolicyRequiresApproval(runtimePolicy: AcpRuntimePolicy): boolean {
 }
 
 function isAcpReadKind(toolKind: string): boolean {
-  return toolKind === "read" || toolKind === "search" || toolKind === "think";
+  return (
+    toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "fetch"
+  );
 }
 
 /** Reads never ask; an absent sandbox implies read-only in approval-required mode. */

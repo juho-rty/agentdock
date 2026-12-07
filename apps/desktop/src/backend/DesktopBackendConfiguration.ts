@@ -568,6 +568,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       env: {
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
+        // Four libuv workers let a few hung file reads freeze every other file read in the backend.
+        // @effect-diagnostics-next-line processEnvInEffect:off -- Forward host UV_THREADPOOL_SIZE override directly to the spawned Electron-as-Node backend.
+        UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? "16",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,

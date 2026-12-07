@@ -30,7 +30,22 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
 const environmentId = EnvironmentId.make("environment-1");
 const IDLE_MS = 30_000;
 
-function setup({ sent = 0, writable = true, alreadyStarred = false } = {}) {
+function setup({
+  sent = 0,
+  writable = true,
+  alreadyStarred = false,
+  repository = "juho-rty/agentdock-releases",
+}: {
+  sent?: number;
+  writable?: boolean;
+  alreadyStarred?: boolean;
+  repository?: string | null;
+} = {}) {
+  if (repository === null) {
+    vi.stubEnv("VITE_GITHUB_STAR_PROMPT_REPOSITORY", "");
+  } else {
+    vi.stubEnv("VITE_GITHUB_STAR_PROMPT_REPOSITORY", repository);
+  }
   add.mockReset();
   update.mockReset();
   openExternal.mockClear();
@@ -82,6 +97,14 @@ const click = (props: unknown) => (props as { onClick: () => unknown }).onClick(
 
 describe("recordPromptSent", () => {
   vi.useFakeTimers();
+
+  it("is disabled by default when VITE_GITHUB_STAR_PROMPT_REPOSITORY is unset", async () => {
+    setup({ sent: 10, repository: null });
+    await (await startSession()).send();
+    expect(add).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
 
   it("asks only after the focused page is idle", async () => {
     setup({ sent: 5 });
@@ -178,7 +201,7 @@ describe("recordPromptSent", () => {
     await (await startSession()).send();
     click(add.mock.lastCall?.[0].actionProps);
     await vi.advanceTimersByTimeAsync(0);
-    expect(openExternal).toHaveBeenCalledWith("https://github.com/pingdotgg/t3code");
+    expect(openExternal).toHaveBeenCalledWith("https://github.com/juho-rty/agentdock-releases");
     expect(update.mock.lastCall?.[1]).not.toMatchObject({
       actionProps: { children: "Open GitHub" },
     });

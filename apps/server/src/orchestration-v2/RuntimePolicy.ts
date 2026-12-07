@@ -120,7 +120,7 @@ export const conversationOnlyRuntimePolicy = (
     sandboxPolicy: {
       type: "readOnly",
       access: { type: "fullAccess" },
-      networkAccess: false,
+      networkAccess: true,
     },
     conversationOnly: true,
   });

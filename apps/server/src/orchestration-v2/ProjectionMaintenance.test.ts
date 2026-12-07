@@ -383,3 +383,152 @@ it.effect("keeps an anchor that a row appended during the pass borrows from", ()
     }),
   ).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "purges deleted threads' turn items and positions and strips historical bloated viewedImagePath rows",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+
+      const deletedThreadId = ThreadId.make("thread:deleted-purge");
+      const liveThreadId = ThreadId.make("thread:live-strip");
+      const deletedThread = makeThread(deletedThreadId, now);
+      const liveThread = makeThread(liveThreadId, now);
+
+      yield* sink.write({
+        events: [
+          threadCreated(deletedThread, now),
+          {
+            ...threadCreated(liveThread, now),
+            id: EventId.make("event:turn-item-compaction:live-thread"),
+          },
+          itemEvent(deletedThreadId, now, itemSpecs[0], 0, "event:deleted:item-1"),
+          {
+            id: EventId.make("event:deleted:thread-deleted"),
+            type: "thread.deleted",
+            threadId: deletedThreadId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: { ...deletedThread, deletedAt: now, updatedAt: now },
+          },
+        ],
+      });
+      yield* sql`
+        INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+        VALUES
+          (${deletedThreadId}, 'turn-item:compaction:command', 10),
+          (${liveThreadId}, 'turn-item:bloated-read-image', 10)
+        ON CONFLICT(thread_id, turn_item_id) DO NOTHING
+      `;
+
+      const hugeBase64 = Buffer.alloc(18_000, 7).toString("base64");
+      const bloatedItemId = TurnItemId.make("turn-item:bloated-read-image");
+      const servedItemId = TurnItemId.make("turn-item:served-screenshot");
+      const nowIso = DateTime.formatIso(now);
+      const bloatedPayload = JSON.stringify({
+        id: bloatedItemId,
+        threadId: liveThreadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 10,
+        status: "completed",
+        title: "Read /tmp/huge.png",
+        startedAt: nowIso,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+        type: "dynamic_tool",
+        toolName: "Read",
+        input: { file_path: "/tmp/huge.png" },
+        viewedImagePath: "/tmp/huge.png",
+        output: {
+          content: [{ type: "image", mimeType: "image/png", data: hugeBase64 }],
+        },
+      });
+      const servedPayload = JSON.stringify({
+        id: servedItemId,
+        threadId: liveThreadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 20,
+        status: "completed",
+        title: "Device screenshot",
+        startedAt: nowIso,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__device_screenshot",
+        input: {},
+        output: {
+          content: [{ type: "image", mimeType: "image/png", data: hugeBase64 }],
+        },
+      });
+      // Seed historical pre-fix rows directly so EventSink's live stripping does not touch them first.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+          parent_item_id, ordinal, type, status, updated_at, payload_json
+        )
+        VALUES
+          (${bloatedItemId}, ${liveThreadId}, NULL, NULL, NULL, NULL, NULL, 10, 'dynamic_tool', 'completed', ${nowIso}, ${bloatedPayload}),
+          (${servedItemId}, ${liveThreadId}, NULL, NULL, NULL, NULL, NULL, 20, 'dynamic_tool', 'completed', ${nowIso}, ${servedPayload})
+      `;
+
+      yield* maintenance.pruneEventStore();
+
+      const deletedItemsRemaining = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${deletedThreadId}
+      `;
+      const deletedPositionsRemaining = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count
+        FROM orchestration_v2_turn_item_positions
+        WHERE thread_id = ${deletedThreadId}
+      `;
+      const livePositionsRemaining = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count
+        FROM orchestration_v2_turn_item_positions
+        WHERE thread_id = ${liveThreadId}
+      `;
+      assert.equal(deletedItemsRemaining[0]?.count, 0);
+      assert.equal(deletedPositionsRemaining[0]?.count, 0);
+      assert.equal(livePositionsRemaining[0]?.count, 1);
+
+      const strippedRow = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json
+        FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${bloatedItemId}
+      `;
+      assert.isBelow(strippedRow[0]!.payload_json.length, 1_024);
+      assert.notInclude(strippedRow[0]!.payload_json, hugeBase64.slice(0, 64));
+
+      const liveProjection = yield* projections.getThreadProjection(liveThreadId);
+      const readItem = liveProjection.turnItems.find((item) => item.id === bloatedItemId);
+      const screenshotItem = liveProjection.turnItems.find((item) => item.id === servedItemId);
+      assert.deepEqual(readItem?.type === "dynamic_tool" ? readItem.output : null, {
+        content: [{ type: "image", mimeType: "image/png", sizeBytes: 18_000 }],
+      });
+      assert.deepEqual(screenshotItem?.type === "dynamic_tool" ? screenshotItem.output : null, {
+        content: [{ type: "image", mimeType: "image/png", data: hugeBase64 }],
+      });
+
+      const markerRows = yield* sql<{ readonly last_sequence: number }>`
+        SELECT last_sequence
+        FROM orchestration_v2_projection_metadata
+        WHERE projection_name = 'viewed-image-turn-items-stripped-v1'
+      `;
+      assert.equal(markerRows[0]?.last_sequence, 1);
+    }).pipe(Effect.provide(layerTest)),
+);

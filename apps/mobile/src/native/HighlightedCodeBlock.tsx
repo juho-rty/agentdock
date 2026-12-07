@@ -1,5 +1,5 @@
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { Pressable, ScrollView, Text } from "react-native";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 
@@ -54,12 +54,20 @@ export function HighlightedCodeBlock(props: {
   const gt = useGT();
   const resolve = useMessages();
   const [wrapped, setWrapped] = useState(false);
+  // Defer syntax tokenization so rapid streaming character deltas render at 60fps without blocking JS.
+  const deferredCode = useDeferredValue(code);
   const lines = useMarkdownCodeHighlight({
-    code,
+    code: deferredCode,
     language: props.language,
     theme: props.scheme,
     enabled: props.complete,
   });
+  const canReuseHighlightedPrefix =
+    lines !== null && (deferredCode === code || code.startsWith(deferredCode));
+  const pendingTail =
+    canReuseHighlightedPrefix && deferredCode.length < code.length
+      ? code.slice(deferredCode.length)
+      : "";
   const fence = props.fence.toLowerCase();
   let offset = 0;
   const text = (
@@ -72,22 +80,27 @@ export function HighlightedCodeBlock(props: {
         lineHeight: codeStyle.lineHeight,
       }}
     >
-      {lines?.flatMap((line, lineIndex) => {
-        const separator = lineIndex > 0 ? "\n" : "";
-        offset += separator.length;
-        return [
-          separator,
-          ...line.map((token) => {
-            const start = offset;
-            offset += token.content.length;
-            return (
-              <Text key={start} style={token.color ? { color: token.color } : undefined}>
-                {token.content}
-              </Text>
-            );
-          }),
-        ];
-      }) ?? code}
+      {canReuseHighlightedPrefix && lines
+        ? [
+            ...lines.flatMap((line, lineIndex) => {
+              const separator = lineIndex > 0 ? "\n" : "";
+              offset += separator.length;
+              return [
+                separator,
+                ...line.map((token) => {
+                  const start = offset;
+                  offset += token.content.length;
+                  return (
+                    <Text key={start} style={token.color ? { color: token.color } : undefined}>
+                      {token.content}
+                    </Text>
+                  );
+                }),
+              ];
+            }),
+            pendingTail,
+          ]
+        : code}
     </Text>
   );
   // Inside the scroller: on iOS an ancestor JS responder disables a ScrollView's panning.

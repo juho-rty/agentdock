@@ -94,10 +94,12 @@ describe("acpPermissionDisposition", () => {
     for (const kind of ["edit", "delete", "move"] as const) {
       assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "allow");
     }
-    for (const kind of ["execute", "fetch", "other"] as const) {
+    for (const kind of ["execute", "other"] as const) {
       assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "ask");
     }
-    assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest("read")), "allow");
+    for (const kind of ["read", "search", "think", "fetch"] as const) {
+      assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "allow");
+    }
     assert.equal(
       acpPermissionDisposition(
         { ...autoAcceptEdits, approvalPolicy: "on-request" },
@@ -107,18 +109,35 @@ describe("acpPermissionDisposition", () => {
     );
   });
 
-  it("auto-allows read-kind permission requests under on-request approval", () => {
+  it("auto-allows read-kind permission requests (including fetch) under on-request and readOnly chat policies", () => {
     for (const runtimePolicy of [
       { ...policy, approvalPolicy: "on-request" },
       { ...policy, approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly" } },
       { runtimeMode: "approval-required", cwd },
     ] satisfies ReadonlyArray<AcpRuntimePolicy>) {
-      for (const kind of ["read", "search", "think"] as const) {
+      for (const kind of ["read", "search", "think", "fetch"] as const) {
         assert.equal(acpPermissionDisposition(runtimePolicy, permissionRequest(kind)), "allow");
       }
-      for (const kind of ["edit", "delete", "move", "execute", "fetch", "other"] as const) {
+      for (const kind of ["edit", "delete", "move", "execute", "other"] as const) {
         assert.equal(acpPermissionDisposition(runtimePolicy, permissionRequest(kind)), "ask");
       }
+    }
+
+    const chatReadOnlyPolicy: AcpRuntimePolicy = {
+      runtimeMode: "approval-required",
+      cwd,
+      approvalPolicy: "never",
+      sandboxPolicy: {
+        type: "readOnly",
+        access: { type: "fullAccess" },
+        networkAccess: true,
+      },
+    };
+    for (const kind of ["read", "search", "think", "fetch"] as const) {
+      assert.equal(acpPermissionDisposition(chatReadOnlyPolicy, permissionRequest(kind)), "allow");
+    }
+    for (const kind of ["edit", "delete", "move", "execute", "other"] as const) {
+      assert.equal(acpPermissionDisposition(chatReadOnlyPolicy, permissionRequest(kind)), "deny");
     }
   });
 

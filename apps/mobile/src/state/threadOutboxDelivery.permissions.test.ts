@@ -46,8 +46,25 @@ const state = vi.hoisted(() => ({
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
     environment: { capabilities: {} },
   },
+  appStateListeners: new Set<(state: string) => void>(),
+  emitAppState(nextState: string) {
+    for (const listener of state.appStateListeners) listener(nextState);
+  },
 }));
-vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("react-native", () => ({
+  Alert: { alert: vi.fn() },
+  AppState: {
+    currentState: "active",
+    addEventListener: (_type: string, listener: (nextState: string) => void) => {
+      state.appStateListeners.add(listener);
+      return {
+        remove: () => {
+          state.appStateListeners.delete(listener);
+        },
+      };
+    },
+  },
+}));
 vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>()),
   runAtomCommand: (_registry: unknown, command: (input: unknown) => unknown, input: unknown) =>
@@ -773,6 +790,29 @@ describe("queued delivery timing", () => {
       { environmentId: "secondary", connectionState: "disconnected" },
     ]);
     await deliveryAfter(() => appAtomRegistry.set(environments, connected));
+    expect(state.start).toHaveBeenCalledTimes(2);
+    expect(remaining()).toEqual([]);
+  });
+
+  it("clears retry backoff and delivers immediately when resuming from background even if connectionState stayed connected", async () => {
+    setOperateGrant("secondary", true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.cleanups.push(() => vi.useRealTimers());
+    await state.manager.enqueue(message());
+    state.start.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
+    );
+    await runDrain();
+    expect(state.start).toHaveBeenCalledOnce();
+
+    // Inactive -> active without background does not bypass backoff.
+    state.emitAppState("inactive");
+    state.emitAppState("active");
+    expect(state.start).toHaveBeenCalledOnce();
+
+    // Real background -> active clears backoff and retries immediately.
+    state.emitAppState("background");
+    await deliveryAfter(() => state.emitAppState("active"));
     expect(state.start).toHaveBeenCalledTimes(2);
     expect(remaining()).toEqual([]);
   });

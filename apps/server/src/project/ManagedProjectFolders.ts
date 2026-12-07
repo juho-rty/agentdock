@@ -206,7 +206,7 @@ function namedProjectReadme(name: string): string {
     "",
     `# ${name}`,
     "",
-    "Created in [AgentDock](https://t3.codes).",
+    "Created in [AgentDock](https://github.com/juho-rty/agentdock-releases).",
     "",
   ].join("\n");
 }

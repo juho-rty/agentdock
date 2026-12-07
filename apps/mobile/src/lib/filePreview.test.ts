@@ -1366,6 +1366,48 @@ describe("ThreadInlineFilePreview playback", () => {
     expect(audio.player.release).toHaveBeenCalledOnce();
     expect(retainRow).toHaveBeenLastCalledWith(false);
   });
+
+  it("shows immediate fallback in AudioFilePreview and opens attachment without pinning in ThreadInlineFilePreview when audio status reports an unavailable error", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    audio.status = { ...audio.status, isLoaded: false };
+    Object.assign(audio.status, { error: "Audio playback is unavailable in this build." });
+    const container = document.createElement("div");
+    root = createRoot(container);
+    const retainRow = vi.fn();
+    const onOpen = vi.fn();
+    await act(async () =>
+      root!.render(
+        createElement(
+          "div",
+          null,
+          createElement(AudioFilePreview, {
+            uri: "https://example.com/sound.mp3",
+            onRetry() {},
+          }),
+          createElement(
+            ThreadMediaRetainContext,
+            { value: retainRow },
+            createElement(ThreadInlineFilePreview, {
+              source: { kind: "document", name: "sound.mp3", uri: "https://example.com/sound.mp3" },
+              onOpen,
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(container.textContent).not.toContain("Loading…");
+    expect(container.textContent).toContain(
+      "This audio could not be played. Try again or save it to open in another app.",
+    );
+    const inlineButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Retry audio"]',
+    );
+    expect(inlineButton).not.toBeNull();
+    await act(async () => inlineButton!.click());
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(retainRow).not.toHaveBeenCalledWith(true);
+    expect(container.querySelector('button[aria-label="Pause audio"]')).toBeNull();
+  });
 });
 
 describe("PDF preview detection", () => {

@@ -1,6 +1,6 @@
 import {
   navigationCustomizationAvailable,
-  overflowNavigationTabs,
+  settingsOverflowNavigationTabs,
 } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
@@ -68,7 +68,11 @@ function useSettingsListPlacement() {
 }
 
 function SettingsListContent() {
-  return hasCloudPublicConfig() ? <ConfiguredSettingsRouteScreen /> : <LocalSettingsRouteScreen />;
+  return !isMobileLiteBuild() && hasCloudPublicConfig() ? (
+    <ConfiguredSettingsRouteScreen />
+  ) : (
+    <LocalSettingsRouteScreen />
+  );
 }
 
 export function SettingsListScreen(props: {
@@ -317,8 +321,12 @@ function useOverflowRows(): SettingsListRow[] {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const { layout } = useAdaptiveWorkspaceLayout();
+  const liteBuild = isMobileLiteBuild();
+  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
   const tabs =
-    Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
+    Platform.OS === "android" && layout.usesSplitView && !liteBuild
+      ? []
+      : settingsOverflowNavigationTabs(order, hidden, { liteBuild, capacity });
   const selectTab = useSelectWorkspaceTab();
   return tabs.map((tab) => ({
     id: tab,

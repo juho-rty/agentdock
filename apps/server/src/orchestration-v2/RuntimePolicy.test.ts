@@ -220,7 +220,7 @@ it.layer(chatLayer)("RuntimePolicyV2 for the Chats project", (it) => {
       assert.deepEqual(resolved.sandboxPolicy, {
         type: "readOnly",
         access: { type: "fullAccess" },
-        networkAccess: false,
+        networkAccess: true,
       });
     }),
   );

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  LITE_DEFAULT_HIDDEN_TABS,
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
   moveNavigationTab,
   overflowNavigationTabs,
   enabledNavigationTabs,
+  resolveEffectiveHiddenNavigationTabs,
+  settingsOverflowNavigationTabs,
   sharedSlotAbsentee,
   toggleNavigationTabVisibility,
   resolveSelectedNavigationTab,
@@ -14,12 +17,35 @@ import {
 } from "./navigation-tab-order";
 
 describe("navigation tab order", () => {
-  it("enables customization only above four registered sections, excluding Settings", () => {
-    expect(navigationCustomizationAvailable()).toBe(false);
-    expect(navigationCustomizationAvailable(3)).toBe(false);
-    expect(navigationCustomizationAvailable(4)).toBe(false);
+  it("enables customization when three or more sections are registered", () => {
+    expect(navigationCustomizationAvailable()).toBe(true);
+    expect(navigationCustomizationAvailable(2)).toBe(false);
+    expect(navigationCustomizationAvailable(3)).toBe(true);
+    expect(navigationCustomizationAvailable(4)).toBe(true);
     expect(navigationCustomizationAvailable(5)).toBe(true);
     expect(navigationCustomizationAvailable(6)).toBe(true);
+  });
+
+  it("toggles Lite default-hidden tabs cleanly from undefined initial state without inversion", () => {
+    expect(resolveEffectiveHiddenNavigationTabs(undefined, true)).toEqual(LITE_DEFAULT_HIDDEN_TABS);
+    expect(resolveEffectiveHiddenNavigationTabs(undefined, false)).toEqual([]);
+    // Unhiding pullRequests on a fresh Lite install keeps issues hidden and enables pullRequests.
+    const afterShowingPrs = toggleNavigationTabVisibility(undefined, "pullRequests", true);
+    expect(afterShowingPrs).toEqual(["issues"]);
+    // Unhiding issues next leaves no hidden tabs.
+    expect(toggleNavigationTabVisibility(afterShowingPrs, "issues", true)).toEqual([]);
+  });
+
+  it("exposes Pull Requests and Issues as Settings overflow rows when hidden from the bottom bar in Lite mode", () => {
+    expect(
+      settingsOverflowNavigationTabs(undefined, ["pullRequests", "issues"], { liteBuild: true }),
+    ).toEqual(["pullRequests", "issues"]);
+    expect(settingsOverflowNavigationTabs(undefined, ["issues"], { liteBuild: true })).toEqual([
+      "issues",
+    ]);
+    expect(
+      settingsOverflowNavigationTabs(undefined, ["pullRequests", "issues"], { liteBuild: false }),
+    ).toEqual([]);
   });
 
   it("fills missing sections and drops removed placeholders, duplicates, and Settings", () => {

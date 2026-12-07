@@ -104,8 +104,65 @@ describe.skipIf(NodeOS.type() !== "Darwin")("MAC_SWAP_SCRIPT", () => {
     expect(NodeFS.readFileSync(NodePath.join(app, "Contents", "version"), "utf8")).toBe("old");
   });
 
-  it("aborts before moving the bundle if the old process is still alive after waiting", () => {
-    expect(MAC_SWAP_SCRIPT).toContain('if kill -0 "$pid" 2>/dev/null; then exit 1; fi');
+  it("force-terminates a hung old process after waiting, or relaunches the app if still alive", () => {
+    expect(MAC_SWAP_SCRIPT).toContain('kill -TERM "$pid" 2>/dev/null');
+    expect(MAC_SWAP_SCRIPT).toContain('kill -KILL "$pid" 2>/dev/null');
+    expect(MAC_SWAP_SCRIPT).toContain('if is_alive; then open "$app"; exit 1; fi');
+
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agentdock-swap-hung-"));
+    const installed = NodePath.join(root, "Applications");
+    NodeFS.mkdirSync(installed);
+    const app = makeBundle(installed, "old");
+    const staged = NodePath.join(root, "staged");
+    NodeFS.mkdirSync(staged);
+    makeBundle(staged, "new");
+    const zip = NodePath.join(root, "update.zip");
+    NodeChildProcess.spawnSync("/usr/bin/ditto", [
+      "-c",
+      "-k",
+      "--keepParent",
+      NodePath.join(staged, "AgentDock.app"),
+      zip,
+    ]);
+
+    // Ignore SIGTERM so the script exercises SIGKILL fallback and still swaps + relaunches.
+    const stubborn = NodeChildProcess.spawn("/bin/bash", ["-c", "trap '' TERM; sleep 60"], {
+      stdio: "ignore",
+    });
+    try {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agentdock-swap-script-"));
+      const script = NodePath.join(dir, "swap.sh");
+      NodeFS.writeFileSync(script, MAC_SWAP_SCRIPT, { mode: 0o700 });
+      const marker = NodePath.join(root, "opened-marker");
+      const fakeOpen = NodePath.join(root, "fake-open.sh");
+      NodeFS.writeFileSync(fakeOpen, `#!/bin/bash\nprintf '%s' "$1" > "${marker}"\n`, {
+        mode: 0o700,
+      });
+
+      const result = NodeChildProcess.spawnSync(
+        "/bin/bash",
+        [script, String(stubborn.pid), zip, app],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            AGENTDOCK_SWAP_OPEN: fakeOpen,
+            AGENTDOCK_SWAP_WAIT_STEPS: "2",
+            AGENTDOCK_SWAP_WAIT_INTERVAL: "0.05",
+            AGENTDOCK_SWAP_KILL_GRACE: "0.1",
+          },
+          cwd: dir,
+        },
+      );
+
+      expect(result.status).toBe(0);
+      expect(NodeFS.readFileSync(NodePath.join(app, "Contents", "version"), "utf8")).toBe("new");
+      expect(NodeFS.readFileSync(marker, "utf8")).toBe(app);
+    } finally {
+      try {
+        stubborn.kill("SIGKILL");
+      } catch {}
+    }
   });
 
   it("clears ELECTRON_RUN_AS_NODE before relaunching the updated app", () => {

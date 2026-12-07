@@ -14,7 +14,9 @@ import { toastManager } from "./ui/toast";
 // Separate keys so a count written by another tab can never undo a dismissal.
 const SENT_KEY = "t3code:github-star-prompt:sent";
 const DISMISSED_KEY = "t3code:github-star-prompt:dismissed";
-const REPOSITORY = "pingdotgg/t3code";
+// Disabled by default in AgentDock so upstream star prompts never auto-fire unless configured.
+const REPOSITORY: string | null =
+  import.meta.env.VITE_GITHUB_STAR_PROMPT_REPOSITORY?.trim() || null;
 const PROMPTS_BEFORE_ASKING = 5;
 const IDLE_MS = 30_000;
 // User-driven actions (send, navigate, type, scroll) start with one of these; touch fires pointerdown.
@@ -29,17 +31,17 @@ function dismiss() {
 }
 
 // Every close path, including both buttons, runs `onClose`, which saves the dismissal.
-function showStarPrompt(environmentId: EnvironmentId) {
+function showStarPrompt(environmentId: EnvironmentId, repository: string) {
   const close = () => toastManager.close(id);
   const openInBrowser = () => {
     close();
     void readLocalApi()
-      ?.shell.openExternal(`https://github.com/${REPOSITORY}`)
+      ?.shell.openExternal(`https://github.com/${repository}`)
       .catch(() => undefined);
   };
   const starInPlace = async () => {
     toastManager.update(id, { actionProps: { children: m(msg("Starring…")), disabled: true } });
-    if (await starRepository(environmentId)) {
+    if (await starRepository(environmentId, repository)) {
       // Thank them in place: a closing and opening toast would slide under the confetti.
       dismiss();
       toastManager.update(id, {
@@ -113,30 +115,30 @@ function waitForIdle() {
 }
 
 // The server's GitHub account stands in for the user's; it may not be theirs on a shared server.
-const starInput = (environmentId: EnvironmentId) => ({
+const starInput = (environmentId: EnvironmentId, repository: string) => ({
   environmentId,
   input: {
     provider: SourceControlProviderKind.make("github"),
     host: "github.com",
-    repository: REPOSITORY,
+    repository,
   },
 });
 
-async function alreadyStarred(environmentId: EnvironmentId) {
+async function alreadyStarred(environmentId: EnvironmentId, repository: string) {
   const result = await runAtomCommand(
     appAtomRegistry,
     sourceControlEnvironment.checkStarred,
-    starInput(environmentId),
+    starInput(environmentId, repository),
     { label: "check GitHub star", reportFailure: false, reportDefect: false },
   );
   return result._tag === "Success" ? result.value : undefined;
 }
 
-async function starRepository(environmentId: EnvironmentId) {
+async function starRepository(environmentId: EnvironmentId, repository: string) {
   const result = await runAtomCommand(
     appAtomRegistry,
     sourceControlEnvironment.star,
-    starInput(environmentId),
+    starInput(environmentId, repository),
     { label: "star on GitHub", reportFailure: false, reportDefect: false },
   );
   return result._tag === "Success" && result.value;
@@ -147,7 +149,7 @@ async function starRepository(environmentId: EnvironmentId) {
  * unless the environment's GitHub account already starred the repo. Waits until the user is idle.
  */
 export async function recordPromptSent(environmentId: EnvironmentId): Promise<void> {
-  if (shownThisSession) return;
+  if (!REPOSITORY || shownThisSession) return;
   try {
     if (getLocalStorageItem(DISMISSED_KEY, Schema.Boolean)) return;
     const sent = (getLocalStorageItem(SENT_KEY, Schema.Number) ?? 0) + 1;
@@ -158,7 +160,7 @@ export async function recordPromptSent(environmentId: EnvironmentId): Promise<vo
     return;
   }
   shownThisSession = true;
-  const starred = await alreadyStarred(environmentId);
+  const starred = await alreadyStarred(environmentId, REPOSITORY);
   if (starred === undefined) return;
   if (starred) return dismiss();
   await waitForIdle();
@@ -168,5 +170,5 @@ export async function recordPromptSent(environmentId: EnvironmentId): Promise<vo
   } catch {
     return;
   }
-  showStarPrompt(environmentId);
+  showStarPrompt(environmentId, REPOSITORY);
 }

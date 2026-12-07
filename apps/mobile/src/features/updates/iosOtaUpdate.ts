@@ -1,22 +1,31 @@
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { useSyncExternalStore } from "react";
-import { AppState, Linking, Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import {
-  buildItmsServicesInstallUrl,
   DEFAULT_IOS_OTA_MANIFEST_URL,
   isNewerBuildVersion,
-  parseManifestBundleVersion,
+  parseOtaInstallResponse,
+  parseOtaStatusJson,
+  resolveOtaBaseUrl,
+  resolveOtaStatusUrl,
   resolveSigningExpiryInfo,
   type SigningExpiryInfo,
 } from "./iosOtaModel";
 
 const FOREGROUND_RECHECK_INTERVAL_MS = 10 * 60 * 1_000;
-const MANIFEST_FETCH_TIMEOUT_MS = 5_000;
+const STATUS_FETCH_TIMEOUT_MS = 5_000;
+const TRIGGER_INSTALL_TIMEOUT_MS = 8_000;
+const INSTALL_STATUS_TIMEOUT_MS = 5_000;
+const INSTALL_POLL_INTERVAL_MS = 2_000;
+const INSTALL_MAX_POLL_DURATION_MS = 60_000;
 
 interface StoreState {
   readonly checking: boolean;
+  readonly installing: boolean;
+  readonly installMessage: string | null;
+  readonly remoteVersion: string | null;
   readonly remoteBuild: string | null;
   readonly lastCheckedAt: number | null;
   readonly error: string | null;
@@ -26,9 +35,12 @@ interface StoreState {
 export interface IosOtaSnapshot {
   readonly supported: boolean;
   readonly installedBuild: string | null;
+  readonly remoteVersion: string | null;
   readonly remoteBuild: string | null;
   readonly hasNewerBuild: boolean;
   readonly checking: boolean;
+  readonly installing: boolean;
+  readonly installMessage: string | null;
   readonly lastCheckedAt: number | null;
   readonly error: string | null;
   readonly expiry: SigningExpiryInfo | null;
@@ -38,6 +50,9 @@ export interface IosOtaSnapshot {
 
 let state: StoreState = {
   checking: false,
+  installing: false,
+  installMessage: null,
+  remoteVersion: null,
   remoteBuild: null,
   lastCheckedAt: null,
   error: null,
@@ -53,6 +68,9 @@ let inFlightCheck: Promise<{
   readonly hasNewerBuild: boolean;
   readonly remoteBuild: string | null;
   readonly error: string | null;
+}> | null = null;
+let inFlightInstall: Promise<{
+  readonly message: string | null;
 }> | null = null;
 
 function notify() {
@@ -78,6 +96,7 @@ function computeSnapshot(): IosOtaSnapshot {
     typeof Constants.expoConfig?.extra?.provisioningExpiresAt === "string"
       ? Constants.expoConfig.extra.provisioningExpiresAt
       : null;
+  // Always compute expiry from the installed binary's embedded provisioningExpiresAt / build timestamp.
   const expiry = supported
     ? resolveSigningExpiryInfo({
         provisioningExpiresAt,
@@ -91,14 +110,18 @@ function computeSnapshot(): IosOtaSnapshot {
       ? `expiry:${expiry.formattedDate}:${String(expiry.daysRemaining)}`
       : null;
   const shouldShowBanner =
-    supported && bannerKey !== null && state.dismissedBannerKey !== bannerKey;
+    supported &&
+    (state.installing || (bannerKey !== null && state.dismissedBannerKey !== bannerKey));
 
   return {
     supported,
     installedBuild,
+    remoteVersion: state.remoteVersion,
     remoteBuild: state.remoteBuild,
     hasNewerBuild,
     checking: state.checking,
+    installing: state.installing,
+    installMessage: state.installMessage,
     lastCheckedAt: state.lastCheckedAt,
     error: state.error,
     expiry,
@@ -162,31 +185,32 @@ export async function checkIosOtaUpdate(): Promise<{
 
   inFlightCheck = (async () => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), MANIFEST_FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), STATUS_FETCH_TIMEOUT_MS);
     try {
-      const separator = getManifestUrl().includes("?") ? "&" : "?";
-      const response = await fetch(`${getManifestUrl()}${separator}_t=${String(Date.now())}`, {
+      const statusUrl = resolveOtaStatusUrl(getManifestUrl());
+      const separator = statusUrl.includes("?") ? "&" : "?";
+      const response = await fetch(`${statusUrl}${separator}_t=${String(Date.now())}`, {
         cache: "no-store",
         signal: controller.signal,
       });
       if (!response.ok) {
         throw new Error(`HTTP ${String(response.status)}`);
       }
-      const xml = await response.text();
-      const remoteBuild = parseManifestBundleVersion(xml);
-      if (!remoteBuild) {
-        throw new Error("Manifest bundle-version missing");
+      const status = parseOtaStatusJson(await response.text());
+      if (!status) {
+        throw new Error("OTA status build missing");
       }
-      const hasNewerBuild = isNewerBuildVersion(Application.nativeBuildVersion, remoteBuild);
+      const hasNewerBuild = isNewerBuildVersion(Application.nativeBuildVersion, status.build);
       state = {
         ...state,
         checking: false,
-        remoteBuild,
+        remoteVersion: status.version,
+        remoteBuild: status.build,
         lastCheckedAt: Date.now(),
         error: null,
       };
       notify();
-      return { ok: true, hasNewerBuild, remoteBuild, error: null };
+      return { ok: true, hasNewerBuild, remoteBuild: status.build, error: null };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not reach OTA server";
       state = {
@@ -206,9 +230,156 @@ export async function checkIosOtaUpdate(): Promise<{
   return inFlightCheck;
 }
 
-export async function installIosOtaUpdate(): Promise<void> {
-  const url = buildItmsServicesInstallUrl(getManifestUrl());
-  await Linking.openURL(url);
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error("Timed out reaching Mac OTA server. Keep iPhone unlocked on Wi-Fi.", {
+        cause: error,
+      });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function installIosOtaUpdate(): Promise<{
+  readonly message: string | null;
+}> {
+  if (inFlightInstall) return inFlightInstall;
+
+  const baseUrl = resolveOtaBaseUrl(getManifestUrl());
+  state = {
+    ...state,
+    installing: true,
+    installMessage: null,
+    error: null,
+  };
+  notify();
+
+  inFlightInstall = (async () => {
+    try {
+      const response = await fetchWithTimeout(
+        `${baseUrl}/trigger-install`,
+        { method: "POST" },
+        TRIGGER_INSTALL_TIMEOUT_MS,
+      );
+      const data = parseOtaInstallResponse(await response.text());
+      if (!response.ok || !data?.ok) {
+        const reason =
+          data?.message ??
+          (!response.ok
+            ? `HTTP ${String(response.status)}. Keep iPhone unlocked on Wi-Fi.`
+            : "Keep iPhone unlocked on Wi-Fi.");
+        throw new Error(reason);
+      }
+
+      if (data.status === "installed") {
+        state = {
+          ...state,
+          installing: false,
+          installMessage: data.message,
+          error: null,
+        };
+        notify();
+        void checkIosOtaUpdate();
+        return { message: data.message };
+      }
+
+      state = {
+        ...state,
+        installing: true,
+        installMessage: data.message,
+      };
+      notify();
+
+      const deadline = Date.now() + INSTALL_MAX_POLL_DURATION_MS;
+      while (Date.now() < deadline && state.installing) {
+        await delay(INSTALL_POLL_INTERVAL_MS);
+        if (!state.installing) break;
+
+        let pollResponse: Response;
+        try {
+          pollResponse = await fetchWithTimeout(
+            `${baseUrl}/install-status?_t=${String(Date.now())}`,
+            { method: "GET" },
+            INSTALL_STATUS_TIMEOUT_MS,
+          );
+        } catch {
+          // Transient Wi-Fi or Tailscale hiccup during push: retry until deadline.
+          continue;
+        }
+
+        const pollData = parseOtaInstallResponse(await pollResponse.text());
+        if (!pollResponse.ok) {
+          if (pollData && !pollData.ok && pollData.message) {
+            throw new Error(pollData.message);
+          }
+          continue;
+        }
+        if (!pollData) continue;
+
+        if (pollData.message && pollData.message !== state.installMessage) {
+          state = { ...state, installMessage: pollData.message };
+          notify();
+        }
+        if (!pollData.ok || pollData.status === "failed") {
+          throw new Error(pollData.message ?? "Keep iPhone unlocked on Wi-Fi and try again.");
+        }
+        if (pollData.status === "installed") {
+          state = {
+            ...state,
+            installing: false,
+            installMessage: pollData.message,
+            error: null,
+          };
+          notify();
+          void checkIosOtaUpdate();
+          return { message: pollData.message };
+        }
+      }
+
+      throw new Error(
+        state.installMessage ??
+          "Timed out waiting for wireless install. Keep iPhone unlocked on Wi-Fi.",
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "Keep iPhone unlocked on Wi-Fi and try again.";
+      state = {
+        ...state,
+        installing: false,
+        installMessage: null,
+        error: message,
+      };
+      notify();
+      throw new Error(message, { cause: error });
+    } finally {
+      inFlightInstall = null;
+    }
+  })();
+
+  return inFlightInstall;
 }
 
 export function dismissIosOtaBanner(): void {

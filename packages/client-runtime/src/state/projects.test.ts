@@ -59,4 +59,14 @@ describe("threadMoveTargetProjects", () => {
       threadMoveTargetProjects(projects, { ...thread, worktreePath: "/work/current/.worktrees/x" }),
     ).toEqual([]);
   });
+
+  it("returns no move targets for a chat thread so it cannot be trapped in an agent project", () => {
+    expect(
+      threadMoveTargetProjects(projects, {
+        environmentId: "local",
+        projectId: "chats",
+        worktreePath: null,
+      }),
+    ).toEqual([]);
+  });
 });

@@ -131,6 +131,7 @@ import {
   type ProviderUserInputAnswers,
   type ProviderThreadId,
   type RunId,
+  type ServerProviderSkill,
   type ThreadId,
   resolveIdleCompaction,
   isDelegatedAppThread,
@@ -379,6 +380,8 @@ const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 const CLAUDE_STDERR_TAIL_LENGTH = 2_048;
 // The process group is killed on exit, so its stderr closes promptly.
 const CLAUDE_STDERR_DRAIN_TIMEOUT = Duration.seconds(1);
+// Past this, a turn starts with the last known skills instead of waiting on the disk.
+const CLAUDE_SKILL_DISCOVERY_TIMEOUT = Duration.seconds(5);
 // How often the CLI's process tree is recorded when no agent scope will stop what it leaves.
 const CLAUDE_DESCENDANT_POLL = "1 second";
 // Claude Code's refusal of bypassPermissions as root, which it explains only on stderr.
@@ -5815,6 +5818,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     return "";
   });
 
+  // Skill discovery reads many files; a stalled disk must never hold a turn start.
+  const lastUserInvocableSkills = new Map<string, Map<string, ServerProviderSkill>>();
+
   const userInvocableSkills = (cwd: string | null) =>
     discoverClaudeSkills(
       adapterOptions.settings,
@@ -5828,6 +5834,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               .filter((skill) => skill.enabled && skill.userInvocable !== false)
               .map((skill) => [skill.name, skill]),
           ),
+      ),
+      Effect.tap((skills) => Effect.sync(() => lastUserInvocableSkills.set(cwd ?? "", skills))),
+      Effect.timeoutOption(CLAUDE_SKILL_DISCOVERY_TIMEOUT),
+      Effect.flatMap(
+        Option.match({
+          onSome: Effect.succeed,
+          onNone: () =>
+            Effect.logWarning("orchestration-v2.claude-skill-discovery-timeout", {
+              cwd,
+              timeout: CLAUDE_SKILL_DISCOVERY_TIMEOUT,
+            }).pipe(
+              Effect.as(
+                lastUserInvocableSkills.get(cwd ?? "") ?? new Map<string, ServerProviderSkill>(),
+              ),
+            ),
+        }),
       ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),

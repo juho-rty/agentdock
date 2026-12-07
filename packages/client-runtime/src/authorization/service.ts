@@ -888,29 +888,51 @@ export const make = Effect.gen(function* () {
       const direct = input.directConnection;
       let expiresAtEpochMs = input.expiresAtEpochMs;
       let now = yield* Clock.currentTimeMillis;
-      // Past expiry the server has closed an AgentDock Connect socket. A direct socket stays open for
-      // its session's whole renewal window, so it keeps retrying until a blocked credential.
-      while (direct !== undefined || now < expiresAtEpochMs) {
+      const renewStep = Effect.fnUntraced(function* (
+        request: Effect.Effect<number, ConnectionAttemptError>,
+        currentExpiresAtEpochMs: number,
+        currentNow: number,
+      ) {
         // getDpopToken reuses a cached token until it is within the skew of expiry.
         // The floor spaces out retries and keeps a wall-clock jump from spinning.
-        const floor = now < expiresAtEpochMs ? 5_000 : DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS;
+        const floor =
+          currentNow < currentExpiresAtEpochMs ? 5_000 : DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS;
         yield* Effect.sleep(
-          Math.max(floor, expiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS - now),
+          Math.max(floor, currentExpiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS - currentNow),
         );
-        const renewed = yield* (
-          direct === undefined
-            ? getDpopToken({ expectedEnvironmentId: input.expectedEnvironmentId }).pipe(
-                Effect.map(({ token }) => token.expiresAtEpochMs),
-              )
-            : directDpopToken(direct).pipe(Effect.map((credential) => credential.expiresAtEpochMs))
-        ).pipe(
+        const renewed = yield* request.pipe(
           Effect.withSpan("environment.authorization.renewSocket"),
           withRelayClientTracing,
           // A relay blip retries until expiry; a blocked credential ends the loop.
-          Effect.catchTags({ ConnectionTransientError: () => Effect.succeed(expiresAtEpochMs) }),
+          Effect.catchTags({
+            ConnectionTransientError: () => Effect.succeed(currentExpiresAtEpochMs),
+          }),
         );
-        expiresAtEpochMs = Math.max(expiresAtEpochMs, renewed);
-        now = yield* Clock.currentTimeMillis;
+        return {
+          expiresAtEpochMs: Math.max(currentExpiresAtEpochMs, renewed),
+          now: yield* Clock.currentTimeMillis,
+        };
+      });
+      // Past expiry the server has closed an AgentDock Connect socket. A direct socket stays open for
+      // its session's whole renewal window, so it keeps retrying until a blocked credential.
+      if (direct !== undefined) {
+        const request = directDpopToken(direct).pipe(
+          Effect.map((credential) => credential.expiresAtEpochMs),
+        );
+        for (;;) {
+          const next = yield* renewStep(request, expiresAtEpochMs, now);
+          expiresAtEpochMs = next.expiresAtEpochMs;
+          now = next.now;
+        }
+      } else {
+        const request = getDpopToken({ expectedEnvironmentId: input.expectedEnvironmentId }).pipe(
+          Effect.map(({ token }) => token.expiresAtEpochMs),
+        );
+        while (now < expiresAtEpochMs) {
+          const next = yield* renewStep(request, expiresAtEpochMs, now);
+          expiresAtEpochMs = next.expiresAtEpochMs;
+          now = next.now;
+        }
       }
     }),
   });

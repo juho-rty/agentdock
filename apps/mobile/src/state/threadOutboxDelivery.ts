@@ -33,6 +33,7 @@ import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-react-native";
+import { AppState } from "react-native";
 import { m } from "../i18n/messages";
 
 import { createDebugLogger } from "../lib/debugLog";
@@ -808,6 +809,12 @@ export function createThreadOutboxDelivery(): {
     setQueuedMessageRetrying(messageId, false);
   };
 
+  const clearAllRetries = (): void => {
+    if (retries.size === 0) return;
+    retries.clear();
+    appAtomRegistry.set(retryingQueuedMessageIdsAtom, {});
+  };
+
   // An over-cap draft blocks recovery until the user changes its attachments;
   // parking on the draft avoids hammering the restore with backoff retries.
   const restoreQueuedMessage = Effect.fn("ThreadOutbox.restoreQueuedMessage")(function* (
@@ -1560,11 +1567,25 @@ export function createThreadOutboxDelivery(): {
     },
     { immediate: true },
   );
+  let sawBackground = AppState?.currentState === "background";
+  const appStateSubscription = AppState?.addEventListener?.("change", (nextState) => {
+    if (disposed) return;
+    if (nextState === "background") {
+      sawBackground = true;
+      return;
+    }
+    if (nextState === "active" && sawBackground) {
+      sawBackground = false;
+      clearAllRetries();
+      onInputs();
+    }
+  });
 
   return {
     drain: wakeThreads,
     dispose: () => {
       disposed = true;
+      appStateSubscription?.remove();
       stopDelivering();
       stopCollectingOutcomes();
       for (const { fiber } of threadFibers.values()) {

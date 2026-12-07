@@ -163,6 +163,7 @@ interface HomeScreenProps {
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
 const NO_SHORTCUT_ITEMS: ReadonlyArray<ThreadListV2ListItem> = [];
+let chatRestingScrollOffset = 0;
 
 /** iOS pins the Agent | Chat and filter bar over the list, under the nav bar. */
 export function homePinsFilters(workspace: ReturnType<typeof useWorkspaceTabs>): boolean {
@@ -210,7 +211,10 @@ export function HomeScreen(props: HomeScreenProps) {
   const m = useMessages();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const workspace = useWorkspaceTabs();
-  const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
+  const isAgentMode = props.threadMode === "agent";
+  const [initialScrollOffset] = useState(() =>
+    isAgentMode ? (workspace?.getScrollOffset("threads") ?? 0) : chatRestingScrollOffset,
+  );
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
   const contentBackground = sidebarSurface ? "bg-drawer" : "bg-screen";
@@ -291,7 +295,9 @@ export function HomeScreen(props: HomeScreenProps) {
   const onFabScroll = useFabScroll();
   const listRef = useRef<LegendListRef>(null);
   const searchMode = workspace?.state.tabs.threads.searchMode;
-  const restoredOffset = workspace?.state.tabs.threads.scrollOffset;
+  const restoredOffset = isAgentMode
+    ? workspace?.state.tabs.threads.scrollOffset
+    : chatRestingScrollOffset;
   useSearchScrollRestoration(searchMode, () => {
     if (restoredOffset === undefined) return;
     void listRef.current?.scrollToOffset({
@@ -313,11 +319,12 @@ export function HomeScreen(props: HomeScreenProps) {
   useEffect(() => () => clearTimeout(activationTimerRef.current), []);
   const handleListScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     onFabScroll?.(event);
-    if (workspace)
-      workspace.recordScrollOffset(
-        "threads",
-        Math.max(0, event.nativeEvent.contentOffset.y + listTopInset),
-      );
+    const scrollOffset = Math.max(0, event.nativeEvent.contentOffset.y + listTopInset);
+    if (isAgentMode) {
+      if (workspace) workspace.recordScrollOffset("threads", scrollOffset);
+    } else if (searchMode === undefined || searchMode === "resting") {
+      chatRestingScrollOffset = scrollOffset;
+    }
     clearTimeout(activationTimerRef.current);
     activationTimerRef.current = setTimeout(
       () => activateVisibleRows(listRef.current?.getState().data ?? []),
@@ -366,7 +373,7 @@ export function HomeScreen(props: HomeScreenProps) {
   );
   const threadSearch = useThreadSearch(
     searchEnvironmentIds,
-    props.searchQuery,
+    props.active ? props.searchQuery : "",
     v2ScopedProjectGroup === null
       ? {}
       : { projectIds: v2ScopedProjectGroup.projectRefs.map((ref) => ref.projectId) },

@@ -5,7 +5,7 @@ import { Platform } from "react-native";
 import {
   NAVIGATION_TAB_LABELS,
   navigationCustomizationAvailable,
-  resolveHiddenNavigationTabs,
+  resolveEffectiveHiddenNavigationTabs,
   enabledNavigationTabs,
   sharedSlotAbsentee,
   type NavigationTab,
@@ -42,23 +42,22 @@ export function useNavigationTabOrder() {
   return resolveWorkspaceTabOrder(saved);
 }
 
-const LITE_DEFAULT_HIDDEN_TABS: readonly NavigationTab[] = ["pullRequests", "issues"];
+/** Tabs explicitly or by-default hidden by preference (excluding the shared-slot partner). */
+export function useUserHiddenNavigationTabs(): readonly NavigationTab[] {
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
+  if (!navigationCustomizationAvailable()) {
+    return resolveEffectiveHiddenNavigationTabs(undefined, isMobileLiteBuild());
+  }
+  return resolveEffectiveHiddenNavigationTabs(saved?.hiddenNavigationTabs, isMobileLiteBuild());
+}
 
 export function useHiddenNavigationTabs() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const selected = useWorkspaceTabs()?.state.selectedTab ?? "threads";
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-  const liteDefaultHidden =
-    isMobileLiteBuild() && saved?.hiddenNavigationTabs === undefined
-      ? LITE_DEFAULT_HIDDEN_TABS
-      : [];
-  return [
-    ...liteDefaultHidden,
-    ...(navigationCustomizationAvailable()
-      ? resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs)
-      : []),
-    sharedSlotAbsentee(selected, saved?.sharedSlotTab),
-  ];
+  const userHidden = useUserHiddenNavigationTabs();
+  return [...userHidden, sharedSlotAbsentee(selected, saved?.sharedSlotTab)];
 }
 
 export function useEnabledNavigationTabs() {

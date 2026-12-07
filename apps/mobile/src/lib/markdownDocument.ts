@@ -19,7 +19,7 @@ interface MarkdownEdit {
   readonly content: string;
 }
 
-function applyMarkdownEdits(markdown: string, edits: MarkdownEdit[]): string {
+function applyMarkdownEdits(markdown: string, edits: readonly MarkdownEdit[]): string {
   if (edits.length === 0) return markdown;
   const parts: string[] = [];
   let offset = 0;
@@ -31,6 +31,59 @@ function applyMarkdownEdits(markdown: string, edits: MarkdownEdit[]): string {
   parts.push(markdown.slice(offset));
   return parts.join("");
 }
+
+function mergeDisjointEdits(
+  first: readonly MarkdownEdit[],
+  second: readonly MarkdownEdit[],
+): MarkdownEdit[] {
+  if (second.length === 0) return [...first];
+  if (first.length === 0) return [...second];
+  const merged: MarkdownEdit[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < first.length && j < second.length) {
+    const a = first[i]!;
+    const b = second[j]!;
+    if (a.start < b.start || (a.start === b.start && a.end <= b.end)) {
+      merged.push(a);
+      i += 1;
+    } else {
+      merged.push(b);
+      j += 1;
+    }
+  }
+  while (i < first.length) merged.push(first[i++]!);
+  while (j < second.length) merged.push(second[j++]!);
+  return merged;
+}
+
+function createBoundedStringCache<V>(capacity: number) {
+  const map = new Map<string, V>();
+  return {
+    get(key: string): V | undefined {
+      const value = map.get(key);
+      if (value !== undefined) {
+        map.delete(key);
+        map.set(key, value);
+      }
+      return value;
+    },
+    set(key: string, value: V): V {
+      if (map.has(key)) {
+        map.delete(key);
+      } else if (map.size >= capacity) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+      }
+      map.set(key, value);
+      return value;
+    },
+  };
+}
+
+const nativeParsingCache = createBoundedStringCache<string>(64);
+const nativeTransformCache = createBoundedStringCache<string>(64);
+const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set<string>();
 
 function decodeCodePoint(codePoint: number, entity: string): string {
   if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
@@ -331,16 +384,44 @@ function isInlineCodeFileLink(code: string, fileLink: RegExp): boolean {
   return fileLink.test(code) || (/\s/.test(code) && inlineCodeFilePathCandidate(code) !== null);
 }
 
+function collectTableBreakEdit(
+  markdown: string,
+  previous: MarkdownNode | undefined,
+  child: MarkdownNode,
+): MarkdownEdit | null {
+  const start = child.position?.start;
+  if (
+    child.type !== "table" ||
+    previous?.type !== "paragraph" ||
+    start?.offset === undefined ||
+    previous.position?.end.line !== start.line - 1
+  ) {
+    return null;
+  }
+  let lineStart = start.offset;
+  while (lineStart > 0 && !/[\r\n]/.test(markdown[lineStart - 1]!)) lineStart -= 1;
+  // Replace only the container prefix, leaving cell edits disjoint from the table break.
+  const [, header = "", , ending = "\n", markers = ""] =
+    /^([ \t>]*)([^\r\n]*)(\r\n|\r|\n)([ \t>]*)/.exec(markdown.slice(lineStart)) ?? [];
+  return {
+    start: lineStart,
+    end: lineStart + header.length,
+    content: `${markers.trimEnd()}${ending}${markers}`,
+  };
+}
+
 export function markdownWithInlineFileLinks(markdown: string, fileLink: RegExp): string {
-  return transformNativeMarkdown(markdown, fileLink, false);
+  return transformNativeMarkdown(markdown, fileLink, false, false);
 }
 
 function transformNativeMarkdown(
   markdown: string,
   fileLink: RegExp | undefined,
   tableBreaks: boolean,
+  imageBreaks = false,
 ): string {
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
+  const breakImages = imageBreaks && markdown.includes("![");
   let linkFiles = false;
   if (fileLink) {
     for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
@@ -351,7 +432,7 @@ function transformNativeMarkdown(
     }
   }
   const linkProseFiles = fileLink !== undefined && absoluteFilePathMatches(markdown).length > 0;
-  if (!linkFiles && !linkProseFiles && !breakTables) return markdown;
+  if (!linkFiles && !linkProseFiles && !breakTables && !breakImages) return markdown;
   const edits: MarkdownEdit[] = [];
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
@@ -398,34 +479,38 @@ function transformNativeMarkdown(
       }
     } else if (node.type !== "link" && node.type !== "linkReference" && "children" in node)
       node.children.forEach((child, index) => {
-        const previous = node.children[index - 1];
-        const start = child.position?.start;
-        if (
-          breakTables &&
-          child.type === "table" &&
-          previous?.type === "paragraph" &&
-          start?.offset !== undefined &&
-          previous.position?.end.line === start.line - 1
-        ) {
-          let lineStart = start.offset;
-          while (lineStart > 0 && !/[\r\n]/.test(markdown[lineStart - 1]!)) lineStart -= 1;
-          // Replace only the container prefix, leaving cell edits disjoint from the table break.
-          const [, header = "", , ending = "\n", markers = ""] =
-            /^([ \t>]*)([^\r\n]*)(\r\n|\r|\n)([ \t>]*)/.exec(markdown.slice(lineStart)) ?? [];
-          edits.push({
-            start: lineStart,
-            end: lineStart + header.length,
-            content: `${markers.trimEnd()}${ending}${markers}`,
-          });
+        if (breakTables) {
+          const tableEdit = collectTableBreakEdit(markdown, node.children[index - 1], child);
+          if (tableEdit !== null) edits.push(tableEdit);
         }
         visit(child);
       });
   };
-  visit(parser.parse(markdown));
+  const root = parser.parse(markdown);
+  visit(root);
+  const imageEdits = breakImages ? collectImageBreakEdits(markdown, root) : [];
   // Rewritten pipes can change table structure, so preserve the original pass ordering.
-  if (breakTables && rewritesPipe)
-    return markdownWithTableBreaks(applyMarkdownEdits(markdown, fileEdits));
-  return applyMarkdownEdits(markdown, edits);
+  if (breakTables && rewritesPipe) {
+    return markdownWithTableBreaks(
+      applyMarkdownEdits(markdown, mergeDisjointEdits(fileEdits, imageEdits)),
+    );
+  }
+  return applyMarkdownEdits(markdown, mergeDisjointEdits(edits, imageEdits));
+}
+
+function transformNativeMarkdownCached(
+  markdown: string,
+  fileLink: RegExp,
+  tableBreaks: boolean,
+  imageBreaks: boolean,
+): string {
+  const key = `${fileLink.source}\0${fileLink.flags}\0${tableBreaks ? "1" : "0"}${imageBreaks ? "1" : "0"}\0${markdown}`;
+  const cached = nativeTransformCache.get(key);
+  if (cached !== undefined) return cached;
+  return nativeTransformCache.set(
+    key,
+    transformNativeMarkdown(markdown, fileLink, tableBreaks, imageBreaks),
+  );
 }
 
 // A delimiter row such as `|---|:--:|`, possibly inside a blockquote or list item.
@@ -460,6 +545,36 @@ interface DestinationToken {
   readonly end: { readonly offset: number };
 }
 
+let activeWindowsDestinationInput = "";
+let activeWindowsDestinationEdits: MarkdownEdit[] = [];
+
+function recordWindowsDestination(
+  this: { resume(): string; sliceSerialize(token: DestinationToken): string },
+  token: DestinationToken,
+) {
+  this.resume();
+  const authored = this.sliceSerialize(token);
+  if (!isWindowsAbsolutePath(authored) || !authored.includes("\\") || /[<>]/.test(authored)) return;
+  const start = token.start.offset;
+  const end = token.end.offset;
+  const escaped = authored.replace(/\\(?!&)/g, "\\\\");
+  // A bare destination ends at an unescaped `)`, so wrap it to keep `\)` inside.
+  const angled = activeWindowsDestinationInput[start - 1] === "<";
+  activeWindowsDestinationEdits.push({ start, end, content: angled ? escaped : `<${escaped}>` });
+}
+
+const windowsDestinationParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(function (this: Processor) {
+    (this.data().fromMarkdownExtensions ??= []).push({
+      exit: {
+        resourceDestinationString: recordWindowsDestination,
+        definitionDestinationString: recordWindowsDestination,
+      },
+    });
+  });
+
 /**
  * Markdown reads `C:\work\.t3` as `C:\work.t3`. Web keeps authored Windows destinations
  * literally (see `remarkKeepWindowsPaths` in shared), so escape their backslashes to give
@@ -470,36 +585,28 @@ function markdownWithWindowsPathDestinations(markdown: string): string {
   // Skips the extra parse for the common message that has no Windows destination.
   if (!WINDOWS_DESTINATION.test(markdown)) return markdown;
   const edits: MarkdownEdit[] = [];
-  function record(
-    this: { resume(): string; sliceSerialize(token: DestinationToken): string },
-    token: DestinationToken,
-  ) {
-    this.resume();
-    const authored = this.sliceSerialize(token);
-    if (!isWindowsAbsolutePath(authored) || !authored.includes("\\") || /[<>]/.test(authored))
-      return;
-    const start = token.start.offset;
-    const end = token.end.offset;
-    const escaped = authored.replace(/\\(?!&)/g, "\\\\");
-    // A bare destination ends at an unescaped `)`, so wrap it to keep `\)` inside.
-    const angled = markdown[start - 1] === "<";
-    edits.push({ start, end, content: angled ? escaped : `<${escaped}>` });
+  activeWindowsDestinationInput = markdown;
+  activeWindowsDestinationEdits = edits;
+  try {
+    windowsDestinationParser.parse(markdown);
+  } finally {
+    activeWindowsDestinationInput = "";
+    activeWindowsDestinationEdits = [];
   }
-  unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(function (this: Processor) {
-      (this.data().fromMarkdownExtensions ??= []).push({
-        exit: { resourceDestinationString: record, definitionDestinationString: record },
-      });
-    })
-    .parse(markdown);
   return applyMarkdownEdits(markdown, edits);
 }
 
 // HTML wrappers can expose Markdown that wasn't in the first AST, so normalize them first.
 export function markdownForNativeParsing(markdown: string): string {
-  return markdownWithWindowsPathDestinations(markdownWithHtml(markdown));
+  if (!/<(?:!--|\/?[a-z])/i.test(markdown) && !WINDOWS_DESTINATION.test(markdown)) {
+    return markdown;
+  }
+  const cached = nativeParsingCache.get(markdown);
+  if (cached !== undefined) return cached;
+  return nativeParsingCache.set(
+    markdown,
+    markdownWithWindowsPathDestinations(markdownWithHtml(markdown)),
+  );
 }
 
 export function parseMarkdownDocument(markdown: string): Root {
@@ -507,16 +614,40 @@ export function parseMarkdownDocument(markdown: string): Root {
 }
 
 export function markdownForNativeRendering(markdown: string, fileLink: RegExp): string {
-  return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true);
+  return transformNativeMarkdownCached(markdownForNativeParsing(markdown), fileLink, true, false);
+}
+
+/** Single-pipeline native preparation combining HTML, file links, image breaks, file embeds, and table breaks. */
+export function prepareNativeMarkdownForDisplay(
+  markdown: string,
+  fileLink: RegExp,
+  fileEmbedLabel?: (href: string, standalone: boolean) => string | null,
+): { readonly markdown: string; readonly fileHrefs: ReadonlySet<string> } {
+  const parsed = markdownForNativeParsing(markdown);
+  if (!fileEmbedLabel || !parsed.includes("![")) {
+    return {
+      markdown: transformNativeMarkdownCached(parsed, fileLink, true, true),
+      fileHrefs: EMPTY_FILE_HREFS,
+    };
+  }
+  const content = transformNativeMarkdownCached(parsed, fileLink, false, true);
+  return markdownWithFileEmbeds(content, fileEmbedLabel, { tableBreaks: true });
 }
 
 /** Native media slots only cover standalone images; nested file embeds must become links. */
 export function markdownWithFileEmbeds(
   markdown: string,
   label: (href: string, standalone: boolean) => string | null,
+  options?: { readonly tableBreaks?: boolean },
 ): { markdown: string; fileHrefs: ReadonlySet<string> } {
   const fileHrefs = new Set<string>();
-  if (!markdown.includes("![")) return { markdown, fileHrefs };
+  const breakTables = options?.tableBreaks === true && mayHaveTableUnderText(markdown);
+  if (!markdown.includes("![")) {
+    return {
+      markdown: breakTables ? markdownWithTableBreaks(markdown) : markdown,
+      fileHrefs,
+    };
+  }
   const root = parser.parse(markdown);
   const topLevelBlocks = new Set<MarkdownNode>(root.children);
   const definitions = new Map<string, string>();
@@ -528,7 +659,9 @@ export function markdownWithFileEmbeds(
     if ("children" in node) node.children.forEach(collect);
   };
   collect(root);
-  const edits: Array<{ start: number; end: number; content: string }> = [];
+  const embedEdits: MarkdownEdit[] = [];
+  const tableEdits: MarkdownEdit[] = [];
+  let rewritesPipe = false;
   const visit = (node: MarkdownNode, standalone = false, insideLink = false) => {
     if (node.type === "image" || node.type === "imageReference") {
       const href =
@@ -539,43 +672,47 @@ export function markdownWithFileEmbeds(
       if (href !== undefined && name !== null && start !== undefined && end !== undefined) {
         const text = name.replace(/[\\[\]`*_~|&<>]/g, "\\$&");
         const url = href.replace(/[\\&]/g, "\\$&").replace(/</g, "%3C").replace(/>/g, "%3E");
-        edits.push({ start, end, content: insideLink ? text : `[${text}](<${url}>)` });
+        const content = insideLink ? text : `[${text}](<${url}>)`;
+        embedEdits.push({ start, end, content });
         fileHrefs.add(href);
+        if (content.includes("|") || markdown.slice(start, end).includes("|")) {
+          rewritesPipe = true;
+        }
       }
     }
     if ("children" in node)
-      node.children.forEach((child) =>
+      node.children.forEach((child, index) => {
+        if (breakTables && node.type !== "link" && node.type !== "linkReference") {
+          const tableEdit = collectTableBreakEdit(markdown, node.children[index - 1], child);
+          if (tableEdit !== null) tableEdits.push(tableEdit);
+        }
         visit(
           child,
           node.type === "paragraph" && node.children.length === 1 && topLevelBlocks.has(node),
           insideLink || node.type === "link" || node.type === "linkReference",
-        ),
-      );
+        );
+      });
   };
   visit(root);
-  const parts: string[] = [];
-  let offset = 0;
-  for (const edit of edits) {
-    parts.push(markdown.slice(offset, edit.start), edit.content);
-    offset = edit.end;
+  if (breakTables && rewritesPipe) {
+    return {
+      markdown: markdownWithTableBreaks(applyMarkdownEdits(markdown, embedEdits)),
+      fileHrefs,
+    };
   }
-  parts.push(markdown.slice(offset));
-  return { markdown: parts.join(""), fileHrefs };
+  return {
+    markdown: applyMarkdownEdits(markdown, mergeDisjointEdits(embedEdits, tableEdits)),
+    fileHrefs,
+  };
 }
 
 function isImageNode(node: MarkdownNode): boolean {
   return node.type === "image" || node.type === "imageReference";
 }
 
-/**
- * md4c draws an image inside running text at text size, so an image on its own line under a
- * caption line (`**Panel a**\n![](a.png)`) shows as a tiny icon. Web draws it at full width,
- * so give each such line its own paragraph.
- */
-export function markdownWithImageBreaks(markdown: string): string {
-  if (!markdown.includes("![")) return markdown;
+function collectImageBreakEdits(markdown: string, root: Root): MarkdownEdit[] {
   const edits: MarkdownEdit[] = [];
-  for (const block of parser.parse(markdown).children) {
+  for (const block of root.children) {
     if (block.type !== "paragraph" || !block.children.some(isImageNode)) continue;
     if (block.children.every(isImageNode)) continue;
     for (const [index, child] of block.children.entries()) {
@@ -602,5 +739,15 @@ export function markdownWithImageBreaks(markdown: string): string {
         edits.push({ start: lineEnd, end: lineEnd, content: "\n" });
     }
   }
-  return applyMarkdownEdits(markdown, edits);
+  return edits;
+}
+
+/**
+ * md4c draws an image inside running text at text size, so an image on its own line under a
+ * caption line (`**Panel a**\n![](a.png)`) shows as a tiny icon. Web draws it at full width,
+ * so give each such line its own paragraph.
+ */
+export function markdownWithImageBreaks(markdown: string): string {
+  if (!markdown.includes("![")) return markdown;
+  return applyMarkdownEdits(markdown, collectImageBreakEdits(markdown, parser.parse(markdown)));
 }

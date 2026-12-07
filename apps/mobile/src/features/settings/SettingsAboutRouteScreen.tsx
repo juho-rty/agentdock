@@ -44,6 +44,21 @@ export function SettingsAboutRouteScreen() {
   );
 }
 
+async function runAboutWirelessInstall(copy: {
+  readonly installedTitle: string;
+  readonly installedFallback: string;
+  readonly failedTitle: string;
+  readonly failedFallback: string;
+}): Promise<void> {
+  try {
+    const outcome = await installIosOtaUpdate();
+    Dialog.alert(copy.installedTitle, outcome.message ?? copy.installedFallback);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : copy.failedFallback;
+    Dialog.alert(copy.failedTitle, detail);
+  }
+}
+
 function IosWirelessUpdateSection() {
   const gt = useGT();
   const ota = useIosOtaUpdate();
@@ -68,15 +83,13 @@ function IosWirelessUpdateSection() {
     }
   }
 
-  async function handleInstall() {
-    try {
-      await installIosOtaUpdate();
-    } catch (error) {
-      Dialog.alert(
-        gt("Update failed"),
-        error instanceof Error ? error.message : gt("Could not start wireless installation."),
-      );
-    }
+  function handleInstall() {
+    void runAboutWirelessInstall({
+      installedTitle: gt("Update installed"),
+      installedFallback: gt("Wireless installation completed."),
+      failedTitle: gt("Update failed"),
+      failedFallback: gt("Keep iPhone unlocked on Wi-Fi and try again."),
+    });
   }
 
   const expiry = ota.expiry;
@@ -115,18 +128,22 @@ function IosWirelessUpdateSection() {
               ? gt("Up to date")
               : gt("Check for wireless update")
         }
-        disabled={ota.checking}
+        disabled={ota.checking || ota.installing}
         loading={ota.checking}
         onPress={() => void handleManualCheck()}
       />
       <SettingsActionRow
         icon="arrow.up.circle"
         label={
-          ota.hasNewerBuild && ota.remoteBuild
-            ? gt("Install wireless update ({build})", { build: ota.remoteBuild })
-            : gt("Reinstall wireless build")
+          ota.installing
+            ? (ota.installMessage ?? gt("Installing over Wi-Fi: keep iPhone unlocked"))
+            : ota.hasNewerBuild && ota.remoteBuild
+              ? gt("Install wireless update ({build})", { build: ota.remoteBuild })
+              : gt("Reinstall wireless build")
         }
-        onPress={() => void handleInstall()}
+        disabled={ota.installing || ota.checking}
+        loading={ota.installing}
+        onPress={handleInstall}
       />
     </SettingsSection>
   );

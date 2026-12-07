@@ -40,6 +40,7 @@ import {
 } from "../agent-awareness/remoteRegistration";
 import { refreshManagedRelayEnvironments } from "../cloud/managedRelayState";
 import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/publicConfig";
+import { isMobileLiteBuild } from "../../lib/liteMode";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
@@ -117,7 +118,8 @@ function useNotificationsReady(): boolean {
 }
 
 export function SettingsNotificationsRouteScreen() {
-  if (!hasCloudPublicConfig()) return <LocalSettingsNotificationsRouteScreen />;
+  if (isMobileLiteBuild() || !hasCloudPublicConfig())
+    return <LocalSettingsNotificationsRouteScreen />;
 
   return <ConfiguredSettingsNotificationsRouteScreen />;
 }

@@ -262,7 +262,7 @@ export function filterThreadsForMode<
 
 /**
  * The projects a thread can move to: the other regular projects of its environment, by title.
- * A thread in its own worktree keeps that folder, so only a project rooted there can take it.
+ * Chat threads stay in Chat, and a thread in its own worktree can move only to a project rooted there.
  */
 export function threadMoveTargetProjects<
   P extends {
@@ -282,6 +282,16 @@ export function threadMoveTargetProjects<
     readonly worktreePath: string | null;
   },
 ): P[] {
+  if (
+    projects.some(
+      (project) =>
+        project.environmentId === thread.environmentId &&
+        project.id === thread.projectId &&
+        project.isChat === true,
+    )
+  ) {
+    return [];
+  }
   return projects
     .filter(
       (project) =>
