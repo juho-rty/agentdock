@@ -255,7 +255,25 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
 
   return (
     <View className="flex-1 bg-sheet">
-      <AppBar title={params.name} subtitle={subtitle} onBack={handleBack} menus={[fileMenu]} />
+      <AppBar
+        title={params.name}
+        subtitle={subtitle}
+        onBack={handleBack}
+        actions={
+          uri
+            ? [
+                {
+                  accessibilityLabel: gt("Save or share"),
+                  icon: "square.and.arrow.up",
+                  loading: sharing,
+                  separateBackground: false,
+                  onPress: () => void share(),
+                },
+              ]
+            : undefined
+        }
+        menus={[fileMenu]}
+      />
       <AttachmentDocumentBody
         document={document}
         name={params.name}

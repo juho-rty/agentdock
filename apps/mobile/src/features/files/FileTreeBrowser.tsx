@@ -4,6 +4,7 @@ import { LegendList } from "@legendapp/list/react-native";
 import type { ProjectEntry } from "@t3tools/contracts";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { Menu } from "../../components/ui/Menu";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -38,14 +39,41 @@ const FileTreeRow = function FileTreeRow(props: {
   readonly selected: boolean;
   readonly expanded: boolean;
   readonly loading: boolean;
+  readonly sharing: boolean;
   readonly onPressDirectory: (path: string, expand: boolean) => void;
   readonly onPreviewFile?: (path: string) => void;
   readonly onPressFile: (path: string) => void;
+  readonly onShareFile?: (path: string) => void;
+  readonly onCopyFilePath?: (path: string) => void;
 }) {
   const { node, depth } = props.item;
   const gt = useGT();
+  const rowMenuActions =
+    node.kind === "file"
+      ? [
+          ...(props.onShareFile
+            ? [
+                {
+                  id: "share",
+                  title: props.sharing ? gt("Opening share sheet…") : gt("Save or share"),
+                  image: "square.and.arrow.up",
+                  attributes: { disabled: props.sharing },
+                },
+              ]
+            : []),
+          ...(props.onCopyFilePath
+            ? [
+                {
+                  id: "copy-path",
+                  title: gt("Copy path"),
+                  image: "doc.on.doc",
+                },
+              ]
+            : []),
+        ]
+      : [];
 
-  return (
+  const row = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={node.path}
@@ -97,8 +125,33 @@ const FileTreeRow = function FileTreeRow(props: {
           size="small"
           accessibilityLabel={gt("Loading {name}", { name: node.name })}
         />
+      ) : node.kind === "file" && props.sharing ? (
+        <AppActivityIndicator size="small" accessibilityLabel={gt("Opening share sheet…")} />
       ) : null}
     </Pressable>
+  );
+
+  if (rowMenuActions.length === 0) {
+    return row;
+  }
+
+  return (
+    <Menu
+      title={node.path}
+      shouldOpenOnLongPress
+      actions={rowMenuActions}
+      onPressAction={({ nativeEvent }) => {
+        if (nativeEvent.event === "share") {
+          props.onShareFile?.(node.path);
+          return;
+        }
+        if (nativeEvent.event === "copy-path") {
+          props.onCopyFilePath?.(node.path);
+        }
+      }}
+    >
+      {row}
+    </Menu>
   );
 };
 
@@ -117,10 +170,13 @@ export function FileTreeBrowser(props: {
   readonly searchTruncated: boolean;
   readonly selectedPath: string | null;
   readonly loadingDirectories: ReadonlySet<string>;
+  readonly sharingFilePath?: string | null;
   readonly onLoadDirectory: (path: string, retry?: boolean) => void;
   readonly onPreviewFile?: (path: string) => void;
   readonly onRefresh: () => void;
   readonly onSelectFile: (path: string) => void;
+  readonly onShareFile?: (path: string) => void;
+  readonly onCopyFilePath?: (path: string) => void;
 }) {
   const { expandedPaths, setExpandedPaths } = props;
   const gt = useGT();
@@ -134,7 +190,10 @@ export function FileTreeBrowser(props: {
     onLoadDirectory,
     onPreviewFile,
     onSelectFile,
+    onShareFile,
+    onCopyFilePath,
     loadingDirectories,
+    sharingFilePath = null,
     selectedPath: controlledSelectedPath,
   } = props;
   const pendingSelectionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -210,13 +269,16 @@ export function FileTreeBrowser(props: {
       selected={item.node.kind === "file" && item.node.path === selectedPath}
       expanded={expandedPaths.has(item.node.path)}
       loading={loadingDirectories.has(item.node.path)}
+      sharing={item.node.kind === "file" && item.node.path === sharingFilePath}
       onPressDirectory={toggleDirectory}
       onPreviewFile={onPreviewFile}
       onPressFile={handleSelectFile}
+      onShareFile={onShareFile}
+      onCopyFilePath={onCopyFilePath}
     />
   );
 
-  const extraData = { expandedPaths, loadingDirectories, selectedPath };
+  const extraData = { expandedPaths, loadingDirectories, selectedPath, sharingFilePath };
 
   // Keep the list as direct screen content so UIKit can apply header insets.
   return (

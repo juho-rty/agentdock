@@ -14,6 +14,7 @@ import {
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
+import { workspaceFileShareMimeType } from "../files/workspaceFileMimeType";
 
 export interface FileChipTarget {
   readonly fullPath?: string;
@@ -53,9 +54,15 @@ function fileChipMetadata(target: FileChipTarget) {
   const path = target.fullPath ?? target.relativePath;
   if (!path) return null;
   const name = fileBasename(path);
+  if (!name) return null;
   const dot = name.lastIndexOf(".");
-  const mimeType = dot < 0 ? null : hostPreviewMimeTypeFromExtension(name.slice(dot));
-  return mimeType ? { path, name, mimeType } : null;
+  const previewMimeType = dot < 0 ? null : hostPreviewMimeTypeFromExtension(name.slice(dot));
+  return {
+    path,
+    name,
+    mimeType: previewMimeType ?? workspaceFileShareMimeType(name),
+    attachmentDisposition: previewMimeType === null,
+  };
 }
 
 /** Use literal resolved paths so encoded filename characters are not decoded twice. */
@@ -65,7 +72,12 @@ export function fileChipShareSource(target: FileChipTarget, threadId: ThreadId) 
     ? {
         name: metadata.name,
         mimeType: metadata.mimeType,
-        resource: { _tag: "media-file" as const, threadId, path: metadata.path },
+        resource: {
+          _tag: "media-file" as const,
+          threadId,
+          path: metadata.path,
+          ...(metadata.attachmentDisposition ? { disposition: "attachment" as const } : {}),
+        },
       }
     : null;
 }

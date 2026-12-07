@@ -80,11 +80,23 @@ describe("file chip downloads", () => {
     });
   });
 
-  it("does not offer downloads the host asset endpoint cannot serve", () => {
-    for (const href of ["src/app.ts", "/tmp/archive.7z", "/tmp/clip.mp4.txt"]) {
+  it("offers attachment-disposition downloads for arbitrary workspace and host files", () => {
+    for (const [href, path, mimeType] of [
+      ["src/app.ts", "/repo/src/app.ts", "text/plain"],
+      ["docs/summary.md", "/repo/docs/summary.md", "text/markdown"],
+      ["/tmp/archive.7z", "/tmp/archive.7z", "application/x-7z-compressed"],
+      ["/tmp/clip.mp4.txt", "/tmp/clip.mp4.txt", "text/plain"],
+    ] as const) {
       const target = resolveFileChipTarget(href, "/repo")!;
-      expect(fileChipShareSource(target, threadId)).toBeNull();
-      expect(fileChipMenu(target).actions.some(({ id }) => id === "save")).toBe(false);
+      expect(fileChipMenu(target).actions).toContainEqual({
+        id: "save",
+        title: "Save or share",
+      });
+      expect(fileChipShareSource(target, threadId)).toEqual({
+        name: path.split("/").at(-1),
+        mimeType,
+        resource: { _tag: "media-file", threadId, path, disposition: "attachment" },
+      });
     }
   });
 });

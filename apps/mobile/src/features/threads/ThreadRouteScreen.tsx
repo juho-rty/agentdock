@@ -640,6 +640,7 @@ function ThreadRouteContent(
             environmentId={selectedThread.environmentId}
             projectName={selectedThreadProject?.title ?? gt("Files")}
             selectedPath={null}
+            threadId={selectedThread.id}
             onSelectFile={(path) =>
               closeInspectorSheet
                 ? closeInspectorSheet(() => handleSelectInspectorFile(path))

@@ -51,6 +51,7 @@ import { ThreadRouteScreen } from "../threads/ThreadRouteScreen";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { FileTreeBrowser } from "./FileTreeBrowser";
+import { useWorkspaceFileShare } from "./shareWorkspaceFile";
 import { useFileTreeEntries } from "./useFileTreeEntries";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 import { SourceFileSurface } from "./SourceFileSurface";
@@ -107,6 +108,8 @@ function FileHeader(props: {
   readonly subtitle: string;
   readonly activeMode: string;
   readonly fileInspectorSupported: boolean;
+  readonly isSharing: boolean;
+  readonly onShare: () => void;
   readonly onBack: () => void;
   readonly onReturnToThread: () => void;
   readonly actions: ReadonlyArray<{
@@ -114,6 +117,7 @@ function FileHeader(props: {
     readonly title: string;
     readonly icon: string;
     readonly inline: boolean;
+    readonly disabled?: boolean;
     readonly onPress: () => unknown;
   }>;
 }) {
@@ -136,20 +140,27 @@ function FileHeader(props: {
             }
           : undefined
       }
-      actions={
-        props.fileInspectorSupported
+      actions={[
+        ...(props.fileInspectorSupported
           ? [
               {
                 accessibilityLabel: panes.auxiliaryPaneVisible
                   ? gt("Hide file navigator")
                   : gt("Show file navigator"),
-                icon: "sidebar.right",
+                icon: "sidebar.right" as const,
                 selected: panes.auxiliaryPaneVisible,
                 onPress: toggleAuxiliaryPane,
               },
             ]
-          : undefined
-      }
+          : []),
+        {
+          accessibilityLabel: gt("Save or share"),
+          icon: "square.and.arrow.up",
+          loading: props.isSharing,
+          separateBackground: false,
+          onPress: props.onShare,
+        },
+      ]}
       menus={[
         {
           title: gt("File actions"),
@@ -249,6 +260,9 @@ function FileContent(props: {
   readonly resolveVideoUri: () => Promise<string | null>;
   readonly fileContents: string | null;
   readonly fileError: string | null;
+  readonly isRegularFile: boolean;
+  readonly isSharing: boolean;
+  readonly onShareFile: () => void;
   readonly relativePath: string;
   readonly threadId: ThreadId | null;
   readonly initialLine: number | null;
@@ -320,9 +334,27 @@ function FileContent(props: {
   }
 
   if (props.fileError && props.fileContents === null) {
+    const isBinaryOrEncodingError = /binary|utf-8/i.test(props.fileError);
     return (
       <View className="flex-1 items-center justify-center bg-sheet px-6">
-        <EmptyState title={gt("File unavailable")} detail={props.fileError} />
+        <EmptyState
+          title={isBinaryOrEncodingError ? gt("Preview unavailable") : gt("File unavailable")}
+          detail={
+            isBinaryOrEncodingError
+              ? gt(
+                  "This file cannot be previewed as text. Save or share it to open it in another app.",
+                )
+              : props.fileError
+          }
+          actionLabel={
+            props.isRegularFile
+              ? props.isSharing
+                ? gt("Opening share sheet…")
+                : gt("Save or share")
+              : undefined
+          }
+          onAction={props.isRegularFile && !props.isSharing ? props.onShareFile : undefined}
+        />
       </View>
     );
   }
@@ -501,6 +533,11 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
     cwd: canReadFiles && !hasFileInspector ? cwd : null,
     searchQuery,
   });
+  const workspaceShare = useWorkspaceFileShare({
+    environmentId,
+    cwd,
+    threadId,
+  });
   const handleReturnToThread = () => {
     if (navigation.canGoBack()) {
       navigation.goBack();
@@ -542,6 +579,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
         environmentId={environmentId}
         projectName={projectName}
         selectedPath={null}
+        threadId={threadId}
         onSelectFile={handleSelectFile}
       />
     ) : null;
@@ -613,6 +651,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
           setExpandedPaths={entriesQuery.setExpandedPaths}
           entries={entriesQuery.entries}
           loadingDirectories={entriesQuery.loadingDirectories}
+          sharingFilePath={workspaceShare.sharingPath}
           onLoadDirectory={entriesQuery.loadDirectory}
           error={entriesQuery.error}
           isPending={entriesQuery.isPending}
@@ -623,6 +662,10 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
           selectedPath={entriesQuery.selectedPath}
           onPreviewFile={handlePreviewFile}
           onRefresh={entriesQuery.refresh}
+          onShareFile={(path) => workspaceShare.shareFile(path)}
+          onCopyFilePath={(path) =>
+            copyTextWithHaptic(formatFilePathForClipboard(path, resolvePathLinkTarget(path, cwd)))
+          }
           onSelectFile={(path) => {
             entriesQuery.selectPath(path);
             handleSelectFile(path);
@@ -672,6 +715,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     environmentId,
     cwd: canReadFiles ? directoryPath : null,
     searchQuery,
+  });
+  const workspaceShare = useWorkspaceFileShare({
+    environmentId,
+    cwd: directoryPath ?? cwd,
+    threadId,
   });
   const [modeOverride, setModeOverride] = useState<{
     readonly path: string;
@@ -816,6 +864,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         environmentId={environmentId}
         projectName={directoryPath ?? projectName}
         selectedPath={directoryPath === null ? relativePath : null}
+        threadId={threadId}
         onSelectFile={(path) => {
           if (directoryPath !== null) entriesQuery.selectPath(path);
           handleSelectFile(path);
@@ -837,6 +886,20 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       {content}
     </>
   );
+
+  const isSharingCurrentFile =
+    mediaActions.sharing || (relativePath !== null && workspaceShare.sharingPath === relativePath);
+  const handleShareCurrentFile = () => {
+    if (relativePath === null) return;
+    if (mediaSource !== undefined) {
+      void mediaActions.share();
+      return;
+    }
+    workspaceShare.shareFile(relativePath, {
+      textContents: fileData?.contents ?? null,
+      textTruncated: fileData?.truncated ?? false,
+    });
+  };
 
   const fileMenuActions = (() => {
     if (relativePath === null) return [];
@@ -889,6 +952,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
               icon:
                 action.id === "save" ? ("square.and.arrow.up" as const) : ("doc.on.doc" as const),
               inline: false,
+              disabled: action.disabled,
               onPress: action.run,
             }))
         : [
@@ -904,6 +968,14 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
                     resolvePathLinkTarget(relativePath, cwd ?? ""),
                   ),
                 ),
+            } as const,
+            {
+              id: "save",
+              title: isSharingCurrentFile ? gt("Opening share sheet…") : gt("Save or share"),
+              icon: "square.and.arrow.up",
+              inline: false,
+              disabled: isSharingCurrentFile,
+              onPress: handleShareCurrentFile,
             } as const,
           ]),
       fileData?.contents != null
@@ -1038,6 +1110,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             setExpandedPaths={entriesQuery.setExpandedPaths}
             entries={entriesQuery.entries}
             loadingDirectories={entriesQuery.loadingDirectories}
+            sharingFilePath={workspaceShare.sharingPath}
             onLoadDirectory={entriesQuery.loadDirectory}
             error={entriesQuery.error}
             isPending={entriesQuery.isPending}
@@ -1047,6 +1120,12 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             searchTruncated={entriesQuery.searchTruncated}
             selectedPath={entriesQuery.selectedPath}
             onRefresh={entriesQuery.refresh}
+            onShareFile={(path) => workspaceShare.shareFile(path)}
+            onCopyFilePath={(path) =>
+              copyTextWithHaptic(
+                formatFilePathForClipboard(path, resolvePathLinkTarget(path, directoryPath)),
+              )
+            }
             onSelectFile={(path) => {
               entriesQuery.selectPath(path);
               handleSelectFile(path);
@@ -1067,6 +1146,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         subtitle={headerSubtitle}
         activeMode={resolvedActiveMode}
         fileInspectorSupported={fileInspector.supported}
+        isSharing={isSharingCurrentFile}
+        onShare={handleShareCurrentFile}
         onBack={handleBack}
         onReturnToThread={handleReturnToThread}
         actions={fileMenuActions}
@@ -1085,6 +1166,9 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           resolveVideoUri={assetPreview.refresh}
           fileContents={fileData?.contents ?? null}
           fileError={fileQuery.error}
+          isRegularFile={metadata.data?.kind === "file"}
+          isSharing={isSharingCurrentFile}
+          onShareFile={handleShareCurrentFile}
           initialLine={targetLine}
           relativePath={relativePath}
           threadId={threadId}

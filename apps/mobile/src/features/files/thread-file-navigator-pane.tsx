@@ -1,16 +1,20 @@
+import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
+import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { environmentSession } from "../../state/session";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AppBar } from "../../components/ui/AppBar";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { SheetPane } from "../../components/ui/SheetPane";
 
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { FileTreeBrowser } from "./FileTreeBrowser";
+import { useWorkspaceFileShare } from "./shareWorkspaceFile";
 import { useFileTreeEntries } from "./useFileTreeEntries";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 
@@ -19,6 +23,7 @@ export function ThreadFileNavigatorPane(props: {
   readonly environmentId: EnvironmentId;
   readonly projectName: string;
   readonly selectedPath: string | null;
+  readonly threadId?: ThreadId | null;
   readonly onSelectFile: (path: string) => void;
 }) {
   const gt = useGT();
@@ -48,6 +53,11 @@ export function ThreadFileNavigatorPane(props: {
     cwd: canReadFiles ? props.cwd : null,
     searchQuery,
   });
+  const workspaceShare = useWorkspaceFileShare({
+    environmentId: props.environmentId,
+    cwd: props.cwd,
+    threadId: props.threadId ?? null,
+  });
   const handlePreviewFile = (relativePath: string) => {
     preloadWorkspaceFileContents({
       cwd: props.cwd,
@@ -64,6 +74,7 @@ export function ThreadFileNavigatorPane(props: {
       setExpandedPaths={entriesQuery.setExpandedPaths}
       entries={entriesQuery.entries}
       loadingDirectories={entriesQuery.loadingDirectories}
+      sharingFilePath={workspaceShare.sharingPath}
       onLoadDirectory={entriesQuery.loadDirectory}
       error={
         canReadFiles
@@ -80,6 +91,10 @@ export function ThreadFileNavigatorPane(props: {
       selectedPath={props.selectedPath ?? entriesQuery.selectedPath}
       onPreviewFile={handlePreviewFile}
       onRefresh={entriesQuery.refresh}
+      onShareFile={(path) => workspaceShare.shareFile(path)}
+      onCopyFilePath={(path) =>
+        copyTextWithHaptic(formatFilePathForClipboard(path, resolvePathLinkTarget(path, props.cwd)))
+      }
       onSelectFile={(path) => {
         entriesQuery.selectPath(path);
         props.onSelectFile(path);
