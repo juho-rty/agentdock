@@ -145,6 +145,7 @@ vi.mock("../../components/ComposerSurface", () => ({
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Box,
+  KeyboardController: { dismiss: async () => {} },
   useKeyboardState: () => false,
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
@@ -658,21 +659,20 @@ it.each([
   },
 );
 
-it("includes previous private messages only on opt-in, in a separately previewed attachment", async () => {
+it("hands off only the request, with no project or history choice on the review", async () => {
   using app = await setup();
   app.type("Our project needs dark mode");
   await app.tap("Send");
   ports.reply.mockResolvedValue(response("agent"));
   app.type("Do it in Acme");
   await app.tap("Send");
-  await app.tap("Include recent Assistant messages");
-  expect(app.container.textContent).toContain("Our project needs dark mode");
+  expect(app.container.textContent).toContain("Review and send");
+  expect(app.container.textContent).not.toMatch(/Include recent|Acme ·|· Acme|AgentDock\.txt/);
   await app.tap("Start task");
-  expect(ports.attachment.mock.calls[0]?.[0].text).toContain("Our project needs dark mode");
+  expect(ports.attachment).not.toHaveBeenCalled();
   const message = ports.messages[0]!;
-  expect(message.text).not.toMatch(/dark mode|Fixture answer|AGENTDOCK_|instructions/);
-  expect(message.attachments).toHaveLength(1);
-  expect(message.context?.records).toHaveLength(1);
+  expect(message.text).toBe("Do it in Acme");
+  expect(message.attachments).toHaveLength(0);
 });
 
 it("previews references before Sonnet, without creating threads or saving raw excerpts in local messages", async () => {
@@ -707,7 +707,6 @@ it("only searches after Send and rechecks source access before copying a result"
   expect(ports.terms).toEqual([]);
   await app.tap("Send");
   expect(ports.terms).toContain("atlas");
-  expect(app.container.textContent).toContain("Blue plan");
   ports.permissionForSource = false;
   await app.tap("Start task");
   expect(ports.attachment).not.toHaveBeenCalled();

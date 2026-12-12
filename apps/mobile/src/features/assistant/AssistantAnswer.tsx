@@ -2,7 +2,7 @@ import { LegendList } from "@legendapp/list/react-native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { useGT } from "gt-react-native";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -33,6 +33,7 @@ export function AssistantAnswer({
       extraData={styles.nativeTextStyle}
       data={session.turns}
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       keyExtractor={(item) => item.id}
       renderItem={({ item }) => (
         <View className="gap-2 py-3">

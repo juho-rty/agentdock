@@ -15,7 +15,7 @@ import {
 import { assistantIntent, type AssistantIntent } from "@t3tools/shared/assistantRouting";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
-import { Keyboard } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 
 import { assistantClaude } from "../../lib/assistantClaude";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -79,6 +79,11 @@ function destinations(all: readonly Destination[], mode: AssistantIntent["mode"]
   );
 }
 
+// The composer's native editor is not a React Native TextInput, so Keyboard.dismiss() misses it.
+export function dismissKeyboard() {
+  void KeyboardController.dismiss();
+}
+
 const preferredHost = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT;
 
 export function useAssistantConversation(workspace: boolean, initial?: ScopedThreadRef) {
@@ -97,7 +102,6 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   const [selection, setSelection] = useState<readonly AssistantSource[]>([]);
   const [planning, setPlanning] = useState<AssistantIntent | null>(null);
   const [review, setReview] = useState<Review | null>(null);
-  const [includeHistory, setIncludeHistory] = useState(false);
   const history = useAssistantHistory();
   const active =
     selected === undefined
@@ -153,7 +157,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   const prior = promptHistory(active);
   const notes =
     review && review.mode !== "assistant"
-      ? transferNotes(includeHistory ? prior : [], review.excerpts, {
+      ? transferNotes([], review.excerpts, {
           user: gt("You"),
           assistant: gt("Assistant"),
         })
@@ -175,7 +179,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     setPinned(rows);
   }
   function show(next: Pane) {
-    Keyboard.dismiss();
+    dismissKeyboard();
     delivery.setError(null);
     if (next === "sources") {
       setSelection(sources);
@@ -187,20 +191,18 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     if (busy) return;
     if (review) pin(review.excerpts.map((e) => e.source));
     setReview(null);
-    setIncludeHistory(false);
     show("main");
   }
   function reset(id: string | null) {
     setSelected(id);
     clearComposerDraft(draftKey);
     setReview(null);
-    setIncludeHistory(false);
     setPlanning(null);
     pin([]);
     show("main");
   }
   function open(ref: ScopedThreadRef) {
-    Keyboard.dismiss();
+    dismissKeyboard();
     selectDetail({
       name: "Thread",
       params: { environmentId: ref.environmentId, threadId: ref.threadId },
@@ -280,7 +282,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     if (sendDisabled || stillSendable?.() === false) return null;
     const submission = draftMessage(getComposerDraftSnapshot(draftKey));
     if (!submission.text) return null;
-    Keyboard.dismiss();
+    dismissKeyboard();
     if (sources.length) await prepare(sources, "assistant", submission);
     else await ask([], submission);
     return null;
@@ -342,9 +344,6 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     active,
     history,
     review,
-    includeHistory,
-    setIncludeHistory,
-    notes,
     query,
     setQuery,
     selection,

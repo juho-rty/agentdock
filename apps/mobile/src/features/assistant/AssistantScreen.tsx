@@ -2,6 +2,7 @@ import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
+import { useRef } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -25,7 +26,7 @@ import { SourcePicker, AttentionList } from "./AssistantPicker";
 import { AssistantReview } from "./AssistantReview";
 import { removeAssistantConversation } from "./assistantHistory";
 import { sourceKey } from "./assistantRouting";
-import { useAssistantConversation } from "./useAssistantConversation";
+import { dismissKeyboard, useAssistantConversation } from "./useAssistantConversation";
 
 type Model = ReturnType<typeof useAssistantConversation>;
 
@@ -178,12 +179,6 @@ function Assistant({
                 request={state.text.trim()}
                 excerpts={review.excerpts}
                 mode={review.mode}
-                projectTitle={target.kind === "project" ? target.project?.title : undefined}
-                includeHistory={state.includeHistory}
-                toggleHistory={
-                  state.active ? () => state.setIncludeHistory(!state.includeHistory) : undefined
-                }
-                notes={state.notes}
                 labels={data.labels}
                 confirm={() => void state.confirm()}
                 cancel={back}
@@ -207,9 +202,31 @@ function AssistantMain({
 }) {
   const gt = useGT();
   const { busy, active, show, history, environmentId } = state;
+  // Like the thread feed: a tap outside the composer lowers the keyboard, a scroll does not.
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
   return (
     <>
-      <View className="min-h-0 flex-1 px-4">
+      <View
+        className="min-h-0 flex-1 px-4"
+        onTouchStart={(event) => {
+          touchStart.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
+        }}
+        onTouchMove={(event) => {
+          const start = touchStart.current;
+          if (
+            start &&
+            Math.hypot(event.nativeEvent.pageX - start.x, event.nativeEvent.pageY - start.y) > 8
+          )
+            touchStart.current = null;
+        }}
+        onTouchEnd={() => {
+          if (touchStart.current) dismissKeyboard();
+          touchStart.current = null;
+        }}
+        onTouchCancel={() => {
+          touchStart.current = null;
+        }}
+      >
         {active ? (
           <AssistantAnswer session={active} open={state.open} />
         ) : !history.ready ? (

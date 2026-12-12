@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { Pressable, ScrollView, View } from "react-native";
+import { ScrollView, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -10,10 +10,6 @@ export function AssistantReview(props: {
   readonly request: string;
   readonly excerpts: readonly AssistantExcerpt[];
   readonly mode: "assistant" | "agent" | "chat";
-  readonly projectTitle: string | undefined;
-  readonly notes: string;
-  readonly includeHistory: boolean;
-  readonly toggleHistory: (() => void) | undefined;
   readonly labels: Readonly<Record<string, string>>;
   readonly confirm: () => void;
   readonly cancel: () => void;
@@ -41,7 +37,6 @@ export function AssistantReview(props: {
               />
               <Text className="flex-1 font-t3-semibold">
                 {agent ? gt("Start task") : gt("Start chat")}
-                {agent && props.projectTitle ? " · " + props.projectTitle : ""}
               </Text>
             </View>
           ) : null}
@@ -49,39 +44,7 @@ export function AssistantReview(props: {
             {props.request}
           </Text>
         </View>
-        {transfer ? (
-          <>
-            {props.toggleHistory ? (
-              <Pressable
-                onPress={props.toggleHistory}
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: props.includeHistory }}
-                disabled={props.busy}
-                className="min-h-11 flex-row items-center gap-2"
-              >
-                <SymbolView
-                  name={props.includeHistory ? "checkmark.circle.fill" : "circle"}
-                  size={20}
-                  tintColorClassName="accent-icon"
-                />
-                <Text className="flex-1 text-sm">{gt("Include recent Assistant messages")}</Text>
-              </Pressable>
-            ) : null}
-            {props.notes ? (
-              <View className="gap-2">
-                <Text className="font-t3-medium">AgentDock.txt</Text>
-                <Text className="text-sm text-foreground-muted">
-                  {gt(
-                    "These excerpts will be saved in the destination thread and sent to its model.",
-                  )}
-                </Text>
-                <Text selectable className="text-sm leading-5">
-                  {props.notes}
-                </Text>
-              </View>
-            ) : null}
-          </>
-        ) : (
+        {transfer ? null : (
           <>
             <Text className="text-sm leading-5 text-foreground-muted">
               {gt("Only these excerpts will be shared with Sonnet for this reply.")}

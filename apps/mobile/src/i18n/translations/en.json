@@ -1729,8 +1729,6 @@
   "649d1e2534341bbc": "Assistant",
   "a38c25e7b8565f15": "Supervised",
   "28dd3410a8843fed": "Worktree",
-  "77c17fee34e2436e": "Include recent Assistant messages",
-  "e966dcbdfb22cf75": "These excerpts will be saved in the destination thread and sent to its model.",
   "da710e1cbbec95e3": "Only these excerpts will be shared with Sonnet for this reply.",
   "f5114fb9c40fd929": "You",
   "8b4eabdfc58b5fa0": "Edit",

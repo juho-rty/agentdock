@@ -1729,8 +1729,6 @@
   "649d1e2534341bbc": "Assistant",
   "a38c25e7b8565f15": "Supervisé",
   "28dd3410a8843fed": "Worktree",
-  "77c17fee34e2436e": "Inclure les messages récents de l’assistant",
-  "e966dcbdfb22cf75": "Ces extraits seront enregistrés dans le fil de destination et transmis à son modèle.",
   "da710e1cbbec95e3": "Pour cette réponse, seuls ces extraits des conversations sélectionnées seront envoyés à Sonnet.",
   "f5114fb9c40fd929": "Vous",
   "8b4eabdfc58b5fa0": "Modifier",
