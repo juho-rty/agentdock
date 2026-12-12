@@ -919,11 +919,20 @@ it.layer(
       }),
     );
 
-    it.effect("shows Codex usage that answers after three seconds inside the probe budget", () =>
+    it.effect.each(["linux", "win32"] as const)("reads delayed Codex usage on %s", (platform) =>
       Effect.gen(function* () {
         const usageRequested = yield* Deferred.make<void>();
-        const spawner = ChildProcessSpawner.make(() =>
+        const released = yield* Deferred.make<void>();
+        let checkedGroup = false;
+        const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
+            if (command._tag === "StandardCommand" && command.command === "pgrep") {
+              checkedGroup = true;
+              return mockHandle({ stdout: "", stderr: "", code: 1 });
+            }
+            yield* Effect.addFinalizer(() =>
+              Deferred.succeed(released, undefined).pipe(Effect.asVoid),
+            );
             const scope = yield* Effect.scope;
             const output = yield* Queue.unbounded<Uint8Array>();
             const send = (message: unknown) =>
@@ -987,6 +996,7 @@ it.layer(
         );
         const fiber = yield* checkCodexProviderStatus(defaultCodexSettings).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(HostProcess.Platform, platform),
           Effect.forkChild,
         );
         yield* Deferred.await(usageRequested);
@@ -996,6 +1006,8 @@ it.layer(
         assert.strictEqual(status.auth.status, "authenticated");
         assert.isUndefined(status.usageLimits?.unavailable);
         assert.strictEqual(status.usageLimits?.windows[0]?.usedPercent, 42);
+        yield* Deferred.await(released);
+        assert.strictEqual(checkedGroup, platform !== "win32");
       }),
     );
 
