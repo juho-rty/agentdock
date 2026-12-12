@@ -16,6 +16,7 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { stopChildProcessesBeforeExit, stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopQuickAsk from "../quickAsk/DesktopQuickAsk.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
@@ -296,6 +297,38 @@ export const make = DesktopLifecycle.of({
         }).pipe(Effect.withSpan("desktop.lifecycle.activate")),
       );
     });
+    const quickAsk = yield* Effect.serviceOption(DesktopQuickAsk.DesktopQuickAsk);
+    if (environment.platform === "win32" && Option.isSome(quickAsk)) {
+      const state = yield* DesktopState.DesktopState;
+      const settings = yield* Effect.serviceOption(DesktopAppSettings.DesktopAppSettings);
+      const tray = quickAsk.value;
+      const runSync = Effect.runSyncWith(context);
+      yield* electronApp.on(
+        "browser-window-created",
+        (_event: Electron.Event, window: Electron.BrowserWindow) => {
+          window.on("close", (event) => {
+            if (quit.phase !== "running" || Ref.getUnsafe(state.quitting)) return;
+            const main = runSync(electronWindow.main);
+            if (Option.isNone(main) || main.value !== window) return;
+            // Keep the renderer and remote sessions alive. A failed tray must leave a
+            // visible way back to the app, even if Windows Explorer is still starting.
+            if (runSync(tray.hasTray)) {
+              event.preventDefault();
+              window.hide();
+              void runEffect(tray.notifyRunningInBackground);
+            } else if (Option.isSome(settings) && runSync(settings.value.get).trayEnabled) {
+              event.preventDefault();
+              window.minimize();
+              void runEffect(
+                logLifecycleInfo("minimized to taskbar while restoring the system tray").pipe(
+                  Effect.andThen(tray.configure),
+                ),
+              );
+            }
+          });
+        },
+      );
+    }
     yield* electronApp.on("window-all-closed", () => {
       void runEffect(
         Effect.gen(function* () {
@@ -304,7 +337,6 @@ export const make = DesktopLifecycle.of({
           if (environment.platform === "darwin" || (yield* Ref.get(state.quitting))) {
             return;
           }
-          const quickAsk = yield* Effect.serviceOption(DesktopQuickAsk.DesktopQuickAsk);
           if (
             Option.isSome(quickAsk) &&
             quickAsk.value.hasTray !== undefined &&

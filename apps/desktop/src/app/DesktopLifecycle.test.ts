@@ -16,6 +16,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopQuickAsk from "../quickAsk/DesktopQuickAsk.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
@@ -69,10 +70,15 @@ const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
   onUpdated: () => Effect.void,
 });
 
-function layerElectronWindow(destroyAll: Effect.Effect<void> = Effect.void) {
+function layerElectronWindow(
+  destroyAll: Effect.Effect<void> = Effect.void,
+  main: Effect.Effect<Option.Option<Electron.BrowserWindow>> = Effect.die(
+    "unexpected main window read",
+  ),
+) {
   return Layer.succeed(ElectronWindow.ElectronWindow, {
     create: () => Effect.die("unexpected window creation"),
-    main: Effect.die("unexpected main window read"),
+    main,
     currentMainOrFirst: Effect.die("unexpected current window read"),
     focusedMainOrFirst: Effect.die("unexpected focused window read"),
     setMain: () => Effect.void,
@@ -359,6 +365,87 @@ describe("DesktopLifecycle", () => {
           appListeners.get("activate")?.();
 
           assert.equal(activationCount, 0);
+        }),
+      ).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("keeps the Windows host alive on main close even when its configured tray failed", () =>
+    Effect.gen(function* () {
+      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const actions: string[] = [];
+      const makeWindow = () => {
+        let close: ((event: Electron.Event) => void) | undefined;
+        const window = {
+          on: (name: string, listener: (event: Electron.Event) => void) => {
+            if (name === "close") close = listener;
+          },
+          hide: () => actions.push("hide"),
+          minimize: () => actions.push("minimize"),
+        } as unknown as Electron.BrowserWindow;
+        return {
+          window,
+          requestClose: () => {
+            let prevented = false;
+            close?.({
+              preventDefault: () => {
+                prevented = true;
+              },
+            } as Electron.Event);
+            if (!prevented) actions.push("close");
+          },
+        };
+      };
+      const main = makeWindow();
+      const popover = makeWindow();
+      const recovered = yield* Deferred.make<void>();
+      let trayAvailable = false;
+      const layer = Layer.mergeAll(
+        DesktopLifecycle.layer,
+        layerElectronApp(appListeners),
+        layerElectronTheme,
+        layerElectronWindow(Effect.void, Effect.succeedSome(main.window)),
+        layerDesktopWindow(),
+        Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          platform: "win32",
+          isDevelopment: false,
+          appImagePath: Option.none(),
+        } as DesktopEnvironment.DesktopEnvironment["Service"]),
+        Layer.succeed(DesktopQuickAsk.DesktopQuickAsk, {
+          hasTray: Effect.sync(() => trayAvailable),
+          notifyRunningInBackground: Effect.void,
+          configure: Effect.sync(() => {
+            trayAvailable = true;
+          }).pipe(Effect.andThen(Deferred.succeed(recovered, undefined)), Effect.asVoid),
+        } as DesktopQuickAsk.DesktopQuickAsk["Service"]),
+        DesktopAppSettings.layerTest(),
+        DesktopShutdown.layer,
+        DesktopState.layer,
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          const state = yield* DesktopState.DesktopState;
+          yield* lifecycle.register;
+          const created = appListeners.get("browser-window-created");
+          created?.({}, main.window);
+          created?.({}, popover.window);
+          popover.requestClose();
+          main.requestClose();
+          assert.deepEqual(actions.splice(0), ["close", "minimize"]);
+          yield* Deferred.await(recovered);
+          main.requestClose();
+          assert.deepEqual(actions.splice(0), ["hide"]);
+          trayAvailable = false;
+          yield* settings.setTrayEnabled(false);
+          main.requestClose();
+          assert.deepEqual(actions.splice(0), ["close"]);
+          yield* settings.setTrayEnabled(true);
+          trayAvailable = true;
+          yield* Ref.set(state.quitting, true);
+          main.requestClose();
+          assert.deepEqual(actions, ["close"]);
         }),
       ).pipe(Effect.provide(layer));
     }),

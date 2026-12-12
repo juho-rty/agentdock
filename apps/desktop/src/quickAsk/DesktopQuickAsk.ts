@@ -166,7 +166,7 @@ const make = Effect.gen(function* () {
     popover.setBounds({ ...position, width: QUICK_ASK_WIDTH, height: Math.round(height) });
   };
 
-  // Closing the last app window must still quit on Windows and Linux; a hidden popover would keep the app alive.
+  // A hidden popover must not keep an otherwise closed desktop session alive.
   const watchMain = Effect.gen(function* () {
     if (isMac) return;
     const main = yield* electronWindow.main;
