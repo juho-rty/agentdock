@@ -110,7 +110,7 @@ function persist(write: () => Promise<unknown>) {
 export function saveAssistantTurn(
   host: Pick<Conversation, "environmentId" | "instanceId" | "model">,
   conversation: Conversation | null,
-  turn: Omit<AssistantTurn, "id">,
+  turn: Omit<AssistantTurn, "id"> & { readonly id?: string },
 ): Conversation {
   const current = conversation && state.conversations.find((c) => c.id === conversation.id);
   const next: Conversation = {
@@ -119,7 +119,7 @@ export function saveAssistantTurn(
     instanceId: host.instanceId,
     model: host.model,
     updatedAt: Date.now(),
-    turns: [...(current?.turns ?? []), { ...turn, id: uuidv4() }],
+    turns: [...(current?.turns ?? []), { ...turn, id: turn.id ?? uuidv4() }],
   };
   publish({
     ...state,

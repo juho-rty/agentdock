@@ -66,6 +66,7 @@ const ports = vi.hoisted(() => ({
   terms: [] as string[],
   preview: vi.fn(),
   open: vi.fn(),
+  cleanup: vi.fn(),
   getShell: (threadId: string): ReturnType<typeof makeThreadShellFixture> | null => {
     void threadId;
     return null;
@@ -93,6 +94,7 @@ vi.mock("react-native", () => ({
   Pressable: Action,
   ScrollView: Box,
   View: Box,
+  Platform: { OS: "ios" },
   Keyboard: { dismiss: () => {} },
 }));
 vi.mock("@legendapp/list/react-native", () => ({
@@ -200,6 +202,9 @@ vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: () => true }))
 vi.mock("../files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
 }));
+vi.mock("../threads/thread-work-log", () => ({
+  ShimmeringWorkContent: ({ label }: { label: string }) => <span>{label}</span>,
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ isFocused: () => ports.focused }),
 }));
@@ -265,7 +270,16 @@ vi.mock("../../lib/commandMetadata", () => ({
   }),
 }));
 vi.mock("../../state/workspace", () => ({
-  useWorkspaceEnvironments: () => ports.envs,
+  useWorkspaceEnvironments: () =>
+    useSyncExternalStore(
+      (listener) => {
+        ports.configListeners.add(listener);
+        return () => {
+          ports.configListeners.delete(listener);
+        };
+      },
+      () => ports.envs,
+    ),
   workspaceConnections: { environmentsAtom: () => ports.envs },
 }));
 vi.mock("../../state/atom-registry", () => ({
@@ -423,6 +437,14 @@ vi.mock("../../state/use-composer-drafts", () => ({
   getComposerDraftSnapshot: () => ports.draft,
   setComposerDraftText: (_: string, text: string) => changeDraft({ ...ports.draft, text }),
   clearComposerDraft: () => changeDraft({ text: "", attachments: [] }),
+  clearComposerDraftContent: () => changeDraft({ text: "", attachments: [] }),
+  mergeComposerDraftContent: async (_: string, content: TestDraft) =>
+    changeDraft({
+      text: [ports.draft.text, content.text].filter(Boolean).join("\n\n"),
+      attachments: [...ports.draft.attachments, ...content.attachments],
+      ...(content.context ? { context: content.context } : {}),
+    }),
+  scheduleUnusedComposerAttachmentCleanup: ports.cleanup,
   removeComposerDraftAttachment: vi.fn(),
   useComposerDraft: () =>
     useSyncExternalStore(
@@ -482,6 +504,7 @@ async function setup(contextual = false, restore = false) {
   ports.needsApproval = false;
   ports.focused = true;
   ports.open.mockReset();
+  ports.cleanup.mockReset();
   ports.reply.mockReset().mockResolvedValue(response("answer", "Fixture answer"));
   ports.enabled = true;
   ports.tabActive = true;
@@ -583,12 +606,14 @@ async function setup(contextual = false, restore = false) {
   };
 }
 
-it("keeps ordinary exchanges exclusively in the Assistant across remounts with no mode picker or extra instructions", async () => {
+it("shows a sent message as a bubble at once and keeps exchanges in the Assistant across remounts", async () => {
   {
     using app = await setup();
     expect(app.container.textContent).not.toMatch(
-      /Claude Sonnet|Laptop|Acme|Auto|Agent|Chat|Project|Computer|Model/,
+      /Claude Sonnet|Laptop|Acme|Auto|Agent|Chat|Project|Computer|Model|Reference/,
     );
+    let answer!: (value: unknown) => void;
+    ports.reply.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     app.type("How do I get started?");
     await app.tap("Send", true);
     expect(ports.reply).toHaveBeenCalledTimes(1);
@@ -596,7 +621,14 @@ it("keeps ordinary exchanges exclusively in the Assistant across remounts with n
       environmentId: "mac",
       input: { ...ports.model, request: "How do I get started?", history: [], sources: [] },
     });
+    // Sent: the composer is empty and the request waits in the conversation.
+    expect(ports.draft.text).toBe("");
+    expect(app.container.textContent).toContain("How do I get started?");
+    expect(app.container.textContent).toContain("Thinking");
+    expect(app.container.textContent).not.toContain("How can I help?");
+    await act(async () => answer(response("answer", "Fixture answer")));
     expect(app.container.textContent).toContain("Fixture answer");
+    expect(app.container.textContent).not.toContain("Thinking");
     app.type("Say it again");
     await app.tap("Send");
     expect(ports.reply.mock.calls.at(-1)?.[0].input.history).toEqual([
@@ -619,21 +651,23 @@ it("keeps ordinary exchanges exclusively in the Assistant across remounts with n
 });
 
 it.each([
-  ["agent", "Start task", "app", "Open Agent task"],
-  ["chat", "Start chat", "chats", "Open chat"],
+  ["agent", "Start task", "app", "Open Agent task", "Start this as an Agent task?"],
+  ["chat", "Start chat", "chats", "Open chat", "Start this as a separate chat?"],
 ])(
-  "only creates one %s thread after confirmation and sends just the current request",
-  async (action, start, project, link) => {
+  "asks in the conversation before creating one %s thread and sends just the current request",
+  async (action, start, project, link, question) => {
     using app = await setup();
     app.type("Keep this between us.");
     await app.tap("Send");
     ports.reply.mockResolvedValue(response(action, "Leaked result", "unsafe text"));
     app.type("Acme request");
     await app.tap("Send");
-    expect(app.container.textContent).toContain("Review and send");
-    expect(app.container.textContent).not.toMatch(/Leaked|unsafe|Keep this/);
+    expect(app.container.textContent).toContain(question);
+    expect(app.container.textContent).not.toMatch(/Leaked|unsafe|Review and send/);
     expect(ports.messages).toHaveLength(0);
     await app.tap("Edit");
+    expect(ports.draft.text).toBe("Acme request");
+    expect(app.container.textContent).not.toContain(question);
     expect(ports.messages).toHaveLength(0);
     await app.tap("Send");
     await app.tap(start, true);
@@ -659,15 +693,16 @@ it.each([
   },
 );
 
-it("hands off only the request, with no project or history choice on the review", async () => {
+it("hands off only the request, with no project, history or reference choice", async () => {
   using app = await setup();
   app.type("Our project needs dark mode");
   await app.tap("Send");
   ports.reply.mockResolvedValue(response("agent"));
   app.type("Do it in Acme");
   await app.tap("Send");
-  expect(app.container.textContent).toContain("Review and send");
-  expect(app.container.textContent).not.toMatch(/Include recent|Acme ·|· Acme|AgentDock\.txt/);
+  expect(app.container.textContent).not.toMatch(
+    /Include recent|Acme ·|· Acme|AgentDock\.txt|Remove reference/,
+  );
   await app.tap("Start task");
   expect(ports.attachment).not.toHaveBeenCalled();
   const message = ports.messages[0]!;
@@ -675,14 +710,12 @@ it("hands off only the request, with no project or history choice on the review"
   expect(message.attachments).toHaveLength(0);
 });
 
-it("previews references before Sonnet, without creating threads or saving raw excerpts in local messages", async () => {
+it("answers about the thread it was opened from in one step without saving raw excerpts", async () => {
   using app = await setup(true);
-  app.type("Summarize these");
+  expect(app.container.textContent).toContain("Atlas notes");
+  app.type("Summarize this");
   await app.tap("Send");
   expect(ports.preview).toHaveBeenCalledTimes(1);
-  expect(ports.reply).not.toHaveBeenCalled();
-  expect(app.container.textContent).toContain("Blue plan");
-  await app.tap("Send", true);
   expect(ports.reply).toHaveBeenCalledTimes(1);
   expect(ports.reply.mock.calls[0]?.[0].input.sources).toEqual([
     {
@@ -691,6 +724,7 @@ it("previews references before Sonnet, without creating threads or saving raw ex
       messages: [{ role: "assistant", text: "Blue plan" }],
     },
   ]);
+  expect(app.container.textContent).toContain("Fixture answer");
   expect(JSON.stringify([...ports.saved.values()])).not.toContain("Blue plan");
   expect(ports.messages).toEqual([]);
   await app.tap("Atlas notes");
@@ -700,6 +734,42 @@ it("previews references before Sonnet, without creating threads or saving raw ex
   });
 });
 
+it("looks up recent conversations by itself and answers from them, with no chips or review", async () => {
+  using app = await setup();
+  ports.reply
+    .mockResolvedValueOnce(response("recent"))
+    .mockResolvedValueOnce(response("answer", "Recap"));
+  app.type("What did I work on lately?");
+  await app.tap("Send");
+  expect(ports.preview).toHaveBeenCalledTimes(1);
+  expect(ports.reply).toHaveBeenCalledTimes(2);
+  expect(ports.reply.mock.calls[1]?.[0].input).toMatchObject({
+    request: "What did I work on lately?",
+    sources: [{ title: "Atlas notes", messages: [{ role: "assistant", text: "Blue plan" }] }],
+  });
+  expect(app.container.textContent).toContain("Recap");
+  expect(app.container.textContent).toContain("Atlas notes");
+  expect(app.container.textContent).not.toMatch(/Remove reference|could not|Searching/);
+  expect(ports.messages).toEqual([]);
+});
+
+it("answers the suggestions directly, without routing or a reference step", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValue(response("answer", "Briefing"));
+  await app.tap("Recent briefing");
+  expect(ports.reply).toHaveBeenCalledTimes(1);
+  expect(ports.reply.mock.calls[0]?.[0].input).toMatchObject({
+    request: "Summarize my recent conversations and list the next steps.",
+    sources: [{ title: "Atlas notes" }],
+  });
+  expect(app.container.textContent).toContain("Briefing");
+  await app.tap("New conversation");
+  await app.tap("Needs my attention");
+  // Nothing waits for input, so no conversation is shared and nothing is asked.
+  expect(ports.reply).toHaveBeenCalledTimes(1);
+  expect(app.container.textContent).toContain("No conversations are waiting for your input.");
+});
+
 it("only searches after Send and rechecks source access before copying a result", async () => {
   using app = await setup();
   ports.reply.mockResolvedValue(response("agent_search", "", "Atlas"));
@@ -707,11 +777,12 @@ it("only searches after Send and rechecks source access before copying a result"
   expect(ports.terms).toEqual([]);
   await app.tap("Send");
   expect(ports.terms).toContain("atlas");
+  expect(app.container.textContent).toContain("Start this as an Agent task?");
   ports.permissionForSource = false;
   await app.tap("Start task");
   expect(ports.attachment).not.toHaveBeenCalled();
   expect(ports.messages).toEqual([]);
-  expect(app.container.textContent).toContain("could not be read");
+  expect(app.container.textContent).toContain("Could not read your conversations");
 });
 
 it("does not silently fall back to an ordinary Chat, an old server or another model", async () => {
@@ -732,18 +803,58 @@ it("does not silently fall back to an ordinary Chat, an old server or another mo
   ports.reply.mockResolvedValue({ _tag: "Failure", error: "hidden internal details" });
   await app.tap("Send");
   expect(app.container.textContent).not.toContain("hidden internal details");
+  expect(app.container.textContent).toContain("Could not send the message");
+  // The unanswered message goes back to the composer instead of a dead bubble.
   expect(app.container.querySelector("input")?.value).toBe("Draft");
+  expect(app.container.textContent).not.toContain("Thinking");
   expect(ports.messages).toEqual([]);
   expect(ports.openChat).not.toHaveBeenCalled();
 });
 
-it("cannot send from a hidden workspace tab or after permissions change during review", async () => {
+it("names the conversation's computer while it reconnects or is offline", async () => {
+  const envs = ports.envs;
+  const laptop = (connectionState: string) => {
+    ports.envs = envs.map((env) =>
+      env.environmentId === "mac" ? { ...env, connectionState } : env,
+    );
+  };
+  try {
+    using app = await setup();
+    app.type("Hello");
+    await app.tap("Send");
+    expect(app.container.textContent).toContain("Fixture answer");
+    const send = () => app.container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
+    // A short reconnect, such as on returning to the app, is a quiet status and not an error.
+    laptop("reconnecting");
+    await app.refresh();
+    expect(app.container.textContent).toContain("Connecting to Laptop…");
+    expect(app.container.textContent).not.toMatch(/offline|Connect a computer/);
+    expect(send().disabled).toBe(true);
+    laptop("offline");
+    await app.refresh();
+    expect(app.container.textContent).toContain("Laptop is offline. Try again when it reconnects.");
+    expect(app.container.textContent).not.toContain("Connecting to");
+    // The conversation never moves to the other connected computer.
+    app.type("Still there?");
+    expect(send().disabled).toBe(true);
+    laptop("connected");
+    await app.refresh();
+    expect(app.container.textContent).not.toMatch(/offline|Connecting to/);
+    await app.tap("Send");
+    expect(ports.reply.mock.calls.at(-1)?.[0].environmentId).toBe("mac");
+  } finally {
+    ports.envs = envs;
+  }
+});
+
+it("cannot send from a hidden workspace tab or after permissions change before starting", async () => {
   using app = await setup();
   ports.reply.mockResolvedValue(response("agent"));
   app.type("Fix Acme");
   ports.tabActive = false;
   await app.tap("Send");
   expect(ports.reply).not.toHaveBeenCalled();
+  expect(ports.draft.text).toBe("Fix Acme");
   ports.tabActive = true;
   await app.tap("Send");
   ports.permission = false;
@@ -785,6 +896,10 @@ it("sends a photo and document on submission, storing only their names with the 
     },
   });
   expect(ports.draft.attachments).toHaveLength(0);
+  expect(ports.cleanup).toHaveBeenCalledWith([
+    expect.objectContaining({ id: "photo" }),
+    expect.objectContaining({ id: "document" }),
+  ]);
   expect(ports.messages).toEqual([]);
   expect(app.container.textContent).toContain("beach.jpg");
   expect(app.container.textContent).toContain("plan.txt");
@@ -804,6 +919,7 @@ it("keeps an attachment-only draft on an old server or a failure and can retry i
   await app.tap("Send");
   expect(ports.draft.attachments).toHaveLength(1);
   expect(app.container.textContent).not.toContain("not for display");
+  expect(ports.cleanup).not.toHaveBeenCalled();
   await app.tap("Send");
   expect(ports.reply.mock.calls.at(-1)?.[0].input.request).toBe("");
   expect(ports.draft.attachments).toHaveLength(0);

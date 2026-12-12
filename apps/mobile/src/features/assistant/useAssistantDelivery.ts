@@ -141,7 +141,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     "Claude Sonnet is unavailable on this computer. Check its sign-in and model settings.",
   );
   const unavailable = gt("Check the connection and permissions, then try again.");
-  const invalidSource = gt("A conversation could not be read. Remove it or try again.");
+  const invalidSource = gt("Could not read your conversations. Try again.");
   const failed = gt("Could not send the message. Try again.");
   const ready =
     target?.kind !== "project" || (defaults.defaultWorkspaceModeSettled && !checkout.isPending);
@@ -178,20 +178,23 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     return true;
   }
 
+  // Skips a conversation that is offline, hidden or empty; fails only when none can be read.
   function read(sources: readonly AssistantSource[]) {
     return run(async () => {
       const excerpts: AssistantExcerpt[] = [];
       for (const source of sources) {
-        if (!focused() || !canRead(source)) return setError(invalidSource);
+        if (!focused()) return;
+        if (!canRead(source)) continue;
         const result = await preview({
           environmentId: source.environmentId,
           input: { threadId: source.id },
         });
         const excerpt = result._tag === "Success" ? readExcerpt(source, result.value) : null;
-        if (!excerpt || !canRead(source)) return setError(invalidSource);
-        excerpts.push(excerpt);
+        if (excerpt && canRead(source)) excerpts.push(excerpt);
       }
-      if (focused()) return excerpts;
+      if (!focused()) return;
+      if (!excerpts.length) return setError(invalidSource);
+      return excerpts;
     });
   }
 

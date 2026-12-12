@@ -73,6 +73,16 @@ export function useAssistantCatalog(
     () => Object.fromEntries(connected.map((e) => [e.environmentId, e.environmentLabel])),
     [connected],
   );
+  // Every enabled computer, so a pinned one that dropped can be named.
+  const computers = useMemo(
+    () =>
+      new Map(
+        environments
+          .filter((e) => e.isEnabled)
+          .map((e) => [e.environmentId, { label: e.environmentLabel, phase: e.connectionState }]),
+      ),
+    [environments],
+  );
   const projects = useProjects();
   const configs = useServerConfigs();
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
@@ -165,6 +175,7 @@ export function useAssistantCatalog(
   return {
     catalog,
     configs,
+    computers,
     matches,
     destinations,
     labels,
