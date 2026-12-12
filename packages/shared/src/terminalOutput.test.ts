@@ -5,6 +5,7 @@ import {
   EMPTY_TERMINAL_OUTPUT,
   normalizeTerminalOutput,
   TERMINAL_PALETTES,
+  terminalOutputCollapseRedraws,
   terminalOutputPlainText,
   terminalOutputResumeText,
   terminalOutputSpans,
@@ -18,6 +19,16 @@ function feed(chunks: ReadonlyArray<string>, maxChars?: number): TerminalOutputS
     EMPTY_TERMINAL_OUTPUT,
   );
 }
+
+describe("terminalOutputCollapseRedraws", () => {
+  it.each([["12345\r进度", "进度5"]])(
+    "uses terminal columns for a saved redraw: %j",
+    (input, expected) => {
+      expect(terminalOutputCollapseRedraws(input)).toBe(expected);
+      expect(terminalOutputPlainText(feed([input]).text)).toBe(expected);
+    },
+  );
+});
 
 describe("appendTerminalOutput", () => {
   it("keeps only the latest frame of a carriage-return progress bar", () => {
