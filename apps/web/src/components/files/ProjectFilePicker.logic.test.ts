@@ -1,6 +1,6 @@
 import { assert, describe, it } from "vite-plus/test";
 
-import { getProjectFilePickerMatches } from "./ProjectFilePicker.logic";
+import { getProjectFilePickerMatches, groupMatchRanges } from "./ProjectFilePicker.logic";
 
 function pathsForQuery(entries: Parameters<typeof getProjectFilePickerMatches>[0], query: string) {
   return getProjectFilePickerMatches(entries, query).map(({ name, path }) => ({ name, path }));
@@ -36,5 +36,32 @@ describe("getProjectFilePickerMatches", () => {
         ?.pathMatchIndices,
       [0, 1, 2],
     );
+  });
+
+  it("highlights each whole Korean syllable across both macOS and composed spellings", () => {
+    for (const [file, query] of [
+      ["NFD", "NFC"],
+      ["NFC", "NFD"],
+    ] as const) {
+      const name = "시안".normalize(file);
+      const path = "연구/".normalize(file) + name + ".pdf";
+      const result = getProjectFilePickerMatches(
+        [{ kind: "file", path }],
+        "시안".normalize(query),
+      )[0];
+      const indices = Array.from({ length: name.length }, (_, index) => index);
+      assert.deepEqual(groupMatchRanges(result?.nameMatchIndices ?? []), [[0, name.length]]);
+      assert.deepEqual(result, {
+        path,
+        name: name + ".pdf",
+        nameMatchIndices: indices,
+        pathMatchIndices: indices.map((index) => index + path.indexOf(name)),
+      });
+    }
+  });
+
+  it("highlights one complete emoji after a lowercase expansion and another emoji", () => {
+    const result = getProjectFilePickerMatches([{ kind: "file", path: "a/İ-📁-🔥.txt" }], "🔥")[0];
+    assert.deepEqual(result?.nameMatchIndices, [5, 6]);
   });
 });

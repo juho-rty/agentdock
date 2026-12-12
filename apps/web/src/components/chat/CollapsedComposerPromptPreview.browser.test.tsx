@@ -2,6 +2,7 @@ import "~/index.css";
 
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { expect, it } from "vite-plus/test";
 
 import { formatInlineContextReference } from "~/lib/composerContextReferences";
@@ -97,4 +98,20 @@ it("leaves unknown skills as the text the user typed", async () => {
 
   expect(container.querySelector('[data-slot="context-chip"]')).toBeNull();
   expect(container.textContent).toBe("run $missing now");
+});
+
+it("shows the composed Korean file label for a decomposed macOS path", async () => {
+  const path = "연구/시안.pdf".normalize("NFD");
+  await using screen = await render(
+    <CollapsedComposerPromptPreview
+      prompt={`${serializeComposerFileLink(path)} please`}
+      skills={[]}
+      contextRecords={EMPTY_COMPOSER_CONTEXT_RECORDS}
+      theme="light"
+    />,
+    { router: false },
+  );
+  expect(screen.container.querySelector('[data-slot="context-chip"]')?.textContent).toBe(
+    "시안.pdf",
+  );
 });
