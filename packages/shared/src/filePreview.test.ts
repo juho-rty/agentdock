@@ -178,6 +178,8 @@ describe("attachment preview classification", () => {
     ["download", "text/rtf", "rtf"],
     ["analysis.IPYNB", "application/json", "ipynb"],
     ["clip.weba", "", "audio"],
+    ["report.CSV", "application/vnd.ms-excel", "text"],
+    ["report.xls", "application/vnd.ms-excel", "unsupported"],
     ["image.bmp", "application/octet-stream", "image"],
     ["photo.heic", "application/octet-stream", "image"],
     ["scan.tiff", "application/octet-stream", "image"],
@@ -194,6 +196,46 @@ describe("attachment preview classification", () => {
   it("rejects binary and invalid UTF-8 data", () => {
     expect(() => decodeFilePreviewText(new Uint8Array([65, 0, 66]))).toThrow("binary");
     expect(() => decodeFilePreviewText(new Uint8Array([255]))).toThrow("UTF-8");
+  });
+  it("decodes a GBK source file instead of rejecting it", () => {
+    const gbk = new Uint8Array([
+      0x2f, 0x2f, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0xd7, 0xa2, 0xca, 0xcd, 0x0a, 0x69, 0x6e, 0x74,
+      0x20, 0x61, 0x20, 0x3d, 0x20, 0x31, 0x3b, 0x0a,
+    ]);
+    expect(decodeFilePreviewText(gbk)).toEqual({
+      text: "// 中文注释\nint a = 1;\n",
+      truncated: false,
+    });
+    // Every byte pair here is also a Hangul syllable in CP949.
+    const hello = [0xc4, 0xe3, 0xba, 0xc3];
+    expect(decodeFilePreviewText(new Uint8Array(hello)).text).toBe("你好");
+    expect(
+      decodeFilePreviewText(new Uint8Array([...hello, ...hello, ...hello, ...hello])).text,
+    ).toBe("你好你好你好你好");
+  });
+  it("does not show a CP949/EUC-KR file as GB18030 Chinese mojibake", () => {
+    // "배정번호,건조 1존 OP\n102410,75.6648\n" encoded as CP949
+    const cp949 = new Uint8Array([
+      0xb9, 0xe8, 0xc1, 0xa4, 0xb9, 0xf8, 0xc8, 0xa3, 0x2c, 0xb0, 0xc7, 0xc1, 0xb6, 0x20, 0x31,
+      0xc1, 0xb8, 0x20, 0x4f, 0x50, 0x0a, 0x31, 0x30, 0x32, 0x34, 0x31, 0x30, 0x2c, 0x37, 0x35,
+      0x2e, 0x36, 0x36, 0x34, 0x38, 0x0a,
+    ]);
+    expect(decodeFilePreviewText(cp949).text).toBe("배정번호,건조 1존 OP\n102410,75.6648\n");
+    expect(decodeFilePreviewText(cp949.subarray(4, 21)).text).toBe("번호,건조 1존 OP\n");
+    expect(decodeFilePreviewText(cp949.subarray(0, 8)).text).toBe("배정번호");
+    // Common Korean words whose syllables alone must not read as Chinese.
+    for (const [text, bytes] of [
+      ["안녕하세요", [0xbe, 0xc8, 0xb3, 0xe7, 0xc7, 0xcf, 0xbc, 0xbc, 0xbf, 0xe4]],
+      ["괜찮습니다", [0xb1, 0xa6, 0xc2, 0xfa, 0xbd, 0xc0, 0xb4, 0xcf, 0xb4, 0xd9]],
+      ["쉽습니다", [0xbd, 0xb1, 0xbd, 0xc0, 0xb4, 0xcf, 0xb4, 0xd9]],
+    ] as const) {
+      expect(decodeFilePreviewText(new Uint8Array(bytes)).text).toBe(text);
+    }
+  });
+  it("still prefers UTF-8 when the bytes are valid UTF-8", () => {
+    expect(decodeFilePreviewText(new TextEncoder().encode("// 中文注释\n")).text).toBe(
+      "// 中文注释\n",
+    );
   });
   it.each(["doc", "xls", "ppt", "7z", "rar"])(
     "retains the binary fallback for %s, which opencode does not render",

@@ -3,6 +3,9 @@ import { filePreviewDelimiter, parseDelimitedPreview } from "./delimitedPreview.
 
 describe("delimited file previews", () => {
   it("falls back to the file name under generic MIME types", () => {
+    const mimeType = "application/vnd.ms-excel";
+    expect(filePreviewDelimiter({ name: "report.csv", mimeType })).toBe(",");
+    expect(filePreviewDelimiter({ name: "report.xls", mimeType })).toBeNull();
     expect(filePreviewDelimiter({ name: "a.csv", mimeType: "binary/octet-stream" })).toBe(",");
     expect(filePreviewDelimiter({ name: "a.tsv", mimeType: "application/unknown" })).toBe("\t");
   });
