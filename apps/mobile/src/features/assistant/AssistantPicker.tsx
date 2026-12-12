@@ -17,12 +17,10 @@ export function SourcePicker(props: {
   readonly sources: readonly AssistantSource[];
   readonly selected: readonly AssistantSource[];
   readonly labels: Readonly<Record<string, string>>;
-  readonly onChange: (sources: readonly AssistantSource[] | null) => void;
+  readonly onChange: (sources: readonly AssistantSource[]) => void;
   readonly open: (ref: ScopedThreadRef) => void;
   readonly pending: boolean;
   readonly failed: boolean;
-  readonly automatic: boolean;
-  readonly skip: (() => void) | undefined;
 }) {
   const gt = useGT();
   const keys = new Set(props.selected.map(sourceKey));
@@ -38,20 +36,7 @@ export function SourcePicker(props: {
         autoCorrect={false}
       />
       <View className="flex-row items-center gap-3">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: props.automatic }}
-          onPress={() => props.onChange(null)}
-          className="min-h-11 flex-row items-center gap-1.5"
-        >
-          <SymbolView
-            name={props.automatic ? "checkmark.circle.fill" : "circle"}
-            size={17}
-            tintColorClassName="accent-icon"
-          />
-          <Text className="text-sm font-t3-medium">{gt("Auto")}</Text>
-        </Pressable>
-        <Text className="flex-1 text-center text-xs text-foreground-muted">
+        <Text className="flex-1 text-xs text-foreground-muted">
           {keys.size} / {MAX_SOURCES}
         </Text>
         <Pressable
@@ -62,13 +47,6 @@ export function SourcePicker(props: {
           <Text className="text-sm font-t3-medium">{gt("Clear")}</Text>
         </Pressable>
       </View>
-      {props.skip ? (
-        <ControlPill
-          variant="pill"
-          label={gt("Continue without references")}
-          onPress={props.skip}
-        />
-      ) : null}
       {props.pending || props.failed ? (
         <Text className="text-xs text-foreground-muted">
           {props.pending ? gt("Searching…") : gt("Some conversations could not be searched.")}
@@ -188,11 +166,13 @@ export function DestinationPicker(props: {
           >
             <SymbolView
               name={
-                item.kind === "chat"
-                  ? "text.bubble"
-                  : item.kind === "scratch"
-                    ? "square.and.pencil"
-                    : "folder"
+                item.kind === "assistant"
+                  ? "desktopcomputer"
+                  : item.kind === "chat"
+                    ? "text.bubble"
+                    : item.kind === "scratch"
+                      ? "square.and.pencil"
+                      : "folder"
               }
               size={19}
               tintColorClassName="accent-icon-muted"

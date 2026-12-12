@@ -1,5 +1,8 @@
 // Context tags are runtime singletons; drivers need multiple instances.
 import type {
+  AssistantReply,
+  AssistantRequest,
+  TextGenerationError,
   ProviderConsumeResetCreditOutcome,
   AcpRegistryListSessionsResult,
   AcpRegistryListProvidersResult,
@@ -63,6 +66,9 @@ export interface ProviderInstance {
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
   readonly textGeneration: ProviderTextGeneration;
+  readonly answerAssistant?: (
+    input: AssistantRequest,
+  ) => Effect.Effect<AssistantReply, TextGenerationError>;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {
     readonly listSessions: (input: {

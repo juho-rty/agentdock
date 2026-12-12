@@ -22,7 +22,7 @@ import { sourceKey, rankSources, type AssistantSource } from "./assistantRouting
 
 export interface Destination {
   readonly environmentId: EnvironmentId;
-  readonly kind: "chat" | "scratch" | "project";
+  readonly kind: "assistant" | "chat" | "scratch" | "project";
   readonly label: string;
   readonly project: EnvironmentProject | null;
 }
@@ -84,6 +84,7 @@ export function useAssistantCatalog(
     for (const env of connected) {
       const { environmentId, environmentLabel } = env;
       if (!writable.has(environmentId) || !readable.has(environmentId)) continue;
+      result.push({ kind: "assistant", environmentId, label: environmentLabel, project: null });
       const available = projects.filter(
         (p) => p.environmentId === environmentId && p.archivedAt == null,
       );
@@ -163,6 +164,7 @@ export function useAssistantCatalog(
 
   return {
     catalog,
+    configs,
     matches,
     destinations,
     labels,

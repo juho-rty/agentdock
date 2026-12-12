@@ -97,6 +97,9 @@ describe("opening a workspace tab", () => {
   it("opens the remembered page beside the list with columns, and the list without", () => {
     const state = { routes: [home, thread] };
     const selections = { threads: thread.params, pullRequests: pullRequest.params };
+    expect(names(workspaceTabNavigationState(state, "assistant", selections, columns))).toEqual([
+      "Home",
+    ]);
     expect(names(workspaceTabNavigationState(state, "pullRequests", selections, columns))).toEqual([
       "Home",
       "PullRequest",

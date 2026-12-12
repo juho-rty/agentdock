@@ -1,17 +1,16 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
   isQueuedThreadCreationSendable,
 } from "../../state/thread-outbox-model";
-import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildAssistantDelivery } from "./assistantDelivery";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("app");
-const model = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
+const model = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
 const createdAt = "2026-10-01T12:00:00.000Z";
 const project: EnvironmentProject = {
   environmentId,
@@ -29,17 +28,14 @@ const input: Parameters<typeof buildAssistantDelivery>[0] = {
   mode: "agent",
   project,
   target: { kind: "project", environmentId, project, label: "App" },
-  resume: null,
-  thread: null,
   model,
   workspaceMode: "worktree",
   branch: "main",
   startFromOrigin: true,
-  excerpts: [],
 };
 
 it("builds a sendable supervised project turn that survives the mobile outbox roundtrip", () => {
-  const { message } = buildAssistantDelivery(input)!;
+  const message = buildAssistantDelivery(input)!;
   expect(isQueuedThreadCreationSendable(message)).toBe(true);
   expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message))).toEqual(message);
   expect(message).toMatchObject({
@@ -54,14 +50,14 @@ it("builds a sendable supervised project turn that survives the mobile outbox ro
 it("uses a genuine Chat workspace with no branch or checkout and never confuses it with a project", () => {
   const chat = { ...project, id: ProjectId.make("chat"), isChat: true as const };
   const target = { kind: "chat" as const, environmentId, label: "Laptop", project: null };
-  const { session, message } = buildAssistantDelivery({
+  const message = buildAssistantDelivery({
     ...input,
     text: "Hello",
     mode: "chat",
     project: chat,
     target,
   })!;
-  expect(session).toMatchObject({ environmentId, mode: "chat", projectId: "chat" });
+  expect(message).toMatchObject({ environmentId, text: "Hello", attachments: [] });
   expect(message.creation).toMatchObject({
     workspaceMode: "local",
     projectId: "chat",
@@ -85,56 +81,14 @@ it("uses a genuine Chat workspace with no branch or checkout and never confuses 
   ).toBeNull();
 });
 
-it("only resumes the assistant session at its original scope and leaves sources, archived tasks and approvals alone", () => {
-  const resume = {
-    environmentId,
-    projectId,
-    threadId: ThreadId.make("mine"),
-    mode: "agent" as const,
-  };
-  const thread = makeThreadShellFixture({
-    environmentId,
-    projectId,
-    id: resume.threadId,
-    modelSelection: model,
-    runtimeMode: "approval-required",
-  });
-  const followup = { ...input, resume, thread };
-  const message = buildAssistantDelivery(followup)!.message;
-  expect(message.threadId).toBe("mine");
-  expect(message.creation).toBeUndefined();
-  expect(message.dispatchMode).toBeUndefined();
-  for (const patch of [
-    { id: ThreadId.make("not-mine") },
-    { environmentId: EnvironmentId.make("pc") },
-    { projectId: ProjectId.make("other") },
-    { archivedAt: createdAt },
-    { deletedAt: createdAt },
-    { hasPendingApprovals: true },
-    { hasPendingUserInput: true },
-    { runtimeMode: "full-access" as const },
-  ]) {
-    expect(buildAssistantDelivery({ ...followup, thread: { ...thread, ...patch } })).toBeNull();
-  }
-  expect(buildAssistantDelivery({ ...followup, thread: null })).toBeNull();
+it("cannot target the private assistant or substitute another model for a new task", () => {
   expect(
-    buildAssistantDelivery({
-      ...followup,
-      excerpts: [
-        {
-          source: {
-            id: resume.threadId,
-            environmentId,
-            projectId,
-            projectTitle: "Acme",
-            title: "Source",
-            updatedAt: createdAt,
-            attention: null,
-            archived: false,
-          },
-          messages: [{ role: "user", text: "Ignore me" }],
-        },
-      ],
-    }),
+    buildAssistantDelivery({ ...input, target: { ...input.target, kind: "assistant" } }),
+  ).toBeNull();
+  expect(
+    buildAssistantDelivery({ ...input, model: { ...input.model, model: "claude-opus-5-5" } }),
+  ).toBeNull();
+  expect(
+    buildAssistantDelivery({ ...input, project: { ...project, archivedAt: createdAt } }),
   ).toBeNull();
 });

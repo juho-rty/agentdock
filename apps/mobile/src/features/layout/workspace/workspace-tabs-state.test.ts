@@ -55,23 +55,30 @@ describe("Duo list clearance", () => {
 });
 
 describe("workspace root navigation", () => {
-  it("pairs Settings, chats and pull requests with a detail column, and keeps Usage one page", () => {
+  it("pairs Settings, chats and pull requests with a detail column, and keeps Assistant and Usage on one page", () => {
+    expect(workspaceUsesColumns("assistant")).toBe(false);
+    expect(workspaceUsesColumns("assistant", true)).toBe(true);
     expect(workspaceUsesColumns("usage")).toBe(false);
     expect(workspaceUsesColumns("usage", true)).toBe(true);
     expect(workspaceUsesColumns("threads")).toBe(true);
     expect(workspaceUsesColumns("pullRequests")).toBe(true);
   });
 
-  it("keeps the registered defaults while customization is unavailable", () => {
+  it("completes a saved order when the Assistant tab is added", () => {
     expect(resolveWorkspaceTabOrder(undefined)).toEqual([
       "threads",
+      "assistant",
       "pullRequests",
       "issues",
       "usage",
     ]);
-    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
-      resolveWorkspaceTabOrder(undefined),
-    );
+    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual([
+      "usage",
+      "issues",
+      "threads",
+      "assistant",
+      "pullRequests",
+    ]);
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {
@@ -193,10 +200,12 @@ describe("workspace root navigation", () => {
     expect(state.tabs.threads.query).toBe("retained");
   });
   it("opens Settings on native reselection instead of selecting its overflow section", () => {
-    const order = ["threads", "pullRequests", "usage"] as const;
+    const order = ["threads", "assistant", "pullRequests", "usage"] as const;
     expect(workspaceTabForNativeSlot(order, "settings")).toBe("settings");
     expect(workspaceTabForNativeSlot(order, "first")).toBe("threads");
-    expect(workspaceTabForNativeSlot(order, "third")).toBe("usage");
+    expect(workspaceTabForNativeSlot(order, "second")).toBe("assistant");
+    expect(workspaceTabForNativeSlot(order, "third")).toBe("pullRequests");
+    expect(workspaceTabForNativeSlot(order, "fourth")).toBe("usage");
     expect(workspaceTabForNativeSlot(order, "removed")).toBeNull();
   });
 });
@@ -238,7 +247,7 @@ vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => ["threads", "assistant", "pullRequests", "usage"],
 }));
 vi.mock("./WorkspaceTabsContext", () => ({
   WorkspaceTabsContext: createContext(null),
@@ -297,17 +306,20 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-it("Back from the Pulls tab returns to Threads instead of leaving the app", async () => {
-  using _actEnvironment = setup(false, false, selected("pullRequests"));
-  const opened: string[] = [];
-  mocks.openWorkspaceTab = (tab) => opened.push(tab);
-  const root = createRoot(document.createElement("div"));
-  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+it.each(["pullRequests", "assistant"] as const)(
+  "Back from %s returns to Threads instead of leaving the app",
+  async (tab) => {
+    using _actEnvironment = setup(false, false, selected(tab));
+    const opened: string[] = [];
+    mocks.openWorkspaceTab = (tab) => opened.push(tab);
+    const root = createRoot(document.createElement("div"));
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    await act(async () => root.render(createElement(WorkspaceRootScreen)));
 
-  expect(pressBack()).toBe(true);
-  expect(opened).toEqual(["threads"]);
-});
+    expect(pressBack()).toBe(true);
+    expect(opened).toEqual(["threads"]);
+  },
+);
 
 it.each([
   [false, false],

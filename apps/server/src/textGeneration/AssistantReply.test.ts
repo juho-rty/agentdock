@@ -1,0 +1,119 @@
+import { it } from "@effect/vitest";
+import {
+  type AssistantReply,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  TextGenerationError,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as Effect from "effect/Effect";
+import { expect } from "vite-plus/test";
+import { makeAssistantReply } from "./AssistantReply.ts";
+
+const instanceId = ProviderInstanceId.make("work");
+const driver = ProviderDriverKind.make("claudeAgent");
+const input = {
+  instanceId,
+  model: "claude-sonnet-5-5",
+  request: "Question",
+  history: [],
+  sources: [],
+};
+const model = { slug: input.model, name: "Sonnet", isCustom: false, capabilities: null };
+const snapshot: ServerProvider = {
+  instanceId,
+  driver,
+  enabled: true,
+  installed: true,
+  status: "ready",
+  auth: { status: "authenticated" },
+  version: null,
+  checkedAt: "1970-01-01T00:00:00Z",
+  models: [model],
+  slashCommands: [],
+  skills: [],
+};
+function handler(
+  changes: Partial<ServerProvider>,
+  answerAssistant: NonNullable<ProviderInstance["answerAssistant"]>,
+) {
+  const instance = {
+    instanceId,
+    driverKind: driver,
+    enabled: true,
+    answerAssistant,
+    snapshot: { getSnapshot: Effect.succeed({ ...snapshot, ...changes }) },
+  } as unknown as ProviderInstance;
+  return makeAssistantReply(
+    { getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined) },
+    {
+      execute: (id, run) => {
+        expect(id).toBe(instanceId);
+        return run;
+      },
+    },
+  );
+}
+
+it.effect(
+  "blocks disabled, mismatched, unavailable or custom Sonnet accounts before calling Claude",
+  () =>
+    Effect.gen(function* () {
+      const changes: Partial<ServerProvider>[] = [
+        { enabled: false },
+        { installed: false },
+        { status: "error" },
+        { availability: "unavailable" },
+        { driver: ProviderDriverKind.make("codex") },
+        { auth: { status: "unauthenticated" } },
+        { instanceId: ProviderInstanceId.make("other") },
+        { models: [] },
+        { models: [{ ...model, isCustom: true }] },
+        { models: [{ ...model, isLegacy: true }] },
+        { models: [{ ...model, supportsTextGeneration: false }] },
+        { supportsTextGeneration: false },
+      ];
+      for (const change of changes) {
+        const run = handler(change, () => Effect.die("unexpected model call"));
+        expect((yield* Effect.flip(run(input))).reason).toBe("unavailable");
+      }
+      const run = handler({}, () => Effect.die("unexpected model call"));
+      for (const change of [
+        { request: "  " },
+        { model: "claude-opus-5" },
+        { model: "custom-sonnet" },
+      ]) {
+        expect((yield* Effect.flip(run({ ...input, ...change }))).reason).toBe("unavailable");
+      }
+    }),
+);
+
+it.effect(
+  "returns only the answer or a proposal and strips private diagnostic details on failures",
+  () =>
+    Effect.gen(function* () {
+      const run = (reply: AssistantReply) => handler({}, () => Effect.succeed(reply))(input);
+      expect(yield* run({ action: "answer", answer: "OK", subject: "private" })).toEqual({
+        action: "answer",
+        answer: "OK",
+        subject: "",
+      });
+      expect(yield* run({ action: "agent", answer: "run this", subject: "" })).toEqual({
+        action: "agent",
+        answer: "",
+        subject: "",
+      });
+      expect((yield* Effect.flip(run({ action: "answer", answer: " ", subject: "" }))).reason).toBe(
+        "failed",
+      );
+      const failed = handler({}, () =>
+        Effect.fail(
+          new TextGenerationError({ operation: "answerAssistant", detail: "private diagnostic" }),
+        ),
+      );
+      const error = yield* Effect.flip(failed(input));
+      expect(error.reason).toBe("failed");
+      expect(JSON.stringify(error)).not.toContain("private diagnostic");
+    }),
+);

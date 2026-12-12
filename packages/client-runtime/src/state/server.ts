@@ -1902,6 +1902,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
     }),
+    assistantReply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-reply",
+      tag: WS_METHODS.serverAssistantReply,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

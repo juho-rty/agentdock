@@ -7,7 +7,13 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { type ClaudeSettings, TextGenerationError } from "@t3tools/contracts";
+import {
+  AssistantReply,
+  type AssistantRequest,
+  type ClaudeSettings,
+  TextGenerationError,
+} from "@t3tools/contracts";
+import { assistantPrompt, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -98,6 +104,13 @@ function claudeErrorResult(stdout: string): string | undefined {
     .findLast((result) => result.length > 0);
 }
 
+type ClaudeGenerationRequest<S extends Schema.Top> = Omit<
+  TextGenerationOperations.Request<S>,
+  "operation"
+> & {
+  readonly operation: TextGenerationOperations.Operation | "answerAssistant";
+};
+
 export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(function* (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
@@ -132,7 +145,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
 
   const encodeJsonForOperation = (
-    operation: TextGenerationOperations.Operation,
+    operation: ClaudeGenerationRequest<Schema.Top>["operation"],
     value: unknown,
     detail: string,
   ): Effect.Effect<string, TextGenerationError> =>
@@ -185,13 +198,13 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     modelSelection,
     investigate,
     attachments,
-  }: TextGenerationOperations.Request<S>): Effect.fn.Return<
+  }: ClaudeGenerationRequest<S>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
     S["DecodingServices"] | Scope.Scope
   > {
     const workingDirectory =
-      operation === "generateThreadTitle"
+      operation === "generateThreadTitle" || operation === "answerAssistant"
         ? yield* fileSystem
             .makeTempDirectoryScoped({ prefix: "t3code-claude-title-" })
             .pipe(
@@ -205,6 +218,16 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ...modelSelection,
       model: resolveClaudeModelSlug(catalog, modelSelection.model),
     };
+    const apiModel = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);
+    if (
+      operation === "answerAssistant" &&
+      (!isAssistantSonnet(resolvedModelSelection.model) || !isAssistantSonnet(apiModel))
+    ) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: "Assistant requires Claude Sonnet.",
+      });
+    }
     const jsonSchemaStr = yield* encodeJsonForOperation(
       operation,
       toJsonSchemaObject(outputSchemaJson),
@@ -288,7 +311,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           "--json-schema",
           jsonSchemaStr,
           "--model",
-          resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection),
+          apiModel,
           ...(cliEffort ? ["--effort", cliEffort] : []),
           "--settings",
           settingsJson,
@@ -354,7 +377,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     const rawStdout = yield* runClaudeCommand(true).pipe(
       Effect.filterOrElse(
         (result) =>
-          result.exitCode === 0 || !result.stderr.includes(NO_SESSION_PERSISTENCE_REJECTED),
+          operation === "answerAssistant" ||
+          result.exitCode === 0 ||
+          !result.stderr.includes(NO_SESSION_PERSISTENCE_REJECTED),
         () => runClaudeCommand(false),
       ),
       Effect.flatMap(({ stdout, stderr, exitCode }) => {
@@ -375,7 +400,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         );
       }),
       Effect.scoped,
-      Effect.timeoutOption(investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
+      Effect.timeoutOption(
+        operation === "answerAssistant" ? 120_000 : (investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
+      ),
       Effect.flatMap(
         Option.match({
           onNone: () =>
@@ -418,9 +445,17 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
   });
 
-  return TextGenerationOperations.fromRunner(
-    "ClaudeTextGeneration",
-    <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
-      Effect.scoped(runClaudeJson(request)),
-  );
+  const run = <S extends Schema.Top>(request: ClaudeGenerationRequest<S>) =>
+    Effect.scoped(runClaudeJson(request));
+  return {
+    ...TextGenerationOperations.fromRunner("ClaudeTextGeneration", run),
+    answerAssistant: (input: AssistantRequest) =>
+      run({
+        operation: "answerAssistant",
+        cwd: "",
+        modelSelection: { instanceId: input.instanceId, model: input.model },
+        prompt: assistantPrompt(input),
+        outputSchema: AssistantReply,
+      }),
+  };
 });

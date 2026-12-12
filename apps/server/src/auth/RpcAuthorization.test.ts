@@ -48,6 +48,12 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("requires permission to run a model for private assistant requests", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverAssistantReply)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverPrepareTriage)).toBe(
       AuthOrchestrationOperateScope,

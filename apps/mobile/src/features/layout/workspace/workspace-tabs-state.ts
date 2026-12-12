@@ -1,5 +1,6 @@
 import {
   NAVIGATION_TAB_ORDER,
+  isWorkspacePage,
   navigationCustomizationAvailable,
   resolveNavigationTabOrder,
   type NavigationTab,
@@ -16,9 +17,9 @@ export type WorkspaceTab = NavigationTab;
 export type WorkspaceSearchTab = WorkspaceTab | "settings";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
-/** Settings, Chats, pull requests and issues pair a list with a detail column; Usage is one page. */
+/** Assistant and Usage occupy the whole workspace. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  return settingsOpen || tab !== "usage";
+  return settingsOpen || !isWorkspacePage(tab);
 }
 
 export interface WorkspaceTabState {
@@ -52,6 +53,7 @@ export function initialWorkspaceTabsState(
     selectionRevision: 0,
     tabs: {
       threads: emptyTab(),
+      assistant: emptyTab(),
       pullRequests: emptyTab(),
       issues: emptyTab(),
       usage: emptyTab(),
@@ -81,7 +83,7 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  if (tab === "usage") return state;
+  if (isWorkspacePage(tab)) return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;
   switch (action.type) {

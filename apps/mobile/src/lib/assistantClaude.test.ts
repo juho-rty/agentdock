@@ -8,8 +8,8 @@ import { expect, it } from "vite-plus/test";
 import { assistantClaude } from "./assistantClaude";
 
 const project = ProjectId.make("app");
-const work = { instanceId: ProviderInstanceId.make("work"), model: "work-model" };
-const main = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "standard" };
+const work = { instanceId: ProviderInstanceId.make("work"), model: "claude-sonnet-5" };
+const main = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-5-5" };
 const other = { instanceId: ProviderInstanceId.make("codex"), model: "standard" };
 
 function provider(selection: typeof main, driver = "claudeAgent") {
@@ -78,4 +78,21 @@ it("does not reassign a resumed or queued request when the original Claude accou
     },
   };
   expect(assistantClaude({ ...denied, settings }, project, main)).toBeNull();
+});
+
+it("pins Sonnet for all assistant requests even when a project defaults to Opus", () => {
+  const opus = { ...main, model: "claude-opus-5-5" };
+  const sonnet = { ...provider(main).models[0]!, isDefault: false };
+  const config = catalog({ ...provider(opus), models: [...provider(opus).models, sonnet] });
+  expect(assistantClaude(config, project, opus)).toEqual(main);
+  expect(assistantClaude(config, null)).toEqual(main);
+  expect(assistantClaude(config, project, null, opus)).toBeNull();
+  expect(assistantClaude(catalog(provider(opus)), project)).toBeNull();
+  expect(
+    assistantClaude(
+      catalog({ ...provider(main), models: [{ ...sonnet, isCustom: true }] }),
+      project,
+    ),
+  ).toBeNull();
+  expect(assistantClaude(catalog(provider({ ...main, model: "not-sonnet" })), project)).toBeNull();
 });

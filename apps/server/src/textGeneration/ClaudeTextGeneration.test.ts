@@ -18,7 +18,6 @@ import {
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
   SYNTHETIC_CLAUDE_STANDARD_MODEL,
 } from "../provider/ClaudeModelCatalog.testFixtures.ts";
-import * as TextGeneration from "./TextGeneration.ts";
 import { sanitizeThreadTitle } from "@t3tools/provider-core/server/textGenerationUtils";
 import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
@@ -69,7 +68,9 @@ function withFakeClaudeEnv<A, E, R>(
     cwdMustNotBe?: string;
     claudeConfig?: Partial<ClaudeSettings>;
   },
-  effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
+  effectFn: (
+    textGeneration: Effect.Success<ReturnType<typeof makeClaudeTextGeneration>>,
+  ) => Effect.Effect<A, E, R>,
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -112,6 +113,70 @@ function withFakeClaudeEnv<A, E, R>(
 }
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
+  const assistantRequest = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-sonnet-5-5",
+    request: "A private question",
+    history: [],
+    sources: [],
+  };
+  const answer = { action: "answer", answer: "Private reply", subject: "" };
+  it.effect(
+    "answers via Sonnet outside the project with no tools, persistent session or request in argv",
+    () =>
+      withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: answer }),
+          argsMustContain: "--model claude-sonnet-5-5",
+          argsMustNotContain: assistantRequest.request,
+          stdinMustContain: JSON.stringify({
+            history: [],
+            sources: [],
+            request: assistantRequest.request,
+          }),
+          cwdMustNotBe: process.cwd(),
+          expectedTools: "",
+        },
+        (service) =>
+          service
+            .answerAssistant(assistantRequest)
+            .pipe(Effect.map((reply) => expect(reply).toEqual(answer))),
+      ),
+  );
+  it.effect("refuses to retry a private question on a CLI that would persist the session", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: answer }),
+        rejectsNoSessionPersistence: true,
+      },
+      (service) =>
+        Effect.flip(service.answerAssistant(assistantRequest)).pipe(
+          Effect.map((error) => expect(error.operation).toBe("answerAssistant")),
+        ),
+    ),
+  );
+  it.effect(
+    "rejects other models and malformed decisions instead of interpreting raw Claude text",
+    () =>
+      withFakeClaudeEnv(
+        {
+          output: JSON.stringify({
+            result: "AGENTDOCK_AGENT",
+            structured_output: { action: "shell", answer: "", subject: "" },
+          }),
+        },
+        (service) =>
+          Effect.gen(function* () {
+            const modelError = yield* Effect.flip(
+              service.answerAssistant({ ...assistantRequest, model: "opus" }),
+            );
+            expect(modelError.detail).toContain("Sonnet");
+            const schemaError = yield* Effect.flip(service.answerAssistant(assistantRequest));
+            expect(schemaError.detail).toContain("invalid structured output");
+          }),
+      ),
+  );
+
   it.effect("loads only user settings when generating review guides", () =>
     withFakeClaudeEnv(
       {

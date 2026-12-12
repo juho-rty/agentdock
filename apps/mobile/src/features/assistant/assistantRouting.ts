@@ -1,3 +1,4 @@
+import { ASSISTANT_MAX_SOURCES } from "@t3tools/contracts";
 import type { AssistantIntent } from "@t3tools/shared/assistantRouting";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
@@ -15,7 +16,7 @@ export interface AssistantSource {
   readonly match?: EnvironmentThreadSearchMatch;
 }
 
-export const MAX_SOURCES = 5;
+export const MAX_SOURCES = ASSISTANT_MAX_SOURCES;
 export function sourceKey(row: Pick<AssistantSource, "environmentId" | "id">) {
   return scopedThreadKey(row.environmentId, row.id);
 }

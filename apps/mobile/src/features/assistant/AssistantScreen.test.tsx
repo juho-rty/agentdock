@@ -1,7 +1,5 @@
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { AsyncResult } from "effect/reactivity";
-import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -9,11 +7,9 @@ import {
   ProjectId,
   ThreadId,
   ProviderInstanceId,
-  RunId,
 } from "@t3tools/contracts";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
-import type { AssistantSession } from "../../persistence/mobile-preferences";
 
 const ports = vi.hoisted(() => ({
   project: { id: "app", title: "Acme", workspaceRoot: "/home/user/app", environmentId: "mac" },
@@ -33,16 +29,22 @@ const ports = vi.hoisted(() => ({
     },
     { environmentId: "pc", environmentLabel: "PC", isEnabled: true, connectionState: "connected" },
   ],
-  model: { instanceId: "claudeAgent", model: "claude-fixture" },
+  model: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
   claudeSignedIn: true,
-  reply: "Fixture answer",
+  reply: vi.fn(),
+  openChat: vi.fn(),
+  attachment: vi.fn(),
+  enabled: true,
+  tabActive: true,
+  configListeners: new Set<() => void>(),
+  saved: new Map<string, string>(),
+  uuid: 0,
   permission: true,
   permissionForSource: true,
   searchPending: false,
   needsApproval: false,
   focused: true,
   messages: [] as QueuedThreadMessage[],
-  sessions: [] as AssistantSession[],
   terms: [] as string[],
   preview: vi.fn(),
   open: vi.fn(),
@@ -113,22 +115,42 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: Action }));
-vi.mock("../../components/ui/KeyboardSheetBody", () => ({ KeyboardSheetBody: Box }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
-vi.mock("../../components/ui/SegmentedControl", () => ({
-  SegmentedControl: ({
-    options,
-    onSelect,
-  }: {
-    options: { label: string; value: string }[];
-    onSelect: (value: string) => void;
-  }) => (
-    <>
-      {options.map((option) => (
-        <Action key={option.value} label={option.label} onPress={() => onSelect(option.value)} />
-      ))}
-    </>
-  ),
+vi.mock("../../components/ui/AppBar", async () => ({
+  AppBar: (await import("../../components/ui/SheetHeader")).SheetHeader,
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../../components/ComposerSurface", () => ({ ComposerSurface: Box }));
+vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: Box,
+  useKeyboardState: () => false,
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "unique-" + ++ports.uuid }));
+vi.mock("../../lib/composerImages", () => ({
+  createPastedTextComposerAttachment: ports.attachment,
+  removePersistedComposerAttachmentFile: vi.fn(),
+}));
+vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({
+  useWorkspaceTabs: () => ({ isTabActive: () => ports.tabActive, bottomClearance: 80 }),
+}));
+vi.mock("expo-sqlite/kv-store", () => ({
+  SQLiteStorage: class {
+    async getAllKeysAsync() {
+      return [...ports.saved.keys()];
+    }
+    async getItemAsync(key: string) {
+      return ports.saved.get(key) ?? null;
+    }
+    async setItemAsync(key: string, value: string) {
+      ports.saved.set(key, value);
+    }
+    async removeItemAsync(key: string) {
+      ports.saved.delete(key);
+    }
+  },
 }));
 vi.mock("../../components/ui/SheetHeader", () => ({
   SheetHeader: ({
@@ -165,24 +187,14 @@ vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (value: () => unknown, select?: (v: unknown) => unknown) =>
     select ? select(value()) : value(),
-  useAtomSet:
-    () =>
-    (update: {
-      transform: (v: { assistantHistory: AssistantSession[] }) => {
-        assistantHistory: AssistantSession[];
-      };
-    }) => {
-      ports.sessions = update.transform({ assistantHistory: ports.sessions }).assistantHistory;
-    },
 }));
-vi.mock("../../state/preferences", () => ({
-  mobilePreferencesAtom: () => AsyncResult.success({ assistantHistory: ports.sessions }),
-  updateMobilePreferencesAtom: {},
-}));
-vi.mock("../../persistence/mobile-preferences", () => ({ ASSISTANT_HISTORY_LIMIT: 20 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
+    assistantReply: Object.assign(ports.reply, {
+      permissionAtom: (id: string | null) => () => !!id && ports.permission,
+    }),
     configValueAtom: () => () => ({
+      assistantReplies: ports.enabled,
       settings: DEFAULT_SERVER_SETTINGS,
       providers: [
         {
@@ -209,7 +221,7 @@ vi.mock("../../state/server", () => ({
           auth: { status: ports.claudeSignedIn ? "authenticated" : "unauthenticated" },
           models: [
             {
-              slug: "claude-fixture",
+              slug: "claude-sonnet-5-5",
               name: "Claude Fixture",
               isDefault: true,
               isCustom: false,
@@ -243,63 +255,44 @@ vi.mock("../../state/projects", () => ({
       () =>
         projectId === "app" ? ports.project : ports.chat,
   },
-  projectEnvironment: { openChat: {}, openScratch: {} },
+  projectEnvironment: { openChat: ports.openChat, openScratch: {} },
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentsWithScope: () => new Set(["mac", "pc"]),
   readEnvironmentScope: (id: string) =>
     ports.permission && (id !== "pc" || ports.permissionForSource),
 }));
-vi.mock("../../state/entities", () => ({
-  useProjects: () => [ports.project, ports.chat],
-  useServerConfigs: () => new Map(),
-  useThreadShell: ({ threadId }: { threadId: string }) => ports.getShell(threadId),
-}));
+vi.mock("../../state/entities", async () => {
+  const { serverEnvironment } = await import("../../state/server");
+  return {
+    useProjects: () => [ports.project, ports.chat],
+    useServerConfigs: () => {
+      useSyncExternalStore(
+        (listener) => {
+          ports.configListeners.add(listener);
+          return () => {
+            ports.configListeners.delete(listener);
+          };
+        },
+        () => String(ports.enabled) + String(ports.claudeSignedIn) + String(ports.permission),
+      );
+      return new Map(
+        ports.envs.map((e) => [
+          e.environmentId,
+          (serverEnvironment.configValueAtom as unknown as () => () => unknown)()(),
+        ]),
+      );
+    },
+  };
+});
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: {
-    quietThreadShellsAtom: () => [
-      ports.getShell("other"),
-      ...ports.sessions.map((session) => ports.getShell(session.threadId)),
-    ],
+    quietThreadShellsAtom: () => [ports.getShell("other")],
     hiddenThreadKeysAtom: () => new Set(),
     threadShellAtom:
       ({ threadId }: { threadId: string }) =>
       () =>
         ports.getShell(threadId),
-  },
-  useEnvironmentThread: (_environmentId: string, threadId: string) => {
-    const rows = ports.messages
-      .filter((m) => m.threadId === threadId)
-      .flatMap((m) => {
-        const runId = "run-" + m.messageId;
-        const base = { sourceThreadId: m.threadId, visibility: "local" };
-        return [
-          {
-            ...base,
-            item: {
-              type: "user_message",
-              text: m.text,
-              createdBy: "user",
-              messageId: m.messageId,
-              runId,
-            },
-          },
-          {
-            ...base,
-            item: {
-              type: "assistant_message",
-              messageId: "reply-" + m.messageId,
-              status: "completed",
-              runId,
-              text:
-                m.messageId === ports.messages.at(-1)?.messageId ? ports.reply : "Fixture answer",
-              phase: "final_answer",
-              streaming: false,
-            },
-          },
-        ];
-      });
-    return { status: "live", error: Option.none(), data: Option.some({ visibleTurnItems: rows }) };
   },
 }));
 vi.mock("../../state/queries", () => ({
@@ -319,12 +312,14 @@ vi.mock("../../state/orchestration", () => ({
   orchestrationEnvironment: { threadPreview: ports.preview },
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (value: unknown) => value }));
-vi.mock("../../state/use-composer-drafts", () => ({ useStickyComposerModelSelection: () => null }));
-vi.mock("../../state/use-thread-outbox", () => ({ useThreadOutboxMessages: () => ({}) }));
-vi.mock("../../state/thread-composer-error", () => ({ threadComposerErrorsAtom: () => ({}) }));
-vi.mock("../../state/pending-thread-creation", () => ({
-  pendingThreadCreationOutcomesAtom: () => ({}),
-  selectThreadCreationDetail: ({ threadRef }: { threadRef: unknown }) => ({ detailRef: threadRef }),
+vi.mock("../../state/use-composer-drafts", () => ({
+  attachmentContextRecord: () => ({
+    kind: "file",
+    contextId: "notes",
+    label: "AgentDock.txt",
+    attachmentId: "notes",
+    version: 1,
+  }),
 }));
 vi.mock("../../state/thread-outbox", () => ({
   enqueueThreadOutboxMessage: async (message: QueuedThreadMessage) => {
@@ -344,12 +339,18 @@ vi.mock("../threads/use-new-task-project-defaults", () => ({
   }),
 }));
 
-import { AssistantScreen } from "./AssistantScreen";
+import { AssistantScreen, AssistantWorkspaceScreen } from "./AssistantScreen";
+import { removeAssistantConversation } from "./assistantHistory";
 
-function setup() {
+const response = (action: string, answer = "", subject = "") => ({
+  _tag: "Success",
+  value: { action, answer, subject },
+});
+
+async function setup(contextual = false, restore = false) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   ports.messages = [];
-  ports.sessions = [];
+  if (!restore) for (const id of ports.saved.keys()) removeAssistantConversation(id);
   ports.terms = [];
   ports.permission = true;
   ports.permissionForSource = true;
@@ -357,26 +358,27 @@ function setup() {
   ports.needsApproval = false;
   ports.focused = true;
   ports.open.mockReset();
-  ports.reply = "Fixture answer";
+  ports.reply.mockReset().mockResolvedValue(response("answer", "Fixture answer"));
+  ports.enabled = true;
+  ports.tabActive = true;
+  ports.openChat.mockReset();
+  ports.attachment.mockReset().mockResolvedValue({
+    id: "notes",
+    type: "file",
+    name: "AgentDock.txt",
+    fileUri: "file:///notes",
+    sizeBytes: 12,
+    mimeType: "text/plain",
+  });
   ports.claudeSignedIn = true;
   ports.getShell = (threadId: string) =>
     makeThreadShellFixture({
       environmentId: EnvironmentId.make(threadId === "other" ? "pc" : "mac"),
       id: ThreadId.make(threadId),
-      projectId: ProjectId.make(
-        ports.sessions.find((s) => s.threadId === threadId)?.projectId ?? "app",
-      ),
+      projectId: ProjectId.make("app"),
       title: threadId === "other" ? "Atlas notes" : "Assistant thread",
       hasPendingApprovals: threadId === "other" && ports.needsApproval,
       runtimeMode: "approval-required",
-      latestRun: {
-        runId: RunId.make("run-" + ports.messages.at(-1)?.messageId),
-        status: "completed",
-        requestedAt: null,
-        startedAt: null,
-        completedAt: null,
-        assistantMessageId: null,
-      },
       modelSelection: {
         ...ports.model,
         instanceId: ProviderInstanceId.make(ports.model.instanceId),
@@ -406,8 +408,27 @@ function setup() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const refresh = () => act(() => root.render(<AssistantScreen route={{ params: {} }} />));
-  refresh();
+  const refresh = async () =>
+    act(async () => {
+      for (const listener of ports.configListeners) listener();
+      root.render(
+        contextual ? (
+          <AssistantScreen
+            route={{
+              params: {
+                source: {
+                  environmentId: EnvironmentId.make("pc"),
+                  threadId: ThreadId.make("other"),
+                },
+              },
+            }}
+          />
+        ) : (
+          <AssistantWorkspaceScreen />
+        ),
+      );
+    });
+  await refresh();
   function type(value: string) {
     const field = container.querySelector('input[data-testid="assistant-input"]')!;
     act(() => {
@@ -438,63 +459,116 @@ function setup() {
   };
 }
 
-it("answers in a live Chat, continues there and moves work to a distinct, reviewed Agent thread", async () => {
-  using app = setup();
-  app.type("How do I get started?");
-  await app.tap("Send");
-  expect(ports.messages[0]?.creation?.projectId).toBe("chats");
-  expect(app.container.textContent).toContain("Fixture answer");
-  app.type("Can you say that again?");
-  await app.tap("Send");
-  expect(ports.messages[1]?.threadId, app.container.textContent ?? "").toBe(
-    ports.messages[0]?.threadId,
-  );
-  expect(ports.messages[1]?.creation).toBeUndefined();
-  ports.reply = "AGENTDOCK_AGENT";
-  app.type("Take a look inside Acme for me");
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(3);
-  expect(ports.messages[2]?.threadId).toBe(ports.messages[0]?.threadId);
-  expect(app.container.textContent).toContain("Review and send");
-  expect(app.container.textContent).toContain("Blue plan");
-  ports.reply = "Done";
-  await app.tap("Send", true);
-  expect(ports.messages).toHaveLength(4);
-  expect(ports.messages[3]?.threadId).not.toBe(ports.messages[0]?.threadId);
-  expect(ports.messages[3]?.creation?.projectId).toBe("app");
-  expect(ports.sessions.map((s) => s.mode)).toEqual(["agent", "chat"]);
-  for (const msg of ports.messages) expect(msg.modelSelection).toEqual(ports.model);
-  expect(ports.messages[3]?.text).not.toContain("AGENTDOCK_AGENT");
-  await app.tap("Open thread");
-  expect(ports.open).toHaveBeenCalledWith({
-    name: "Thread",
-    params: { threadId: ports.messages[3]?.threadId, environmentId: "mac" },
-  });
+it("keeps ordinary exchanges exclusively in the Assistant across remounts with no mode picker or extra instructions", async () => {
+  {
+    using app = await setup();
+    expect(app.container.textContent).toContain("Claude Sonnet");
+    expect(app.container.textContent).not.toMatch(/Auto|Agent|Chat/);
+    app.type("How do I get started?");
+    await app.tap("Send", true);
+    expect(ports.reply).toHaveBeenCalledTimes(1);
+    expect(ports.reply).toHaveBeenCalledWith({
+      environmentId: "mac",
+      input: { ...ports.model, request: "How do I get started?", history: [], sources: [] },
+    });
+    expect(app.container.textContent).toContain("Fixture answer");
+    app.type("Say it again");
+    await app.tap("Send");
+    expect(ports.reply.mock.calls.at(-1)?.[0].input.history).toEqual([
+      { role: "user", text: "How do I get started?" },
+      { role: "assistant", text: "Fixture answer" },
+    ]);
+    expect(ports.messages).toEqual([]);
+    expect(ports.openChat).not.toHaveBeenCalled();
+    expect(ports.saved.size).toBe(1);
+    expect(JSON.stringify([...ports.saved.values()])).not.toMatch(
+      /instructions|AGENTDOCK_|"action"/,
+    );
+    await app.tap("New conversation");
+    expect(app.container.textContent).not.toContain("Fixture answer");
+  }
+  using reopened = await setup(false, true);
+  expect(reopened.container.textContent).toContain("How do I get started?");
+  expect(reopened.container.textContent).toContain("Say it again");
+  expect(ports.reply).not.toHaveBeenCalled();
 });
 
-it("only submits to Claude after Send, then requires permission to reference another computer", async () => {
-  using app = setup();
-  ports.reply = "AGENTDOCK_SEARCH Atlas";
-  app.type("지난 Atlas 대화 요약해줘");
-  expect(ports.terms).toEqual([]);
-  expect(ports.messages).toHaveLength(0);
+it.each([
+  ["agent", "Start task", "app", "Open Agent task"],
+  ["chat", "Start chat", "chats", "Open chat"],
+])(
+  "only creates one %s thread after confirmation and sends just the current request",
+  async (action, start, project, link) => {
+    using app = await setup();
+    app.type("Keep this between us.");
+    await app.tap("Send");
+    ports.reply.mockResolvedValue(response(action, "Leaked result", "unsafe text"));
+    app.type("Acme request");
+    await app.tap("Send");
+    expect(app.container.textContent).toContain("Review and send");
+    expect(app.container.textContent).not.toMatch(/Leaked|unsafe|Keep this/);
+    expect(ports.messages).toHaveLength(0);
+    await app.tap("Edit");
+    expect(ports.messages).toHaveLength(0);
+    await app.tap("Send");
+    await app.tap(start, true);
+    expect(ports.messages).toHaveLength(1);
+    expect(ports.messages[0]).toMatchObject({
+      text: "Acme request",
+      creation: { projectId: project },
+      modelSelection: ports.model,
+      attachments: [],
+      runtimeMode: "approval-required",
+    });
+    expect(ports.attachment).not.toHaveBeenCalled();
+    await app.tap(link);
+    expect(ports.open).toHaveBeenCalledWith({
+      name: "Thread",
+      params: { environmentId: "mac", threadId: "assistant-0" },
+    });
+    ports.reply.mockResolvedValue(response("answer", "Private again"));
+    app.type("Thanks");
+    await app.tap("Send");
+    expect(ports.messages).toHaveLength(1);
+    expect(app.container.textContent).toContain("Private again");
+  },
+);
+
+it("includes previous private messages only on opt-in, in a separately previewed attachment", async () => {
+  using app = await setup();
+  app.type("Our project needs dark mode");
   await app.tap("Send");
-  expect(ports.terms).toContain("atlas");
-  expect(ports.messages).toHaveLength(1);
-  expect(ports.messages[0]?.text).not.toContain("Blue plan");
+  ports.reply.mockResolvedValue(response("agent"));
+  app.type("Do it in Acme");
+  await app.tap("Send");
+  await app.tap("Include recent Assistant messages");
+  expect(app.container.textContent).toContain("Our project needs dark mode");
+  await app.tap("Start task");
+  expect(ports.attachment.mock.calls[0]?.[0].text).toContain("Our project needs dark mode");
+  const message = ports.messages[0]!;
+  expect(message.text).not.toMatch(/dark mode|Fixture answer|AGENTDOCK_|instructions/);
+  expect(message.attachments).toHaveLength(1);
+  expect(message.context?.records).toHaveLength(1);
+});
+
+it("previews references before Sonnet, without creating threads or saving raw excerpts in local messages", async () => {
+  using app = await setup(true);
+  app.type("Summarize these");
+  await app.tap("Send");
+  expect(ports.preview).toHaveBeenCalledTimes(1);
+  expect(ports.reply).not.toHaveBeenCalled();
   expect(app.container.textContent).toContain("Blue plan");
-  ports.permission = false;
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(1);
-  expect(app.container.textContent).toContain("permissions");
-  ports.permission = true;
-  ports.reply = "Here is the plan";
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(2);
-  expect(ports.messages[1]?.text).toContain("t3-thread://v2/pc/other");
-  expect(ports.messages[1]?.threadId).toBe(ports.messages[0]?.threadId);
-  expect(ports.messages[1]?.threadId).not.toBe("other");
-  expect(app.container.textContent).toContain("Here is the plan");
+  await app.tap("Send", true);
+  expect(ports.reply).toHaveBeenCalledTimes(1);
+  expect(ports.reply.mock.calls[0]?.[0].input.sources).toEqual([
+    {
+      title: "Atlas notes",
+      waitingFor: null,
+      messages: [{ role: "assistant", text: "Blue plan" }],
+    },
+  ]);
+  expect(JSON.stringify([...ports.saved.values()])).not.toContain("Blue plan");
+  expect(ports.messages).toEqual([]);
   await app.tap("Atlas notes");
   expect(ports.open).toHaveBeenCalledWith({
     name: "Thread",
@@ -502,133 +576,54 @@ it("only submits to Claude after Send, then requires permission to reference ano
   });
 });
 
-it("keeps a manual Chat on Claude and ignores an unsolicited control string", async () => {
-  using app = setup();
-  ports.reply = "AGENTDOCK_AGENT";
-  await app.tap("Chat");
-  app.type("Edit the repo");
+it("only searches after Send and rechecks source access before copying a result", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValue(response("agent_search", "", "Atlas"));
+  app.type("Use Atlas to fix Acme");
+  expect(ports.terms).toEqual([]);
   await app.tap("Send");
-  expect(ports.messages[0]?.creation?.projectId).toBe("chats");
-  expect(ports.messages[0]?.text).toBe("Edit the repo");
-  expect(ports.messages[0]?.modelSelection).toEqual(ports.model);
-  expect(app.container.textContent).not.toContain("Review and send");
-});
-
-it("never uses another provider if Claude cannot run", async () => {
-  using app = setup();
-  ports.claudeSignedIn = false;
-  app.type("안녕");
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(0);
-  expect(app.container.textContent).toContain("Claude is unavailable");
-  expect(app.container.querySelector("input")?.value).toBe("안녕");
-  ports.claudeSignedIn = true;
-  await app.tap("Agent");
-  await app.tap("Send");
-  expect(app.container.textContent).toContain("Review and send");
-  ports.claudeSignedIn = false;
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(0);
-});
-
-it("lists pending requests locally, then copies their approval state only after review", async () => {
-  using app = setup();
-  ports.needsApproval = true;
-  await app.tap("Needs my attention");
-  expect(app.container.textContent).toContain("Atlas notes");
-  expect(app.container.textContent).toContain("Needs approval");
-  expect(ports.preview).not.toHaveBeenCalled();
-  expect(ports.messages).toHaveLength(0);
-  await app.tap("Summarize requests");
-  await app.tap("Send");
-  expect(app.container.textContent).toContain("Needs approval");
-  expect(ports.messages).toHaveLength(0);
-  await app.tap("Send", true);
-  expect(ports.messages).toHaveLength(1);
-  expect(ports.messages[0]?.text).toContain('"waitingFor":"approval"');
-});
-
-it("lets a user continue without an unmatched reference, without sending or consulting other threads first", async () => {
-  using app = setup();
-  ports.reply = "AGENTDOCK_SEARCH 호박마차";
-  app.type("지난 호박마차 대화 찾아줘");
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(1);
-  await app.tap("Continue without references");
-  await app.tap("Send");
-  expect(ports.preview).not.toHaveBeenCalled();
-  expect(ports.messages[1]?.text).toBe("지난 호박마차 대화 찾아줘");
-});
-
-it("waits for delayed search results and does not share an excerpt when only its source loses access", async () => {
-  using app = setup();
-  ports.reply = "AGENTDOCK_SEARCH Atlas";
-  ports.searchPending = true;
-  app.type("지난 Atlas 대화 요약해줘");
-  await app.tap("Send", true);
-  expect(ports.preview).not.toHaveBeenCalled();
-  expect(ports.messages).toHaveLength(1);
-  ports.searchPending = false;
-  await act(async () => {
-    app.refresh();
-  });
-  expect(ports.preview).toHaveBeenCalledTimes(1);
-  expect(app.container.textContent).toContain("Review and send");
+  expect(ports.terms).toContain("atlas");
+  expect(app.container.textContent).toContain("Blue plan");
   ports.permissionForSource = false;
-  await app.tap("Send");
-  expect(ports.messages).toHaveLength(1);
+  await app.tap("Start task");
+  expect(ports.attachment).not.toHaveBeenCalled();
+  expect(ports.messages).toEqual([]);
   expect(app.container.textContent).toContain("could not be read");
-  await app.tap("Edit");
-  await app.tap("Remove");
-  await app.tap("Send");
-  expect(ports.messages[1]?.text).toBe("지난 Atlas 대화 요약해줘");
 });
 
-it("does not open a review when Claude replies while the assistant is no longer focused", async () => {
-  using app = setup();
-  app.type("A summer greeting please");
-  await app.tap("Send", true);
-  expect(ports.messages).toHaveLength(1);
-  ports.focused = false;
-  ports.reply = "AGENTDOCK_AGENT";
-  await act(async () => {
-    app.refresh();
-  });
-  expect(ports.messages).toHaveLength(1);
-  expect(app.container.textContent).not.toContain("Review and send");
+it("does not silently fall back to an ordinary Chat, an old server or another model", async () => {
+  using app = await setup();
+  app.type("Draft");
+  const button = () => app.container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
+  for (const change of [{ enabled: false }, { enabled: true, claudeSignedIn: false }]) {
+    Object.assign(ports, change);
+    await app.refresh();
+    expect(button().disabled, JSON.stringify(change)).toBe(true);
+  }
+  ports.claudeSignedIn = true;
+  ports.permission = false;
+  await app.refresh();
+  expect(button().disabled).toBe(true);
+  ports.permission = true;
+  await app.refresh();
+  ports.reply.mockResolvedValue({ _tag: "Failure", error: "hidden internal details" });
+  await app.tap("Send");
+  expect(app.container.textContent).not.toContain("hidden internal details");
+  expect(app.container.querySelector("input")?.value).toBe("Draft");
+  expect(ports.messages).toEqual([]);
+  expect(ports.openChat).not.toHaveBeenCalled();
 });
 
-it("preserves the next draft and lets the user explicitly reopen Claude's proposal after clearing it", async () => {
-  using app = setup();
-  app.type("Fix the project");
+it("cannot send from a hidden workspace tab or after permissions change during review", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValue(response("agent"));
+  app.type("Fix Acme");
+  ports.tabActive = false;
   await app.tap("Send");
-  app.type("Different idea");
-  ports.reply = "AGENTDOCK_AGENT";
-  await act(async () => {
-    app.refresh();
-  });
-  expect(app.container.querySelector("input")?.value).toBe("Different idea");
-  expect(app.container.textContent).not.toContain("Review and send");
-  app.type("");
-  await app.tap("Review Agent task");
-  expect(app.container.textContent).toContain("Review and send");
-  expect(app.container.textContent).toContain("Fix the project");
-  expect(ports.messages).toHaveLength(1);
-});
-
-it("lets the user replace an automatic Agent proposal with a Chat follow-up without starting work", async () => {
-  using app = setup();
-  ports.reply = "AGENTDOCK_AGENT";
-  app.type("Add search to Acme");
+  expect(ports.reply).not.toHaveBeenCalled();
+  ports.tabActive = true;
   await app.tap("Send");
-  expect(app.container.textContent).toContain("Review and send");
-  expect(ports.preview).not.toHaveBeenCalled();
-  expect(ports.messages).toHaveLength(1);
-  await app.tap("Edit");
-  expect(app.container.querySelector("input")?.value).toBe("Add search to Acme");
-  await app.tap("Chat");
-  ports.reply = "Here is an explanation";
-  await app.tap("Send");
-  expect(ports.messages[1]?.threadId).toBe(ports.messages[0]?.threadId);
-  expect(ports.messages[1]?.text).toBe("Add search to Acme");
+  ports.permission = false;
+  await app.tap("Start task");
+  expect(ports.messages).toEqual([]);
 });

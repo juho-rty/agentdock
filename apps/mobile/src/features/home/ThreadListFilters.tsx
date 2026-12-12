@@ -1,5 +1,3 @@
-import { useNavigation } from "@react-navigation/native";
-import { AppText } from "../../components/ui/AppText";
 import { useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 import type { ThreadListMode } from "@t3tools/client-runtime/state/projects";
@@ -28,7 +26,6 @@ export function ThreadListFilters(props: {
   readonly gutter: number;
 }) {
   const gt = useGT();
-  const navigation = useNavigation();
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
   );
@@ -37,12 +34,8 @@ export function ThreadListFilters(props: {
   );
   return (
     <View>
-      <View
-        className="flex-row items-center gap-2"
-        style={{ marginHorizontal: 20 - props.gutter, paddingTop: 2, paddingBottom: 10 }}
-      >
+      <View style={{ marginHorizontal: 20 - props.gutter, paddingTop: 2, paddingBottom: 10 }}>
         <SegmentedControl
-          className="flex-1"
           options={[
             {
               value: "agent",
@@ -55,22 +48,6 @@ export function ThreadListFilters(props: {
           size="compact"
           role="tab"
         />
-        <Pressable
-          testID="open-assistant"
-          accessibilityRole="button"
-          accessibilityLabel={gt("Ask Assistant")}
-          onPress={() => navigation.navigate("Assistant", {})}
-          hitSlop={5}
-          className="h-8 max-w-[37%] flex-row items-center gap-1.5 rounded-full bg-primary px-3 active:opacity-75"
-        >
-          <SymbolView name="robot" size={15} tintColorClassName="accent-primary-foreground" />
-          <AppText
-            className="shrink text-sm font-t3-semibold text-primary-foreground"
-            numberOfLines={1}
-          >
-            {gt("Assistant")}
-          </AppText>
-        </Pressable>
       </View>
       <ScrollView
         horizontal

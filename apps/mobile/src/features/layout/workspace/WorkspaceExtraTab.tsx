@@ -1,12 +1,13 @@
-import { type NavigationTab } from "./navigation-tab-order";
+import { type WorkspacePageTab } from "./navigation-tab-order";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
+import { AssistantWorkspaceScreen } from "../../assistant/AssistantScreen";
 import { UsageRouteScreen } from "../../usage/UsageRouteScreen";
 
-export function WorkspaceExtraTab(_props: { tab: Extract<NavigationTab, "usage"> }) {
+export function WorkspaceExtraTab(props: { tab: WorkspacePageTab }) {
   return (
     <>
       <NativeStackScreenOptions options={{ headerSearchBarOptions: undefined }} />
-      <UsageRouteScreen workspace />
+      {props.tab === "assistant" ? <AssistantWorkspaceScreen /> : <UsageRouteScreen workspace />}
     </>
   );
 }

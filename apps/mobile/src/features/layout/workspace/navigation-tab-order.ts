@@ -1,7 +1,21 @@
 import { msg } from "gt-react-native";
 
-export const NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
+export const NAVIGATION_TAB_ORDER = [
+  "threads",
+  "assistant",
+  "pullRequests",
+  "issues",
+  "usage",
+] as const;
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number];
+
+export type WorkspacePageTab = Extract<NavigationTab, "assistant" | "usage">;
+
+export function isWorkspacePage(
+  tab: NavigationTab | "settings" | undefined,
+): tab is WorkspacePageTab {
+  return tab === "assistant" || tab === "usage";
+}
 
 export const LITE_DEFAULT_HIDDEN_TABS: readonly NavigationTab[] = ["pullRequests", "issues"];
 
@@ -29,6 +43,7 @@ export function navigationCustomizationAvailable(
 
 export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string>> = {
   threads: msg("Threads", { $context: "navigation tab, list of chat threads" }),
+  assistant: msg("Assistant"),
   pullRequests: msg("Pulls", { $context: "navigation tab, pull requests" }),
   issues: msg("Issues", { $context: "navigation tab, issues from an issue tracker" }),
   usage: msg("Usage", { $context: "navigation tab, provider usage limits" }),
@@ -41,7 +56,13 @@ function isNavigationTab(value: unknown): value is NavigationTab {
 /** Complete older preferences without losing their order or retaining removed sections. */
 export function resolveNavigationTabOrder(saved?: readonly unknown[]): readonly NavigationTab[] {
   if (!saved?.length) return NAVIGATION_TAB_ORDER;
-  return [...new Set([...saved.filter(isNavigationTab), ...NAVIGATION_TAB_ORDER])];
+  const chosen = saved.filter(isNavigationTab);
+  const order = [...new Set([...chosen, ...NAVIGATION_TAB_ORDER])];
+  if (!chosen.includes("assistant")) {
+    order.splice(order.indexOf("assistant"), 1);
+    order.splice(order.indexOf("threads") + 1, 0, "assistant");
+  }
+  return order;
 }
 
 export function moveNavigationTab(

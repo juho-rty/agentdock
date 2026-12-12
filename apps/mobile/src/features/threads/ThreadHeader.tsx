@@ -76,7 +76,7 @@ export function ThreadHeader(props: {
           {
             id: "ask-assistant",
             title: gt("Ask Assistant"),
-            icon: "bubble.left.and.bubble.right",
+            icon: "person.bubble",
             onPress: () =>
               navigation.navigate("Assistant", {
                 source: { environmentId: thread.environmentId, threadId: thread.id },

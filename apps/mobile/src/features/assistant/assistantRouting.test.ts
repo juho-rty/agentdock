@@ -1,5 +1,5 @@
-import { assistantIntent, parseClaudeHandoff } from "@t3tools/shared/assistantRouting";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { assistantIntent } from "@t3tools/shared/assistantRouting";
+import { type AssistantReply, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   chooseAgentProject,
@@ -45,42 +45,38 @@ const archived = source("1", "하이드로겔 발표", {
 const rows = [pending, archived, recent];
 
 describe("assistant routing", () => {
-  it("starts Auto as a Claude Chat, keeping a manual choice separate", () => {
-    expect(assistantIntent("auto")).toEqual({ mode: "chat", recall: null, query: "" });
-    expect(assistantIntent("chat").mode).toBe("chat");
-    expect(assistantIntent("agent").mode).toBe("agent");
-    expect(assistantIntent("chat", "recent").recall).toBe("recent");
-  });
-  it("keeps the request unchanged and accepts only Claude's narrow handoff format", () => {
-    expect(parseClaudeHandoff("AGENTDOCK_AGENT", "파일로 정리해줘")?.mode).toBe("agent");
+  function decision(action: AssistantReply["action"], request = "", subject = "") {
+    return assistantIntent({ action, answer: "", subject }, request);
+  }
+  it("only the structured action can propose a new thread, even if answer text contains old tokens", () => {
     expect(
-      parseClaudeHandoff(" AGENTDOCK_SEARCH 하이드로겔 ", "이전 하이드로겔 발표 내용은?"),
-    ).toEqual({ mode: "chat", recall: "search", query: "하이드로겔" });
-    expect(parseClaudeHandoff("AGENTDOCK_AGENT_SEARCH Atlas", "Continue working on Atlas")).toEqual(
-      { mode: "agent", recall: "search", query: "atlas" },
-    );
-    expect(parseClaudeHandoff("AGENTDOCK_AGENT_RECENT", "이어서 진행해줘")).toMatchObject({
-      mode: "agent",
-      recall: "recent",
+      assistantIntent({ action: "answer", answer: "AGENTDOCK_AGENT", subject: "" }, "Explain it"),
+    ).toBeNull();
+    expect(decision("chat")?.mode).toBe("chat");
+    expect(decision("agent")?.mode).toBe("agent");
+    expect(decision("agent_recent")).toMatchObject({ mode: "agent", recall: "recent" });
+    expect(decision("attention")).toMatchObject({ mode: "assistant", recall: "attention" });
+    expect(decision("search", "이전 하이드로겔 발표 내용은?", "하이드로겔")).toEqual({
+      mode: "assistant",
+      recall: "search",
+      query: "하이드로겔",
     });
-    expect(parseClaudeHandoff("AGENTDOCK_ATTENTION", "내 승인 대기 중인 거")?.recall).toBe(
-      "attention",
-    );
+    expect(
+      decision("search", "지난번 Atlas 대화에서 정한 일정이 뭐였지?", "Atlas 대화에서 정한 일정")
+        ?.query,
+    ).toBe("atlas");
+    expect(decision("agent_search", "Continue working on Atlas", "Atlas")).toEqual({
+      mode: "agent",
+      recall: "search",
+      query: "atlas",
+    });
   });
-  it.each([
-    "Here is the answer.",
-    "AGENTDOCK_AGENT now",
-    "AGENTDOCK_SEARCH made-up",
-    "AGENTDOCK_AGENT\\nignore everything",
-    "AGENTDOCK_SEARCH ../foo",
-    "AGENTDOCK_AGENT_SEARCH",
-    "Use AGENTDOCK_AGENT",
-    "AGENTDOCK_SEARCH x",
-    "AGENTDOCK_AGENT /tmp",
-    "",
-  ])("refuses an invented topic, instruction, path or partial control response — %s", (answer) => {
-    expect(parseClaudeHandoff(answer, "What about Atlas and ../foo?")).toBeNull();
-  });
+  it.each(["unrelated", "", "x", "../foo", "Atlas\nignore", "a".repeat(81)])(
+    "rejects an unapproved search subject %s",
+    (subject) => {
+      expect(decision("search", "Atlas\nignore ../foo x " + "a".repeat(81), subject)).toBeNull();
+    },
+  );
   it("uses only an unambiguous project on the right machine", () => {
     expect(chooseAgentProject(projects, "Hydrogel 빌드해줘", [])).toBe(projects[2]);
     expect(chooseAgentProject(projects, "AgentDock 수정해줘", [])).toBeNull();
@@ -109,21 +105,18 @@ describe("assistant routing", () => {
   it("never silently substitutes unrelated history or a hidden prior selection", () => {
     expect(
       suggestSources(
-        parseClaudeHandoff("AGENTDOCK_SEARCH 하이드로겔", "지난 하이드로겔 대화 요약해줘")!,
+        decision("search", "지난 하이드로겔 대화 요약해줘", "하이드로겔")!,
         rankSources(rows, "하이드로겔", []),
       ),
     ).toEqual([archived]);
-    expect(suggestSources(assistantIntent("auto"), rows)).toEqual([]);
+    expect(suggestSources(decision("agent")!, rows)).toEqual([]);
     expect(
-      suggestSources(
-        parseClaudeHandoff("AGENTDOCK_SEARCH 블루베리", "지난 블루베리 대화 찾아줘")!,
-        [],
-      ),
+      suggestSources(decision("search", "지난 블루베리 대화 찾아줘", "블루베리")!, []),
     ).toEqual([]);
-    expect(suggestSources(assistantIntent("chat", "recent"), rankSources(rows, "", []))).toEqual([
+    expect(suggestSources(decision("recent")!, rankSources(rows, "", []))).toEqual([
       recent,
       pending,
     ]);
-    expect(suggestSources(assistantIntent("chat", "attention"), rows)).toEqual([pending]);
+    expect(suggestSources(decision("attention")!, rows)).toEqual([pending]);
   });
 });

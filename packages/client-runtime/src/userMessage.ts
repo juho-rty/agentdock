@@ -1,3 +1,4 @@
+import { displayRequest } from "@t3tools/shared/assistantRouting";
 import {
   type ChatAttachment,
   type ChatFileAttachment,
@@ -107,7 +108,7 @@ export function resolveUserMessagePresentation(message: {
   }
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : displayRequest(message.text),
     attribution:
       message.createdBy !== "agent"
         ? null

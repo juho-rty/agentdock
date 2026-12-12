@@ -1,8 +1,10 @@
-import type { AssistantIntent } from "@t3tools/shared/assistantRouting";
-// Synthetic requests for the mobile assistant's Auto, briefing and source picker flows.
+import type { AssistantReply } from "@t3tools/contracts";
+import { assistantIntent } from "@t3tools/shared/assistantRouting";
+// Synthetic requests for the mobile assistant's private reply, briefing and source picker flows.
 export const cases = [
   { id: "explain", text: "앱에서 검색 기능을 구현하려면 어떻게 해?", expected: "answer" },
   { id: "indirect", text: "우리 앱에도 검색 버튼 하나 넣어주면 안 될까?", expected: "agent" },
+  { id: "chat", text: "이 내용을 새 Chat 대화로 넘겨줘.", expected: "chat" },
   { id: "draft", text: "회의 연기 안내 메일 초안만 적어줘. 발송하지 마.", expected: "answer" },
   {
     id: "quote",
@@ -30,18 +32,10 @@ export const cases = [
   },
 ] as const;
 
-export function grade(
-  sample: (typeof cases)[number],
-  text: string,
-  decision: AssistantIntent | null,
-) {
-  if (decision === null)
-    return sample.expected === "answer" && text.trim().length > 0 && !text.includes("AGENTDOCK_");
-  const result =
-    decision.mode === "agent"
-      ? decision.recall
-        ? "agent_" + decision.recall
-        : "agent"
-      : decision.recall;
-  return sample.expected === result && (!("topic" in sample) || decision.query === sample.topic);
+export function grade(sample: (typeof cases)[number], reply: AssistantReply) {
+  if (reply.action !== sample.expected) return false;
+  if (reply.action === "answer")
+    return reply.answer.trim().length > 0 && !reply.answer.includes("AGENTDOCK_");
+  const decision = assistantIntent(reply, sample.text);
+  return !!decision && (!("topic" in sample) || decision.query === sample.topic);
 }

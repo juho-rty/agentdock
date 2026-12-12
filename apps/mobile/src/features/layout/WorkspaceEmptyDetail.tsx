@@ -1,3 +1,4 @@
+import { isWorkspacePage } from "./workspace/navigation-tab-order";
 import { T, useGT } from "gt-react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Platform, Pressable, View } from "react-native";
@@ -18,7 +19,7 @@ export function WorkspaceEmptyDetail(props: {
   const pullRequests = props.tab === "pullRequests";
   const issues = props.tab === "issues";
   const settings = props.tab === "settings";
-  if (props.tab === "usage") return <View className="flex-1 bg-screen" />;
+  if (isWorkspacePage(props.tab)) return <View className="flex-1 bg-screen" />;
   return (
     <ScreenContent surface="screen">
       <View

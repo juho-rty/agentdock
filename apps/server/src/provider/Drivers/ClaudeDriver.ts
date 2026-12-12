@@ -430,6 +430,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       orchestrationAdapter,
       textGeneration,
+      answerAssistant: textGeneration.answerAssistant,
       consumeResetCredit,
     } satisfies ProviderInstance;
   }),

@@ -228,7 +228,9 @@ function queuedModelError(
   selection: ModelSelection,
 ) {
   if (message.assistant && !assistantClaude(config, projectId, null, selection)) {
-    return m(msg("Claude is unavailable on this computer. Check its sign-in and model settings."));
+    return m(
+      msg("Claude Sonnet is unavailable on this computer. Check its sign-in and model settings."),
+    );
   }
   if (!isModelSelectionUnavailable(config, selection, projectId)) return null;
   const { title, detail } = describeUnavailableModelSelection(config, selection, projectId);

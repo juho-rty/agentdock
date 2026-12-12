@@ -67,17 +67,6 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
           onOpenEnvironments={props.onOpenEnvironments}
         />
       }
-      actions={
-        connectionState.hasConnections
-          ? [
-              {
-                accessibilityLabel: gt("Ask Assistant"),
-                icon: "robot",
-                onPress: () => navigation.navigate("Assistant", {}),
-              },
-            ]
-          : undefined
-      }
       search={{
         value: search.value,
         onChangeText: onSearchQueryChange,

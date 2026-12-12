@@ -4,8 +4,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
-import { T3_CODE_CHAT_MODE_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { AUTO_INSTRUCTIONS, parseClaudeHandoff } from "@t3tools/shared/assistantRouting";
+import { AssistantReply } from "@t3tools/contracts";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
+import * as Schema from "effect/Schema";
+import { assistantPrompt, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import { cases, grade } from "./cases.ts";
 
 const { values } = NodeUtil.parseArgs({
@@ -21,9 +23,16 @@ const { values } = NodeUtil.parseArgs({
 const { out, model } = values;
 const samples = Number(values.samples);
 const selected = cases.filter((c) => !values.case || values.case.split(",").includes(c.id));
-if (!out || !model || !selected.length || !Number.isSafeInteger(samples) || samples < 1)
+if (
+  !out ||
+  !model ||
+  !isAssistantSonnet(model) ||
+  !selected.length ||
+  !Number.isSafeInteger(samples) ||
+  samples < 1
+)
   throw new Error(
-    "Use --out <directory> --model <Claude model> [--case <ids>] [--samples <count>] [--baseline <directory>] [--replay <directory>].",
+    "Use --out <directory> --model <Sonnet model> [--case <ids>] [--samples <count>] [--baseline <directory>] [--replay <directory>].",
   );
 
 type Row = {
@@ -74,20 +83,23 @@ try {
             JSON.stringify({ disableAllHooks: true }),
             "--output-format",
             "json",
-            "--append-system-prompt",
-            T3_CODE_CHAT_MODE_INSTRUCTIONS,
+            "--json-schema",
+            JSON.stringify(toJsonSchemaObject(AssistantReply)),
+            "--permission-mode",
+            "dontAsk",
           ],
           {
             cwd: scratch,
             encoding: "utf8",
-            input: c.text + "\n\n" + AUTO_INSTRUCTIONS,
+            input: assistantPrompt({ request: c.text, history: [], sources: [] }),
+            timeout: 120000,
             stdio: ["pipe", "pipe", "pipe"],
           },
         );
         const reply = JSON.parse(raw);
-        if (reply.is_error || typeof reply.result !== "string")
+        if (reply.is_error || !reply.structured_output)
           throw new Error("Claude did not return a response.");
-        text = reply.result;
+        text = JSON.stringify(reply.structured_output);
         costUSD = Number(reply.total_cost_usd ?? 0);
       }
       results.push({
@@ -96,7 +108,7 @@ try {
         model,
         text,
         costUSD,
-        pass: grade(c, text, parseClaudeHandoff(text, c.text)),
+        pass: grade(c, Schema.decodeUnknownSync(AssistantReply)(JSON.parse(text))),
       });
       NodeFS.writeFileSync(NodePath.join(out, "results.json"), JSON.stringify(results, null, 2));
     }

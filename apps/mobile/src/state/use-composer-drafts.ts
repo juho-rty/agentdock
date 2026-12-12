@@ -611,7 +611,7 @@ export function resetComposerDraftsLoadState(): void {
   persistRetryNeeded = false;
 }
 
-function attachmentContextRecord(
+export function attachmentContextRecord(
   attachment: DraftComposerAttachment,
   contextId = ComposerContextId.make(attachment.id),
 ) {
