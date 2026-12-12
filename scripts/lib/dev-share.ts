@@ -9,6 +9,7 @@ import {
   type TailscaleCommandError,
   type TailscaleServeHttpsDisabledError,
   type TailscaleStderrDiagnostic,
+  type TailscaleStatusParseError,
 } from "@t3tools/tailscale";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -25,7 +26,7 @@ const DIAGNOSTIC_EXPLANATIONS: Record<TailscaleStderrDiagnostic, string | undefi
 };
 
 const explainCommandFailure = (
-  error: TailscaleCommandError | TailscaleServeHttpsDisabledError,
+  error: TailscaleCommandError | TailscaleServeHttpsDisabledError | TailscaleStatusParseError,
 ): string | undefined =>
   error._tag === "TailscaleServeHttpsDisabledError"
     ? "HTTPS is not enabled on this tailnet — enable HTTPS certificates at https://login.tailscale.com/admin/dns"
@@ -162,8 +163,7 @@ export const shareDevServer = Effect.fn("devShare.shareDevServer")(function* (in
     host: target.host.replace(/^\[|\]$/gu, ""),
   }).pipe(
     Effect.mapError((error) => {
-      const explanation =
-        error._tag === "TailscaleStatusParseError" ? undefined : explainCommandFailure(error);
+      const explanation = explainCommandFailure(error);
       return new DevServeFailedError({
         stage: "read-existing",
         webPort: input.webPort,
