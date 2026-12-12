@@ -2718,6 +2718,13 @@ it.layer(
       expectedHome: "/configured/codex-shadow",
     },
     {
+      name: "Codex shadow home with an inherited database directory",
+      driver: "codex",
+      variable: "CODEX_HOME",
+      config: { shadowHomePath: "/configured/codex-shadow" },
+      expectedHome: "/configured/codex-shadow",
+    },
+    {
       name: "Claude home",
       driver: "claudeAgent",
       variable: "CLAUDE_CONFIG_DIR",
@@ -2737,6 +2744,11 @@ it.layer(
       });
 
       expect(environment[variable]).toBe(path.resolve(expectedHome));
+      const sharedHome =
+        config.homePath ?? path.join(yield* HostProcess.HomeDirectory, ".environment-account");
+      expect(environment.CODEX_SQLITE_HOME).toBe(
+        config.shadowHomePath ? path.resolve(sharedHome) : undefined,
+      );
     }).pipe(
       Effect.provide(
         ServerSettings.layerTest({

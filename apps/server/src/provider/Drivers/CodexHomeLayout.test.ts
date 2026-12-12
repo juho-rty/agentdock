@@ -11,6 +11,7 @@ import {
   CodexShadowHomePathConflictError,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
+  withCodexSqliteHome,
 } from "./CodexHomeLayout.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 const decodeCodexSettingsValue = Schema.decodeSync(CodexSettings);
@@ -361,29 +362,87 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
     );
 
     it.effect.skipIf(!symlinksSupported)(
-      "sets a shadow home's own log database aside and shares the shared one",
+      "preserves a linked database and local sidecars across repeated account setup",
       () =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const sharedHome = yield* makeTempDir("t3code-codex-shared-");
-          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
-          const shadowHome = path.join(shadowRoot, "shadow");
-          yield* writeTextFile(path.join(sharedHome, "logs_2.sqlite"), "shared");
-          yield* writeTextFile(path.join(shadowHome, "logs_2.sqlite"), "local");
-
+          const shadowHome = yield* makeTempDir("t3code-codex-shadow-");
+          const database = "goals_1.sqlite";
+          const sharedDb = path.join(sharedHome, database);
+          const shadowDb = path.join(shadowHome, database);
+          yield* writeTextFile(sharedDb, "shared");
+          yield* fileSystem.symlink(sharedDb, shadowDb);
+          const entries = [
+            "goals_1.sqlite-shm",
+            "goals_1.sqlite-wal",
+            "logs_2.sqlite",
+            "memories_v2_1.sqlite-journal",
+            "thread_history_1.sqlite-wal",
+          ];
+          for (const name of entries) {
+            yield* writeTextFile(path.join(sharedHome, name), "shared");
+            yield* writeTextFile(path.join(shadowHome, name), "account");
+          }
           const layout = yield* resolveCodexHomeLayout(
             decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
           );
           yield* materializeCodexShadowHome(layout);
+          const wal = "queue_1.sqlite-wal";
+          const target = path.join(sharedHome, wal);
+          const link = path.join(shadowHome, wal);
+          yield* fileSystem.symlink(target, link);
+          yield* materializeCodexShadowHome(layout);
+          expect(yield* fileSystem.readLink(link)).toBe(target);
+          yield* writeTextFile(target, "reopened");
+          yield* materializeCodexShadowHome(layout);
+          expect(yield* fileSystem.readLink(link)).toBe(target);
 
-          expect(yield* fileSystem.readLink(path.join(shadowHome, "logs_2.sqlite"))).toBe(
-            path.join(sharedHome, "logs_2.sqlite"),
+          expect(yield* fileSystem.readLink(shadowDb)).toBe(sharedDb);
+          expect(yield* fileSystem.readFileString(sharedDb)).toBe("shared");
+          for (const name of entries) {
+            expect(yield* fileSystem.readFileString(path.join(sharedHome, name))).toBe("shared");
+            expect(yield* fileSystem.readFileString(path.join(shadowHome, name))).toBe("account");
+          }
+          expect(
+            (yield* fileSystem.readDirectory(shadowHome)).some((n) => n.includes(".local-")),
+          ).toBe(false);
+        }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
+      "uses the shared SQLite directory without creating any database links",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+          const shadowHome = yield* makeTempDir("t3code-codex-shadow-");
+          const layout = yield* resolveCodexHomeLayout(
+            decodeCodexSettings({ homePath: sharedHome, shadowHomePath: shadowHome }),
           );
-          const setAside = (yield* fileSystem.readDirectory(shadowHome)).filter((name) =>
-            name.startsWith("logs_2.sqlite.local-"),
+          const original = { CODEX_HOME: shadowHome };
+          expect(withCodexSqliteHome(layout, original)).toEqual({
+            CODEX_HOME: shadowHome,
+            CODEX_SQLITE_HOME: sharedHome,
+          });
+          expect(original).toEqual({ CODEX_HOME: shadowHome });
+          const custom = { ...original, CODEX_SQLITE_HOME: path.join(sharedHome, "custom") };
+          expect(withCodexSqliteHome(layout, custom)).toEqual(custom);
+          const names = [
+            "goals_1.sqlite",
+            "queue_2.sqlite-wal",
+            "state_5.sqlite-shm",
+            "logs_2.sqlite",
+          ];
+          for (const name of names) yield* writeTextFile(path.join(sharedHome, name), "database");
+          yield* materializeCodexShadowHome(layout);
+          const shadowEntries = yield* fileSystem.readDirectory(shadowHome);
+          for (const name of names) expect(shadowEntries).not.toContain(name);
+          expect(yield* fileSystem.readLink(path.join(shadowHome, "sessions"))).toBe(
+            path.join(sharedHome, "sessions"),
           );
-          expect(setAside).toHaveLength(1);
         }),
     );
 

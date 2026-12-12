@@ -41,10 +41,16 @@ const REPLACEABLE_SHARED_RUNTIME_ENTRIES = new Set([
   "thread-writer-locks",
   ".sqlite-maintenance.lock",
 ]);
-// Codex writes database backups and its log database into whichever home it runs in, so a
-// shadow home can hold its own copy from before it shared them. That copy is renamed, never deleted.
-function isSetAsideSharedEntry(entryName: string): boolean {
-  return entryName === "db-backups" || /^logs_\d+\.sqlite(?:-shm|-wal)?$/.test(entryName);
+// Codex creates and unlinks SQLite sidecars while it runs. Point it at one directory
+// instead of linking individual files, which can split a database from its write-ahead log.
+const CODEX_DATABASE_ENTRY = /^[a-z][a-z0-9_]*_\d+\.sqlite(?:-shm|-wal|-journal)?$/;
+
+export function withCodexSqliteHome(
+  layout: CodexHomeLayout,
+  environment: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  if (layout.mode !== "authOverlay" || environment.CODEX_SQLITE_HOME?.trim()) return environment;
+  return { ...environment, CODEX_SQLITE_HOME: layout.sharedHomePath };
 }
 
 function resolveHomePath(path: Path.Path, home: string, value: string | undefined): string {
@@ -262,7 +268,7 @@ const ensureSymlink = Effect.fn("CodexHomeLayout.ensureSymlink")(function* (inpu
     }),
   );
 
-  if (state._tag === "NotSymlink" && isSetAsideSharedEntry(input.entryName)) {
+  if (state._tag === "NotSymlink" && input.entryName === "db-backups") {
     const setAside = `${link}.local-${yield* Clock.currentTimeMillis}`;
     yield* input.fileSystem.rename(link, setAside).pipe(
       Effect.catchTags({
@@ -438,7 +444,11 @@ export const materializeCodexShadowHome = Effect.fn("materializeCodexShadowHome"
   );
   const entries = new Set<string>(KNOWN_SHARED_DIRECTORIES);
   for (const entryName of sharedEntryNames) {
-    if (!PRIVATE_ENTRY_NAMES.has(entryName) && !SHADOW_LOCAL_ENTRY_NAMES.has(entryName)) {
+    if (
+      !PRIVATE_ENTRY_NAMES.has(entryName) &&
+      !SHADOW_LOCAL_ENTRY_NAMES.has(entryName) &&
+      !CODEX_DATABASE_ENTRY.test(entryName)
+    ) {
       entries.add(entryName);
     }
   }
