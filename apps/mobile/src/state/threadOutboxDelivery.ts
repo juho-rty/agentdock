@@ -22,6 +22,9 @@ import {
   MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
+  type ProjectId,
+  type ModelSelection,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
@@ -39,6 +42,7 @@ import { m } from "../i18n/messages";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
+import { assistantClaude } from "../lib/assistantClaude";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
 import { serializeComposerMessageForServer, uploadedComposerContext } from "../lib/composerContext";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
@@ -215,6 +219,20 @@ function findCreationProject(
       candidate.environmentId === message.environmentId &&
       candidate.id === message.creation?.projectId,
   );
+}
+
+function queuedModelError(
+  message: QueuedThreadMessage,
+  config: ServerConfig,
+  projectId: ProjectId,
+  selection: ModelSelection,
+) {
+  if (message.assistant && !assistantClaude(config, projectId, null, selection)) {
+    return m(msg("Claude is unavailable on this computer. Check its sign-in and model settings."));
+  }
+  if (!isModelSelectionUnavailable(config, selection, projectId)) return null;
+  const { title, detail } = describeUnavailableModelSelection(config, selection, projectId);
+  return [title, detail].join(". ");
 }
 
 function settingsCommandId(message: QueuedThreadMessage, setting: string): CommandId {
@@ -864,14 +882,13 @@ export function createThreadOutboxDelivery(): {
     );
     if (!serverConfig) return yield* retryDelivery;
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
-    if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
-      const { title, detail } = describeUnavailableModelSelection(
-        serverConfig,
-        settings.modelSelection,
-        thread.projectId,
-      );
-      return yield* restoreQueuedMessage(queuedMessage, `${title}. ${detail}`);
-    }
+    const modelError = queuedModelError(
+      queuedMessage,
+      serverConfig,
+      thread.projectId,
+      settings.modelSelection,
+    );
+    if (modelError) return yield* restoreQueuedMessage(queuedMessage, modelError);
     // The server would refuse this mode in settings sync, which retries forever; stop first.
     const runtimeModeDenial = managedRuntimeModeDenial(
       serverConfig.managedPolicy,
@@ -947,14 +964,13 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return yield* retryDelivery;
-    if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, thread.projectId)) {
-      const { title, detail } = describeUnavailableModelSelection(
-        currentConfig,
-        settings.modelSelection,
-        thread.projectId,
-      );
-      return yield* restoreQueuedMessage(persistedMessage, `${title}. ${detail}`);
-    }
+    const currentModelError = queuedModelError(
+      persistedMessage,
+      currentConfig,
+      thread.projectId,
+      settings.modelSelection,
+    );
+    if (currentModelError) return yield* restoreQueuedMessage(persistedMessage, currentModelError);
     const sendSettings = resolveQueuedThreadSettings(
       queuedMessage,
       settings,
@@ -1013,10 +1029,14 @@ export function createThreadOutboxDelivery(): {
           attachments: prepared.attachments,
         },
         modelSelection: sendSettings.modelSelection,
-        titleSeed: deriveThreadTitleSeed(
-          { text: queuedMessage.text, attachments: queuedMessage.attachments },
-          m,
-        ),
+        ...(queuedMessage.assistant
+          ? {}
+          : {
+              titleSeed: deriveThreadTitleSeed(
+                { text: queuedMessage.text, attachments: queuedMessage.attachments },
+                m,
+              ),
+            }),
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
@@ -1068,14 +1088,13 @@ export function createThreadOutboxDelivery(): {
       },
       serverConfig.providers,
     );
-    if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, creation.projectId)) {
-      const { title, detail } = describeUnavailableModelSelection(
-        serverConfig,
-        settings.modelSelection,
-        creation.projectId,
-      );
-      return yield* restoreQueuedMessage(queuedMessage, `${title}. ${detail}`);
-    }
+    const modelError = queuedModelError(
+      queuedMessage,
+      serverConfig,
+      creation.projectId,
+      settings.modelSelection,
+    );
+    if (modelError) return yield* restoreQueuedMessage(queuedMessage, modelError);
     const runtimeModeDenial = managedRuntimeModeDenial(
       serverConfig.managedPolicy,
       settings.runtimeMode,
@@ -1114,14 +1133,13 @@ export function createThreadOutboxDelivery(): {
       serverEnvironment.configValueAtom(queuedMessage.environmentId),
     );
     if (!currentConfig) return yield* retryDelivery;
-    if (isModelSelectionUnavailable(currentConfig, settings.modelSelection, creation.projectId)) {
-      const { title, detail } = describeUnavailableModelSelection(
-        currentConfig,
-        settings.modelSelection,
-        creation.projectId,
-      );
-      return yield* restoreQueuedMessage(persistedMessage, `${title}. ${detail}`);
-    }
+    const currentModelError = queuedModelError(
+      persistedMessage,
+      currentConfig,
+      creation.projectId,
+      settings.modelSelection,
+    );
+    if (currentModelError) return yield* restoreQueuedMessage(persistedMessage, currentModelError);
     const sendSettings = resolveQueuedThreadSettings(
       queuedMessage,
       settings,
@@ -1179,7 +1197,11 @@ export function createThreadOutboxDelivery(): {
         commandId: queuedMessage.commandId,
         messageId: queuedMessage.messageId,
         createdAt: queuedMessage.createdAt,
-        titleText: queuedMessage.text,
+        // A separate title generator could send the request to a different provider.
+        titleText: queuedMessage.assistant
+          ? queuedMessage.text.split("\n", 1)[0]!
+          : queuedMessage.text,
+        generateTitle: !queuedMessage.assistant,
         ...serializeComposerMessageForServer(
           queuedMessage.text.trim(),
           uploadedComposerContext(

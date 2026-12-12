@@ -35,6 +35,7 @@ import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import type { EnvironmentShellState } from "./shell.ts";
+import { fetchEnvironmentBoundedThreadSnapshot } from "./boundedThreadSnapshotHttp.ts";
 import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
 
 export function createOrchestrationEnvironmentAtoms<R, E>(
@@ -51,6 +52,24 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     >;
   } = {},
 ) {
+  const threadRead = Effect.fn("orchestration.threadRead")(function* (threadId: ThreadId) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+    if (Option.isNone(prepared)) {
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        ...translatableMessage(msg("The source environment is not connected.")),
+      });
+    }
+    return {
+      prepared: prepared.value,
+      threadId,
+      signer: yield* Effect.serviceOption(ManagedRelayDpopSigner.ManagedRelayDpopSigner),
+      remoteAuthorization: yield* Effect.serviceOption(
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+      ),
+    };
+  });
   const onCheckpointDiffAnswer =
     options.onCheckpointDiffAnswer === undefined
       ? {}
@@ -122,27 +141,29 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         );
       }),
     }),
+    // Read the same limited window as opening a thread without subscribing,
+    // marking it visited, or exporting its full work log to the phone.
+    threadPreview: createEnvironmentCommand(runtime, {
+      label: "environment-data:orchestration:thread-preview",
+      execute: Effect.fn("orchestration.threadPreview")(function* (input: {
+        readonly threadId: ThreadId;
+      }) {
+        const { projection } = yield* fetchEnvironmentBoundedThreadSnapshot(
+          yield* threadRead(input.threadId),
+        );
+        return {
+          threadId: projection.thread.id,
+          projectId: projection.thread.projectId,
+          items: projection.visibleTurnItems,
+        };
+      }),
+    }),
     threadTranscript: createEnvironmentCommand(runtime, {
       label: "environment-data:orchestration:thread-transcript",
       execute: Effect.fn("orchestration.execute")(function* (input: {
         readonly threadId: ThreadId;
       }) {
-        const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-        const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-        if (Option.isNone(prepared)) {
-          return yield* new EnvironmentRpcUnavailableError({
-            environmentId: supervisor.target.environmentId,
-            ...translatableMessage(msg("The source environment is not connected.")),
-          });
-        }
-        return yield* fetchEnvironmentThreadTranscript({
-          prepared: prepared.value,
-          threadId: input.threadId,
-          signer: yield* Effect.serviceOption(ManagedRelayDpopSigner.ManagedRelayDpopSigner),
-          remoteAuthorization: yield* Effect.serviceOption(
-            RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
-          ),
-        });
+        return yield* fetchEnvironmentThreadTranscript(yield* threadRead(input.threadId));
       }),
     }),
     v2: {

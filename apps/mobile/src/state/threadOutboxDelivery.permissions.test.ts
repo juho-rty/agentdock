@@ -123,7 +123,10 @@ vi.mock("./threads", async () => {
   };
 });
 vi.mock("./git", () => ({ gitEnvironment: { preparePullRequestThread: state.checkout } }));
-vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
+vi.mock("../lib/modelOptions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/modelOptions")>()),
+  isModelSelectionUnavailable: state.modelUnavailable,
+}));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "abcd" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
 vi.mock("./composer-attachment-uploads", () => ({ uploadComposerAttachmentShared: vi.fn() }));
@@ -177,7 +180,7 @@ vi.mock("./use-composer-drafts", async () => {
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -355,6 +358,27 @@ afterEach(() => {
 });
 
 describe("queued task operation access", () => {
+  it("restores an assistant request to its draft if only a different provider remains on reconnect", async () => {
+    const queued = message({
+      assistant: true,
+      text: "Assistant request after reconnect",
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-fixture",
+      },
+      runtimeMode: "approval-required",
+    });
+    await state.manager.enqueue(queued);
+    startDelivery();
+    expect(remaining()).toEqual([queued]);
+    setOperateGrant("secondary", true);
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(remaining()).toEqual([]);
+    expect(state.draftText).toBe("Keep this draft separate\nAssistant request after reconnect");
+  });
+
   it("parks a connected read-only target, then delivers its unchanged queue after a grant", async () => {
     const queued = message();
     await state.manager.enqueue(queued);

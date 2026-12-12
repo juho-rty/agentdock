@@ -1,3 +1,4 @@
+import { useNavigation } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react-native";
@@ -36,6 +37,7 @@ export function ThreadHeader(props: {
   readonly thread?: EnvironmentThreadShell | null;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
@@ -69,6 +71,19 @@ export function ThreadHeader(props: {
   const isSettled = thread?.settledOverride === "settled";
 
   const threadMenuItems: AppBarMenuItem[] = [
+    ...(thread !== null
+      ? [
+          {
+            id: "ask-assistant",
+            title: gt("Ask Assistant"),
+            icon: "bubble.left.and.bubble.right",
+            onPress: () =>
+              navigation.navigate("Assistant", {
+                source: { environmentId: thread.environmentId, threadId: thread.id },
+              }),
+          } satisfies AppBarMenuItem,
+        ]
+      : []),
     ...(props.onRenameThread
       ? [
           {

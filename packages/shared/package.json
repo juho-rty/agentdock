@@ -15,6 +15,10 @@
       "types": "./src/changedFileKind.ts",
       "import": "./src/changedFileKind.ts"
     },
+    "./assistantRouting": {
+      "types": "./src/assistantRouting.ts",
+      "import": "./src/assistantRouting.ts"
+    },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
       "import": "./src/authScopeOptions.ts"

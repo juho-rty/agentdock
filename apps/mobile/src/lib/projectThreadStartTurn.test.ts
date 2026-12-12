@@ -53,6 +53,13 @@ describe("project thread title", () => {
       startFromOrigin: false,
       worktreeBranchName: "unused",
     } satisfies ProjectThreadStartTurnSpec;
+    const fixedTitle = buildProjectThreadStartTurnInput({
+      ...spec,
+      titleText: "My request",
+      generateTitle: false,
+    });
+    expect(fixedTitle.bootstrap.createThread.title).toBe("My request");
+    expect(fixedTitle.titleSeed).toBeUndefined();
     const input = buildProjectThreadStartTurnInput(spec);
 
     expect(input.titleSeed).toBe(title);

@@ -8,6 +8,9 @@ import * as Semaphore from "effect/Semaphore";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
 import {
   EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
   IssueInvolvement,
   IssueListSort,
   IssueListState,
@@ -135,7 +138,21 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+// The server remains the only store for assistant conversations. These
+// references make them resumable without copying text into preferences.
+const AssistantSession = Schema.Struct({
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  threadId: ThreadId,
+  mode: Schema.Literals(["chat", "agent"]),
+  autoMessageId: Schema.optionalKey(MessageId),
+});
+export type AssistantSession = typeof AssistantSession.Type;
+const isAssistantSession = Schema.is(AssistantSession);
+export const ASSISTANT_HISTORY_LIMIT = 20;
+
 export interface Preferences {
+  readonly assistantHistory?: readonly AssistantSession[];
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
@@ -266,6 +283,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workingShelfEnabled?: boolean;
     useLastProjectForNewThreads?: boolean;
     lastThreadProject?: typeof ThreadProject.Type;
+    assistantHistory?: readonly AssistantSession[];
     modelFavorites?: Preferences["modelFavorites"];
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
@@ -404,6 +422,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.useLastProjectForNewThreads === "boolean") {
     preferences.useLastProjectForNewThreads = parsed.useLastProjectForNewThreads;
+  }
+  if (Array.isArray(parsed.assistantHistory)) {
+    preferences.assistantHistory = parsed.assistantHistory
+      .filter(isAssistantSession)
+      .slice(0, ASSISTANT_HISTORY_LIMIT);
   }
   if (isThreadProject(parsed.lastThreadProject)) {
     preferences.lastThreadProject = parsed.lastThreadProject;

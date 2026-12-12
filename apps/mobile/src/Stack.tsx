@@ -194,6 +194,9 @@ const McpAppFullscreenScreen = lazyScreen(() =>
     default: m.McpAppFullscreenScreen,
   })),
 );
+const AssistantScreen = lazyScreen(() =>
+  import("./features/assistant/AssistantScreen").then((m) => ({ default: m.AssistantScreen })),
+);
 const ThreadGuestShareSheet = lazyScreen(() =>
   import("./features/threads/ThreadGuestShareSheet").then((m) => ({
     default: m.ThreadGuestShareSheet,
@@ -1020,6 +1023,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadBackgroundWork: createNativeStackScreen({
       screen: ThreadBackgroundWorkSheet,
       options: sheetRoute({ detent: 0.5, androidMaxDetent: 0.9 }),
+    }),
+    Assistant: createNativeStackScreen({
+      screen: AssistantScreen,
+      options: modalRoute({ header: "solid" }),
     }),
     ThreadAgents: createNativeStackScreen({
       screen: ThreadAgentsSheet,
