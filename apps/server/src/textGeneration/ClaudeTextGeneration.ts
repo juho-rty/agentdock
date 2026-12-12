@@ -13,6 +13,7 @@ import {
   type ClaudeSettings,
   TextGenerationError,
 } from "@t3tools/contracts";
+import { readAssistantBlocks } from "./AssistantAttachments.ts";
 import { assistantPrompt, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
@@ -283,15 +284,19 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       "Failed to encode Claude CLI settings.",
     );
 
-    // `claude -p` accepts images only as content blocks of a stream-json user message.
-    const imageBlocks = yield* readImageBlocks(attachments);
-    const streamJson = imageBlocks.length > 0;
+    const blocks =
+      operation === "answerAssistant" && attachments?.length
+        ? yield* readAssistantBlocks(attachments, serverConfig.attachmentsDir).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+          )
+        : yield* readImageBlocks(attachments);
+    const streamJson = blocks.length > 0;
     const stdin = streamJson
       ? `${yield* encodeJsonForOperation(
           operation,
           {
             type: "user",
-            message: { role: "user", content: [{ type: "text", text: prompt }, ...imageBlocks] },
+            message: { role: "user", content: [{ type: "text", text: prompt }, ...blocks] },
           },
           "Failed to encode Claude CLI input.",
         )}\n`
@@ -455,6 +460,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         cwd: "",
         modelSelection: { instanceId: input.instanceId, model: input.model },
         prompt: assistantPrompt(input),
+        attachments: input.attachments,
         outputSchema: AssistantReply,
       }),
   };

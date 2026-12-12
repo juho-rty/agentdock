@@ -180,6 +180,8 @@ import { startComposerDraftOperation } from "./composerDraftOperations";
 import { threadOutboxManager } from "./thread-outbox";
 import {
   appendComposerDraftAttachments,
+  assistantDraftKey,
+  composerDraftUploadSourcesAtom,
   captureComposerDraftInsertion,
   countComposerDraftAttachmentsAfterSelection,
   getComposerDraftAfterSelection,
@@ -1298,6 +1300,36 @@ describe("mobile composer drafts", () => {
 
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
     expect(composerAttachmentCleanupMocks.releaseUploads).not.toHaveBeenCalled();
+  });
+
+  it("excludes Assistant drafts from disk, hydration and background attachment uploads", async () => {
+    const key = assistantDraftKey("private");
+    setComposerDraftText("environment:thread", "public draft");
+    setComposerDraftText(key, "private draft");
+    appendComposerDraftAttachments(
+      key,
+      [
+        {
+          type: "file",
+          id: "secret",
+          name: "private.txt",
+          sizeBytes: 2,
+          mimeType: "text/plain",
+          fileUri: "file:///documents/t3-composer-attachments/private.txt",
+        },
+      ],
+      { appendReference: true },
+    );
+    const draft = getComposerDraftSnapshot(key);
+    expect(draft.attachments).toHaveLength(1);
+    expect(appAtomRegistry.get(composerDraftUploadSourcesAtom)[key]).toBeUndefined();
+    await flushComposerDrafts();
+    expect(composerDraftFileMocks.getDocument()).toContain("public draft");
+    expect(composerDraftFileMocks.getDocument()).not.toContain("private");
+    expect(
+      decodePersistedComposerState({ schemaVersion: 1, drafts: { [key]: draft } }).drafts[key],
+    ).toBeUndefined();
+    expect(getComposerDraftSnapshot(key).text).toContain("private draft");
   });
 
   it("retains offline image bytes and newer edits when an early upload finishes", async () => {

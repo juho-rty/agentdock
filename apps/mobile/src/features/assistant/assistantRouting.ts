@@ -35,7 +35,6 @@ export function chooseAgentProject<T extends Project>(
   projects: readonly T[],
   text: string,
   sources: readonly AssistantSource[],
-  current?: T | null,
 ): T | null {
   const normalized = normalize(text);
   const named = projects.filter(
@@ -47,9 +46,7 @@ export function chooseAgentProject<T extends Project>(
   const referenced = available.filter((p) =>
     sources.some((s) => s.environmentId === p.environmentId && s.projectId === p.id),
   );
-  if (referenced.length === 1) return referenced[0]!;
-  if (named.length > 1 || referenced.length > 1) return null;
-  return current ?? (available.length === 1 ? available[0]! : null);
+  return referenced.length === 1 ? referenced[0]! : null;
 }
 
 /** Search mounts older matches into the visible catalog. Do not synthesize

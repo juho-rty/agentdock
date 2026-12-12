@@ -6,6 +6,7 @@ import {
 import { isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import * as Effect from "effect/Effect";
 
+import { validAssistantUploads } from "./AssistantAttachments.ts";
 import type { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstallationGate } from "../provider/ProviderInstallationGate.ts";
 
@@ -17,7 +18,10 @@ export function makeAssistantReply(
 ) {
   const run = Effect.fn("AssistantReply.run")(function* (input: AssistantRequest) {
     const unavailable = new AssistantReplyError({ reason: "unavailable" });
-    if (!input.request.trim() || !isAssistantSonnet(input.model)) return yield* unavailable;
+    if ((!input.request.trim() && !input.attachments?.length) || !isAssistantSonnet(input.model))
+      return yield* unavailable;
+    if (input.attachments && !validAssistantUploads(input.attachments))
+      return yield* new AssistantReplyError({ reason: "attachment" });
     const instance = yield* registry.getInstance(input.instanceId);
     if (
       !instance ||
@@ -47,10 +51,18 @@ export function makeAssistantReply(
       )
     )
       return yield* unavailable;
-    const reply = yield* instance
-      .answerAssistant(input)
-      .pipe(Effect.mapError(() => new AssistantReplyError({ reason: "failed" })));
-    if (reply.action === "answer" && !reply.answer.trim())
+    const reply = yield* instance.answerAssistant(input).pipe(
+      Effect.mapError(
+        (error) =>
+          new AssistantReplyError({
+            reason: error.operation === "assistantAttachments" ? "attachment" : "failed",
+          }),
+      ),
+    );
+    if (
+      (reply.action === "answer" && !reply.answer.trim()) ||
+      (!input.request.trim() && reply.action !== "answer")
+    )
       return yield* new AssistantReplyError({ reason: "failed" });
     return reply.action === "answer" ? { ...reply, subject: "" } : { ...reply, answer: "" };
   });

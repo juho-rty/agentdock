@@ -6,13 +6,13 @@ import { Alert, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { ComposerSurface } from "../../components/ComposerSurface";
+import { COMPOSER_BOTTOM_GUTTER, useComposerBottomInset } from "../../components/ComposerSurface";
+import { ThreadComposer } from "../threads/ThreadComposer";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction } from "../../components/ui/AppBar.types";
-import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { ControlPill } from "../../components/ui/ControlPill";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
@@ -21,7 +21,7 @@ import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { AssistantAnswer } from "./AssistantAnswer";
-import { SourcePicker, DestinationPicker, AttentionList } from "./AssistantPicker";
+import { SourcePicker, AttentionList } from "./AssistantPicker";
 import { AssistantReview } from "./AssistantReview";
 import { removeAssistantConversation } from "./assistantHistory";
 import { sourceKey } from "./assistantRouting";
@@ -51,6 +51,7 @@ function Assistant({
   const tabs = useWorkspaceTabs();
   const bar = useBarOverlap();
   const insets = useSafeAreaInsets();
+  const composerInset = useComposerBottomInset();
   const keyboard = useKeyboardState((k) => k.isVisible);
   const state = useAssistantConversation(workspace, source);
   const { pane, show, back, busy, history, data, review, target } = state;
@@ -73,13 +74,15 @@ function Assistant({
           ? gt("Needs my attention")
           : pane === "history"
             ? gt("Assistant history")
-            : pane === "destination" && review?.mode === "agent"
-              ? gt("Choose a project")
-              : pane === "destination" || pane === "host"
-                ? gt("Choose a computer")
-                : gt("Assistant");
+            : gt("Assistant");
   const actions: AppBarAction[] = main
     ? [
+        {
+          icon: "magnifyingglass",
+          accessibilityLabel: gt("Reference conversations"),
+          onPress: () => show("sources"),
+          disabled: busy,
+        },
         {
           icon: "clock",
           accessibilityLabel: gt("Assistant history"),
@@ -123,21 +126,31 @@ function Assistant({
       <ScreenContent surface={workspace ? "canvas" : "sheet"}>
         <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
           <View
-            className="min-h-0 flex-1 gap-2 px-4"
-            style={{ paddingTop: bar + 4, paddingBottom: bottom }}
+            className={main ? "min-h-0 flex-1" : "min-h-0 flex-1 gap-2 px-4"}
+            style={{ paddingTop: bar + 4, paddingBottom: main ? 0 : bottom }}
           >
             {history.saveFailed ? (
-              <Text className="text-xs text-danger-foreground">
+              <Text className="px-4 text-xs text-danger-foreground">
                 {gt("Some Assistant messages could not be saved or loaded.")}
               </Text>
             ) : null}
             {state.error && (main || pane === "review") ? (
-              <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+              <Text accessibilityRole="alert" className="px-4 text-sm text-danger-foreground">
                 {state.error}
               </Text>
             ) : null}
             {main ? (
-              <AssistantMain state={state} />
+              <AssistantMain
+                state={state}
+                bottomInset={
+                  keyboard
+                    ? 0
+                    : Math.max(
+                        composerInset,
+                        (workspace ? (tabs?.bottomClearance ?? 0) : 0) - COMPOSER_BOTTOM_GUTTER,
+                      )
+                }
+              />
             ) : searching ? (
               <SourcePicker
                 query={state.query}
@@ -160,31 +173,12 @@ function Assistant({
               />
             ) : pane === "history" ? (
               <History state={state} />
-            ) : pane === "host" ? (
-              <DestinationPicker
-                destinations={state.hosts}
-                selected={state.computer ?? null}
-                onSelect={state.selectHost}
-              />
-            ) : pane === "destination" ? (
-              <DestinationPicker
-                destinations={state.targets}
-                selected={target}
-                onSelect={state.selectTarget}
-              />
             ) : review && target ? (
               <AssistantReview
                 request={state.text.trim()}
                 excerpts={review.excerpts}
                 mode={review.mode}
-                destination={target}
-                changeDestination={
-                  review.mode !== "assistant" && state.targets.length > 1 && !busy
-                    ? () => show("destination")
-                    : undefined
-                }
-                branch={state.branch}
-                worktree={state.worktree}
+                projectTitle={target.kind === "project" ? target.project?.title : undefined}
                 includeHistory={state.includeHistory}
                 toggleHistory={
                   state.active ? () => state.setIncludeHistory(!state.includeHistory) : undefined
@@ -204,159 +198,121 @@ function Assistant({
   );
 }
 
-function AssistantMain({ state }: { readonly state: Model }) {
+function AssistantMain({
+  state,
+  bottomInset,
+}: {
+  readonly state: Model;
+  readonly bottomInset: number;
+}) {
   const gt = useGT();
-  const { busy, active, show, data, text, history, hostLabel } = state;
-  const chooseHost = !active && !busy;
+  const { busy, active, show, history, environmentId } = state;
   return (
     <>
-      {active ? (
-        <AssistantAnswer session={active} open={state.open} />
-      ) : !history.ready ? (
-        <View className="flex-1 justify-center">
-          <AppActivityIndicator />
-        </View>
-      ) : (
-        <ScrollView
-          className="min-h-0 flex-1"
-          contentContainerClassName="grow justify-center gap-5 py-6"
-          keyboardShouldPersistTaps="handled"
-        >
-          <View className="items-center gap-3">
-            <SymbolView name="person.bubble" size={32} tintColorClassName="accent-icon" />
+      <View className="min-h-0 flex-1 px-4">
+        {active ? (
+          <AssistantAnswer session={active} open={state.open} />
+        ) : !history.ready ? (
+          <View className="flex-1 justify-center">
+            <AppActivityIndicator />
+          </View>
+        ) : (
+          <View className="flex-1 items-center justify-center gap-4">
             <Text className="text-center text-xl font-t3-semibold">{gt("How can I help?")}</Text>
-          </View>
-          <View className="overflow-hidden rounded-2xl bg-card px-4">
-            {(
-              [
-                { label: gt("Recent briefing"), icon: "clock", press: () => state.shortcut(false) },
-                {
-                  label: gt("Needs my attention"),
-                  icon: "checkmark.circle",
-                  press: () => show("attention"),
-                },
-                {
-                  label: gt("Search threads"),
-                  icon: "magnifyingglass",
-                  press: () => show("sources"),
-                },
-              ] as const
-            ).map((action, i) => (
-              <Pressable
-                key={action.icon}
-                disabled={busy || (i === 0 && !!text.trim())}
-                onPress={action.press}
-                accessibilityRole="button"
-                className={
-                  i
-                    ? "min-h-14 flex-row items-center gap-3 border-t border-border py-2 active:opacity-60"
-                    : "min-h-14 flex-row items-center gap-3 py-2 active:opacity-60"
-                }
-              >
-                <SymbolView name={action.icon} size={18} tintColorClassName="accent-icon" />
-                <Text className="flex-1 font-t3-medium">{action.label}</Text>
-                {i === 1 && state.waitingThreads.length ? (
-                  <Text className="text-sm text-foreground-muted">
-                    {state.waitingThreads.length}
-                  </Text>
-                ) : null}
-                <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
-              </Pressable>
-            ))}
-          </View>
-          {data.disconnected ? (
-            <Text className="text-center text-xs text-foreground-muted">
-              {gt("Only connected computers are included.")}
-            </Text>
-          ) : null}
-        </ScrollView>
-      )}
-      {busy ? (
-        <View className="items-start px-2 py-2">
-          <AppActivityIndicator size="small" />
-        </View>
-      ) : null}
-      {state.sources.length ? (
-        <View className="flex-row">
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerClassName="gap-2"
-          >
-            {state.sources.map((row) => (
-              <Pressable
-                key={sourceKey(row)}
-                onPress={() => state.removeSource(row)}
-                disabled={busy}
-                accessibilityRole="button"
-                accessibilityLabel={gt("Remove reference")}
-                accessibilityHint={row.title}
-                className="min-h-11 max-w-56 flex-row items-center gap-2 rounded-full bg-card px-3"
-              >
-                <Text className="shrink text-xs font-t3-medium" numberOfLines={1}>
-                  {row.title}
-                </Text>
-                <SymbolView
-                  name="xmark.circle.fill"
-                  size={16}
-                  tintColorClassName="accent-icon-muted"
-                />
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      ) : null}
-      <ComposerSurface
-        animateLayout={false}
-        style={{
-          borderRadius: 26,
-          borderCurve: "continuous",
-          paddingHorizontal: 10,
-          paddingVertical: 8,
-        }}
-      >
-        <AppTextInput
-          testID="assistant-input"
-          multiline
-          maxLength={12000}
-          value={text}
-          editable={!busy && history.ready}
-          accessibilityLabel={gt("Ask Assistant")}
-          placeholder={gt("Ask Assistant")}
-          onChangeText={state.setText}
-          className="max-h-36 min-h-11 px-2 py-2 text-base"
-        />
-        <View className="flex-row items-center gap-2">
-          <ControlPill
-            icon="plus"
-            accessibilityLabel={gt("Reference conversations")}
-            disabled={busy}
-            onPress={() => show("sources")}
-          />
-          <Pressable
-            disabled={!chooseHost}
-            onPress={() => show("host")}
-            accessibilityRole={chooseHost ? "button" : "text"}
-            accessibilityLabel={chooseHost ? gt("Choose a computer") : undefined}
-            className="min-h-11 flex-1 flex-row items-center gap-1"
-          >
-            <Text numberOfLines={1} className="shrink text-xs font-t3-medium text-foreground-muted">
-              {["Claude Sonnet", hostLabel].filter(Boolean).join(" · ")}
-            </Text>
-            {chooseHost ? (
-              <SymbolView name="chevron.down" size={11} tintColorClassName="accent-icon-muted" />
+            {!state.text && !state.sources.length && !busy ? (
+              <View className="flex-row flex-wrap justify-center gap-2">
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => state.shortcut(false)}
+                  className="min-h-11 flex-row items-center gap-2 rounded-full bg-card px-4 active:opacity-60"
+                >
+                  <SymbolView name="clock" size={16} tintColorClassName="accent-icon-muted" />
+                  <Text className="text-sm font-t3-medium">{gt("Recent briefing")}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => show("attention")}
+                  className="min-h-11 flex-row items-center gap-2 rounded-full bg-card px-4 active:opacity-60"
+                >
+                  <SymbolView
+                    name="checkmark.circle"
+                    size={16}
+                    tintColorClassName="accent-icon-muted"
+                  />
+                  <Text className="text-sm font-t3-medium">{gt("Needs my attention")}</Text>
+                </Pressable>
+              </View>
             ) : null}
-          </Pressable>
-          <ControlPill
-            icon="arrow.up"
-            variant="primary"
-            accessibilityLabel={gt("Send")}
-            disabled={state.sendDisabled}
-            onPress={state.send}
-          />
-        </View>
-      </ComposerSurface>
+          </View>
+        )}
+        {busy ? (
+          <View className="items-start px-2 py-2">
+            <AppActivityIndicator size="small" />
+          </View>
+        ) : null}
+        {state.sources.length ? (
+          <View className="flex-row">
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerClassName="gap-2"
+            >
+              {state.sources.map((row) => (
+                <Pressable
+                  key={sourceKey(row)}
+                  onPress={() => state.removeSource(row)}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Remove reference")}
+                  accessibilityHint={row.title}
+                  className="min-h-11 max-w-56 flex-row items-center gap-2 rounded-full bg-card px-3"
+                >
+                  <Text className="shrink text-xs font-t3-medium" numberOfLines={1}>
+                    {row.title}
+                  </Text>
+                  <SymbolView
+                    name="xmark.circle.fill"
+                    size={16}
+                    tintColorClassName="accent-icon-muted"
+                  />
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+      </View>
+      {environmentId ? (
+        <ThreadComposer
+          selectedThread={null}
+          draftKey={state.draftKey}
+          environmentId={environmentId}
+          environmentLabel={null}
+          serverConfig={state.config}
+          connectionState={state.connected ? "connected" : "offline"}
+          canOperateThread={!state.sendDisabled}
+          placeholder={gt("Ask Assistant")}
+          bottomInset={bottomInset}
+          interactionLocked={busy || !history.ready}
+          hasCompactableConversation={false}
+          queueCount={0}
+          activeThreadBusy={false}
+          redirectsApproval={false}
+          canStopThread={false}
+          projectCwd={null}
+          followUpBehavior="queue"
+          canSteerActiveTurn={false}
+          hidden={false}
+          canSwitchProvider={false}
+          onChangeDraftMessage={state.setText}
+          {...state.attachmentActions}
+          onRemoveDraftImage={state.removeAttachment}
+          onSendMessage={state.send}
+          onStopThread={() => {}}
+          onResumeQueue={null}
+          onShowUsageLimits={() => {}}
+        />
+      ) : null}
     </>
   );
 }
@@ -384,12 +340,7 @@ function History({ state }: { readonly state: Model }) {
               {item.turns[0]?.request}
             </Text>
             <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-              {[
-                state.data.labels[item.environmentId],
-                relativeTime(new Date(item.updatedAt).toISOString()),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
+              {relativeTime(new Date(item.updatedAt).toISOString())}
             </Text>
           </Pressable>
           <Pressable

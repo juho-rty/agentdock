@@ -80,6 +80,13 @@ const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";
 const COMPOSER_DRAFTS_FILE = "drafts.json";
 const PERSIST_DEBOUNCE_MS = 200;
 
+// Assistant drafts are memory-only. Their files are uploaded on Send, never by the
+// thread preloader, and the Assistant owns the completed conversation separately.
+export const assistantDraftKey = (id: string) => "assistant/" + id;
+function isAssistantDraft(key: string) {
+  return key.startsWith("assistant/") && !key.includes(":");
+}
+
 export const composerContextImportsAtom = Atom.make<Record<string, boolean>>({}).pipe(
   Atom.keepAlive,
 );
@@ -776,7 +783,7 @@ export function decodePersistedComposerState(value: unknown): {
         // Retain contentless drafts with import receipts to prevent re-importing native shares after restart.
         .filter(([, draft]) => !isEmptyDraft(draft) || (draft.importedShareIds?.length ?? 0) > 0)
         // Queued-edit sessions are memory-only; persisted drafts would outlive their run association and become unreachable.
-        .filter(([key]) => !isQueuedEditDraftKey(key)),
+        .filter(([key]) => !isQueuedEditDraftKey(key) && !isAssistantDraft(key)),
     ),
     stickyModelSelection: parsed.stickyModelSelection ?? null,
     modelOptionMemory: parsed.modelOptionMemory ?? {},
@@ -844,7 +851,9 @@ async function writePersistedComposerState(
     const file = await getComposerDraftsFile();
     operation = "encode";
     const nonEmptyDrafts = Object.fromEntries(
-      Object.entries(drafts).filter(([, draft]) => !isEmptyDraft(draft)),
+      Object.entries(drafts).filter(
+        ([key, draft]) => !isAssistantDraft(key) && !isEmptyDraft(draft),
+      ),
     );
     const document = {
       schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
@@ -2165,10 +2174,9 @@ type ComposerDraftUploadSource = Pick<ComposerDraft, "attachments" | "project">;
 type ComposerDraftUploadSources = Readonly<Record<string, ComposerDraftUploadSource>>;
 export const composerDraftUploadSourcesAtom = Atom.make((get): ComposerDraftUploadSources =>
   Object.fromEntries(
-    Object.entries(get(composerDraftsAtom)).map(([key, draft]) => [
-      key,
-      { attachments: draft.attachments, project: draft.project },
-    ]),
+    Object.entries(get(composerDraftsAtom))
+      .filter(([key]) => !isAssistantDraft(key))
+      .map(([key, draft]) => [key, { attachments: draft.attachments, project: draft.project }]),
   ),
 ).pipe(
   Atom.withEquality((a: ComposerDraftUploadSources, b: ComposerDraftUploadSources) => {

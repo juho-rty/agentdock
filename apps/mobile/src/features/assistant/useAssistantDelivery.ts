@@ -1,4 +1,6 @@
 import {
+  AssistantReplyError,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   type EnvironmentId,
@@ -6,18 +8,22 @@ import {
   type ModelSelection,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
 import { use, useRef, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { serverConfigForCwd } from "../../lib/modelOptions";
 import { assistantClaude } from "../../lib/assistantClaude";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import {
+  type DraftComposerAttachment,
   createPastedTextComposerAttachment,
   removePersistedComposerAttachmentFile,
 } from "../../lib/composerImages";
+import { withAssistantUploads } from "../../lib/attachmentUpload";
 import { attachmentContextRecord } from "../../state/use-composer-drafts";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -39,6 +45,8 @@ import { buildAssistantDelivery, matchesDestination } from "./assistantDelivery"
 import type { AssistantSource } from "./assistantRouting";
 import type { Destination } from "./useAssistantCatalog";
 
+const isAssistantReplyError = Schema.is(AssistantReplyError);
+
 async function enqueueTransfer(
   message: QueuedThreadMessage,
   notes: string,
@@ -59,8 +67,8 @@ async function enqueueTransfer(
       await enqueueThreadOutboxMessage({
         ...message,
         text: message.text + "\n" + formatComposerContextReference(record),
-        attachments: [attachment],
-        context: { version: 1, records: [record] },
+        attachments: [...message.attachments, attachment],
+        context: { version: 1, records: [...(message.context?.records ?? []), record] },
       });
     } else {
       await enqueueThreadOutboxMessage(message);
@@ -192,6 +200,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     request: string,
     history: AssistantRequest["history"],
     excerpts: readonly AssistantExcerpt[],
+    attachments: readonly DraftComposerAttachment[],
   ) {
     return run(async () => {
       const { environmentId, instanceId, model } = host;
@@ -199,24 +208,47 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
       if (!config?.assistantReplies || !assistantClaude(config, null, null, { instanceId, model }))
         return setError(noClaude);
-      const result = await reply({
-        environmentId,
-        input: { instanceId, model, request, history, sources: modelSources(excerpts) },
-      });
-      if (result._tag !== "Success") return setError(failed);
-      return result.value;
+      if (attachments.length && !config.assistantAttachments)
+        return setError(gt("This server does not support file attachments."));
+      const send = async (files: NonNullable<AssistantRequest["attachments"]>) => {
+        if (!valid(environmentId, excerpts)) return;
+        const result = await reply({
+          environmentId,
+          input: {
+            instanceId,
+            model,
+            request,
+            history,
+            sources: modelSources(excerpts),
+            ...(files.length ? { attachments: files } : {}),
+          },
+        });
+        if (result._tag === "Success") return result.value;
+        const error = squashAtomCommandFailure(result);
+        if (isAssistantReplyError(error)) {
+          if (error.reason === "unavailable") return setError(noClaude);
+          if (error.reason === "attachment")
+            return setError(
+              gt("Could not read the attachments. Check the file type and size, then try again."),
+            );
+        }
+        return setError(failed);
+      };
+      return attachments.length ? withAssistantUploads(environmentId, attachments, send) : send([]);
     });
   }
 
   function transfer(
+    host: Host,
     mode: "agent" | "chat",
-    text: string,
+    draft: Pick<QueuedThreadMessage, "text" | "attachments" | "context">,
     excerpts: readonly AssistantExcerpt[],
     notes: string,
   ) {
     return run(async () => {
       if (
         !target ||
+        host.environmentId !== target.environmentId ||
         !ready ||
         target.kind === "assistant" ||
         (target.kind === "chat") !== (mode === "chat")
@@ -224,6 +256,12 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
         return setError(unavailable);
       const { environmentId } = target;
       if (!valid(environmentId, excerpts)) return;
+      if (notes && draft.attachments.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
+        return setError(
+          gt("You can attach up to {max} attachments per message.", {
+            max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+          }),
+        );
       let project = target.project;
       if (!project && target.kind !== "project") {
         const open = target.kind === "chat" ? openChat : openScratch;
@@ -239,13 +277,18 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       const settings = target.project
         ? defaults.projectSettings.settings
         : resolveProjectSettings(config.settings, project.id, project).settings;
-      const model = assistantClaude(config, project.id, settings.defaultModelSelection);
+      const model = assistantClaude(config, project.id, null, {
+        instanceId: host.instanceId,
+        model: host.model,
+      });
       if (!model) return setError(noClaude);
       if (workspaceMode === "worktree" && !branch)
         return setError(gt("Choose a base branch in a new task to use a worktree."));
       const message = buildAssistantDelivery({
         metadata: makeTurnCommandMetadata(),
-        text,
+        text: draft.text,
+        attachments: draft.attachments,
+        ...(draft.context ? { context: draft.context } : {}),
         mode,
         target,
         project,

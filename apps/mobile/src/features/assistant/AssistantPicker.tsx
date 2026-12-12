@@ -9,7 +9,6 @@ import { ControlPill } from "../../components/ui/ControlPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { relativeTime } from "../../lib/time";
 import { MAX_SOURCES, sourceKey, type AssistantSource } from "./assistantRouting";
-import { destinationKey, type Destination } from "./useAssistantCatalog";
 
 export function SourcePicker(props: {
   readonly query: string;
@@ -131,71 +130,6 @@ export function SourcePicker(props: {
         }}
       />
     </View>
-  );
-}
-
-export function DestinationPicker(props: {
-  readonly destinations: readonly Destination[];
-  readonly selected: Destination | null;
-  readonly onSelect: (target: Destination) => void;
-}) {
-  const gt = useGT();
-  return (
-    <LegendList
-      renderScrollComponent={NativeScrollView}
-      className="flex-1"
-      estimatedItemSize={64}
-      extraData={props.selected}
-      data={props.destinations}
-      keyExtractor={destinationKey}
-      keyboardShouldPersistTaps="handled"
-      ListEmptyComponent={
-        <Text className="py-8 text-center text-foreground-muted">
-          {gt("Check the connection and permissions, then try again.")}
-        </Text>
-      }
-      renderItem={({ item }) => {
-        const selected =
-          props.selected !== null && destinationKey(item) === destinationKey(props.selected);
-        return (
-          <Pressable
-            className="min-h-14 flex-row items-center gap-3 border-b border-border py-3"
-            accessibilityRole="button"
-            accessibilityState={{ selected }}
-            onPress={() => props.onSelect(item)}
-          >
-            <SymbolView
-              name={
-                item.kind === "assistant"
-                  ? "desktopcomputer"
-                  : item.kind === "chat"
-                    ? "text.bubble"
-                    : item.kind === "scratch"
-                      ? "square.and.pencil"
-                      : "folder"
-              }
-              size={19}
-              tintColorClassName="accent-icon-muted"
-            />
-            <View className="flex-1 gap-1">
-              <Text className="font-t3-medium">{item.label}</Text>
-              {item.kind === "project" ? (
-                <Text
-                  className="text-xs text-foreground-muted"
-                  numberOfLines={2}
-                  ellipsizeMode="middle"
-                >
-                  {item.project?.workspaceRoot}
-                </Text>
-              ) : null}
-            </View>
-            {selected ? (
-              <SymbolView name="checkmark" size={17} tintColorClassName="accent-icon" />
-            ) : null}
-          </Pressable>
-        );
-      }}
-    />
   );
 }
 

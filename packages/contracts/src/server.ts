@@ -707,6 +707,7 @@ export const ServerConfig = Schema.Struct({
   /** Present when an administrator's policy file manages this environment. */
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   assistantReplies: Schema.optionalKey(Schema.Boolean),
+  assistantAttachments: Schema.optionalKey(Schema.Boolean),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and

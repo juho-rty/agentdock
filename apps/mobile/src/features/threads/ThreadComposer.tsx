@@ -133,7 +133,14 @@ export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
 
 const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
 
-export interface ThreadComposerProps {
+export type ThreadComposerProps = ComposerProps &
+  (
+    | { readonly selectedThread: EnvironmentThreadShell; readonly draftKey?: string }
+    // The Assistant shares the editor, camera and dictation, without a thread or model picker.
+    | { readonly selectedThread: null; readonly draftKey: string }
+  );
+
+interface ComposerProps {
   readonly isDraft?: boolean;
   readonly canOperateThread: boolean;
   readonly placeholder: string;
@@ -142,7 +149,6 @@ export interface ThreadComposerProps {
   readonly bottomInset?: number;
   readonly connectionState: RemoteClientConnectionState;
   readonly environmentLabel: string | null;
-  readonly selectedThread: EnvironmentThreadShell;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly hasCompactableConversation: boolean;
   /** Set while the next send compacts the thread first. */
@@ -164,7 +170,6 @@ export interface ThreadComposerProps {
   readonly projectCwd: string | null;
   readonly sendBlockedReason?: string | null;
   readonly interactionLocked?: boolean;
-  readonly draftKey?: string;
   readonly queuedEdit?: {
     readonly existingAttachments: ReadonlyArray<ChatAttachment>;
     readonly saving: boolean;
@@ -260,7 +265,10 @@ function SendActionButton(props: {
 export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps) {
   const gt = useGT();
   const messages = useMessages();
-  const project = useProject(scopeProjectRef(props.environmentId, props.selectedThread.projectId));
+  const thread = props.selectedThread;
+  const project = useProject(
+    thread ? scopeProjectRef(props.environmentId, thread.projectId) : null,
+  );
   const { themeVariables: materialTheme } = useAppearancePreferences();
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
@@ -277,7 +285,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const settingsSheetPresentation = useThreadSettingsSheetPresentation({
     editorRef: inputRef,
     onPresent: () => {
-      if (settingsRoutePresentedRef.current) return;
+      if (!thread || settingsRoutePresentedRef.current) return;
       settingsRoutePresentedRef.current = true;
       // The draft composer edits the new-task flow, which owns its own settings route.
       navigation.dispatch(
@@ -285,7 +293,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           ? StackActions.push("NewTaskThreadSettings")
           : StackActions.push("ThreadSettingsSheet", {
               environmentId: props.environmentId,
-              threadId: props.selectedThread.id,
+              threadId: thread.id,
               draftKey: composerDraftKey,
             } satisfies ExistingThreadSettingsRouteParams),
       );
@@ -297,7 +305,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
-  const composerOwnerKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+  const composerOwnerKey = props.selectedThread
+    ? scopedThreadKey(props.environmentId, props.selectedThread.id)
+    : props.draftKey;
   const composerDraftKey = props.draftKey ?? composerOwnerKey;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
   const {
@@ -332,6 +342,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     (attachment) => uploadStates[composerAttachmentUploadKey(props.environmentId, attachment.id)],
   );
   const attachmentsUploading =
+    thread !== null &&
     props.connectionState === "connected" &&
     composerAttachmentsStillUploading({
       environmentId: props.environmentId,
@@ -339,27 +350,23 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       serverConfig: props.serverConfig,
       states: uploadStates,
     });
-  const currentModelSelection = props.selectedThread.modelSelection;
+  const currentModelSelection = thread?.modelSelection;
   const modelUnavailable =
+    thread &&
     props.connectionState === "connected" &&
-    isModelSelectionUnavailable(
-      props.serverConfig,
-      currentModelSelection,
-      props.selectedThread.projectId,
-    );
+    isModelSelectionUnavailable(props.serverConfig, thread.modelSelection, thread.projectId);
   const selectedProviderStatus = (() => {
-    if (!props.serverConfig) return null;
+    if (!props.serverConfig || !thread) return null;
     return (
-      props.serverConfig.providers.find(
-        (p) => p.instanceId === props.selectedThread.modelSelection.instanceId,
-      ) ?? null
+      props.serverConfig.providers.find((p) => p.instanceId === thread.modelSelection.instanceId) ??
+      null
     );
   })();
   const openDraftDocument = (attachment: ComposerDocumentAttachment) => {
     Keyboard.dismiss();
     navigation.navigate("ThreadAttachment", {
       environmentId: String(props.environmentId),
-      threadId: String(props.selectedThread.id),
+      ...(thread ? { threadId: String(thread.id) } : {}),
       attachmentId: attachment.attachmentId,
       name: attachment.name,
       mimeType: attachment.mimeType,
@@ -398,6 +405,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
   const sendLabel = sendPresentation.label;
   const openUsageLimits = () => {
+    if (!currentModelSelection) return false;
     const report = collectProviderUsageLimits(
       currentModelSelection.instanceId,
       props.serverConfig?.providers ?? [],
@@ -416,13 +424,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const mentionableEnvironments = useMentionableEnvironments();
   // Mentions name any model for the agent, so they aren't limited to models this thread can switch to.
-  const mentionModelOptions = buildModelOptions(
-    props.serverConfig,
-    currentModelSelection,
-    undefined,
-    props.selectedThread.projectId,
-  );
+  const mentionModelOptions = thread
+    ? buildModelOptions(props.serverConfig, thread.modelSelection, undefined, thread.projectId)
+    : [];
   const composerMenu = useComposerCommandMenu({
+    enabled: thread !== null,
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
@@ -431,13 +437,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       ? mentionableEnvironments
       : NO_MACHINES,
     linkedEnvironments: useLinkedEnvironments(props.environmentId),
-    currentThreadId: props.selectedThread.id,
+    currentThreadId: thread?.id ?? null,
     projectCwd: props.projectCwd,
     pullRequestProjectId: props.serverConfig ? (project?.id ?? null) : null,
     pullRequestRepository: project?.repositoryIdentity?.displayName ?? null,
-    threadPullRequests: props.selectedThread.pullRequests,
+    threadPullRequests: thread?.pullRequests ?? [],
     selectedProviderStatus,
-    hasThread: !props.isDraft,
+    hasThread: !!thread && !props.isDraft,
     hasCompactableConversation: props.hasCompactableConversation,
     onChangeDraftMessage: props.onChangeDraftMessage,
     offersUsageLimits: usageLimitsOffered,
@@ -451,7 +457,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   });
   const voiceInput = useVoiceInputController({
     ownerKey: composerDraftKey,
-    label: props.selectedThread.title || gt("Untitled thread"),
+    label: thread ? thread.title || gt("Untitled thread") : gt("Assistant"),
     readDraftMessage: () => getComposerDraftSnapshot(composerDraftKey).text,
     selection: composerMenu.selection,
     onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
@@ -497,7 +503,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     (pendingPastedTextAttachmentCount > 0 ? gt("Attaching pasted text") : null) ??
     attachmentBlockReason;
   const canSend =
-    (props.canOperateThread || props.connectionState !== "connected") &&
+    (props.canOperateThread || (thread !== null && props.connectionState !== "connected")) &&
     hasContent &&
     !contextImports[composerDraftKey] &&
     !isSubmissionLocked &&
@@ -558,7 +564,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       if (openUsageLimits()) onChangeDraftMessage("");
       return;
     }
-    const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+    const threadKey = composerOwnerKey;
     if (inFlightThreadIdsRef.current.has(threadKey)) return;
     inFlightThreadIdsRef.current.add(threadKey);
     await inputRef.current?.flushPendingInput();
@@ -581,11 +587,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       console.error("[composer] send failed", squashAtomCommandFailure(sent));
       return;
     }
-    if (sent.value === null) return;
+    if (sent.value === null || !thread) return;
     // Arm after send so preference reads and native Activity startup do not delay tap-frame feedback.
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: props.environmentId,
-      threadTitle: props.selectedThread.title,
+      threadTitle: thread.title,
       projectTitle: props.environmentLabel ?? "AgentDock",
     });
   };
@@ -598,19 +604,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onSubmit: (followUp) => void handleSend(followUp),
   });
 
-  const lockedProviderInstanceId = props.canSwitchProvider
-    ? undefined
-    : currentModelSelection.instanceId;
-  const modelOptions = buildModelOptions(
-    serverConfigForCwd(props.serverConfig, props.projectCwd),
-    currentModelSelection,
-    lockedProviderInstanceId,
-    props.selectedThread.projectId,
-  );
+  const modelOptions = thread
+    ? buildModelOptions(
+        serverConfigForCwd(props.serverConfig, props.projectCwd),
+        thread.modelSelection,
+        props.canSwitchProvider ? undefined : thread.modelSelection.instanceId,
+        thread.projectId,
+      )
+    : [];
   const currentModelOption =
     modelOptions.find(
       (option) =>
-        option.selection.instanceId === currentModelSelection.instanceId &&
+        option.selection.instanceId === currentModelSelection?.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
   const openSettings = () => {
@@ -683,7 +688,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </>
   ) : null;
 
-  const modelControl = (
+  const modelControl = currentModelSelection && (
     <View className="min-w-0 shrink">
       <ComposerModelControl
         size={usesLargeControls ? "large" : "regular"}
@@ -856,6 +861,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   draftKey={composerDraftKey}
                   environmentId={props.environmentId}
                   onOpenMention={(path) => {
+                    if (!thread) return;
                     Keyboard.dismiss();
                     if (props.isDraft) {
                       navigation.navigate("NewTaskFile", {
@@ -866,7 +872,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     } else {
                       navigation.navigate("ThreadFile", {
                         environmentId: String(props.environmentId),
-                        threadId: String(props.selectedThread.id),
+                        threadId: String(thread.id),
                         path: fileRoutePathSegments(path),
                       });
                     }

@@ -9,6 +9,7 @@ import {
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Effect from "effect/Effect";
 import { expect } from "vite-plus/test";
+import { createPendingAttachmentId } from "../attachmentStore.ts";
 import { makeAssistantReply } from "./AssistantReply.ts";
 
 const instanceId = ProviderInstanceId.make("work");
@@ -116,4 +117,38 @@ it.effect(
       expect(error.reason).toBe("failed");
       expect(JSON.stringify(error)).not.toContain("private diagnostic");
     }),
+);
+
+it.effect("allows an attachment-only reply but never lets the file initiate a handoff", () =>
+  Effect.gen(function* () {
+    const file = {
+      type: "file" as const,
+      id: createPendingAttachmentId("txt"),
+      name: "a.txt",
+      mimeType: "text/plain",
+      sizeBytes: 11,
+    };
+    const request = { ...input, request: "", attachments: [file] };
+    const ok = handler({}, (forwarded) => {
+      expect(forwarded.attachments).toEqual([file]);
+      return Effect.succeed({ action: "answer", answer: "Summary", subject: "" });
+    });
+    expect((yield* ok(request)).answer).toBe("Summary");
+    const rejected = handler({}, () =>
+      Effect.succeed({ action: "agent", answer: "", subject: "" }),
+    );
+    expect((yield* Effect.flip(rejected(request))).reason).toBe("failed");
+    const rejectBeforeSending = handler({}, () => Effect.die("unexpected model call"));
+    expect(
+      (yield* Effect.flip(rejectBeforeSending({ ...request, attachments: [file, file] }))).reason,
+    ).toBe("attachment");
+    const invalid = handler({}, () =>
+      Effect.fail(
+        new TextGenerationError({ operation: "assistantAttachments", detail: "private filename" }),
+      ),
+    );
+    const error = yield* Effect.flip(invalid(request));
+    expect(error.reason).toBe("attachment");
+    expect(error.message).not.toContain("private filename");
+  }),
 );

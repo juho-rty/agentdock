@@ -1,6 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { uuidv4 } from "../../lib/uuid";
+import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
+import {
+  assistantDraftKey,
+  clearComposerDraft,
+  getComposerDraftSnapshot,
+  removeComposerDraftAttachment,
+  setComposerDraftText,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
 import { assistantIntent, type AssistantIntent } from "@t3tools/shared/assistantRouting";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
@@ -25,28 +36,42 @@ import {
 import { destinationKey, useAssistantCatalog, type Destination } from "./useAssistantCatalog";
 import { useAssistantDelivery, type Host } from "./useAssistantDelivery";
 
-type Pane = "main" | "sources" | "history" | "attention" | "host" | "destination" | "review";
+type Pane = "main" | "sources" | "history" | "attention" | "review";
 type Review = {
   readonly mode: AssistantIntent["mode"];
   readonly excerpts: readonly AssistantExcerpt[];
-  readonly destination: Destination | null;
+  readonly destination: Destination;
 };
 
-function chooseDestination(
+export function chooseDestination(
   targets: readonly Destination[],
   request: string,
   sources: readonly AssistantSource[],
   host: EnvironmentId,
 ) {
-  if (targets[0]?.kind === "chat")
-    return (
-      targets.find((d) => d.environmentId === host) ?? (targets.length === 1 ? targets[0]! : null)
-    );
-  const projects = targets.flatMap((d) => (d.kind === "project" && d.project ? [d.project] : []));
+  const local = targets.filter((target) => target.environmentId === host);
+  const chat = local.find((target) => target.kind === "chat");
+  if (chat) return chat;
+  const scratch = local.find((target) => target.kind === "scratch");
+  const projects = local.flatMap((d) => (d.kind === "project" && d.project ? [d.project] : []));
   const project = chooseAgentProject(projects, request, sources);
-  if (project) return targets.find((d) => d.project === project) ?? null;
-  return targets.length === 1 ? targets[0]! : null;
+  return local.find((d) => d.project && d.project === project) ?? scratch ?? null;
 }
+
+function draftMessage(draft: ReturnType<typeof getComposerDraftSnapshot>) {
+  const refs = new Set(
+    draft.context?.records
+      .filter((r) => r.kind === "image" || r.kind === "file")
+      .map((r) => r.contextId),
+  );
+  const request = replaceComposerContextReferences(draft.text, (ref) =>
+    refs.has(ref.contextId) ? "" : ref.source,
+  ).trim();
+  const text = [request, ...draft.attachments.map((file) => file.name)].filter(Boolean).join("\n");
+  return { request, text, draft };
+}
+
+type Submission = ReturnType<typeof draftMessage>;
 
 function destinations(all: readonly Destination[], mode: AssistantIntent["mode"]) {
   return all.filter((d) =>
@@ -55,16 +80,18 @@ function destinations(all: readonly Destination[], mode: AssistantIntent["mode"]
 }
 
 const preferredHost = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT;
-const preferredLabel = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_LABEL;
 
 export function useAssistantConversation(workspace: boolean, initial?: ScopedThreadRef) {
   const gt = useGT();
   const selectDetail = useSelectWorkspaceDetail();
   const [pane, setPane] = useState<Pane>("main");
-  const [text, setText] = useState("");
+  const [draftKey] = useState(() => assistantDraftKey(uuidv4()));
+  const draft = useComposerDraft(draftKey);
+  const setText = (value: string) => setComposerDraftText(draftKey, value);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discard unpublished private drafts and abort their native pickers when their screen leaves
+  useEffect(() => () => clearComposerDraft(draftKey), [draftKey]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null | undefined>(initial ? null : undefined);
-  const [pickedHost, setPickedHost] = useState<EnvironmentId | null>(null);
   const [initialSource, setInitialSource] = useState(initial ?? null);
   const [pinned, setPinned] = useState<readonly AssistantSource[]>([]);
   const [selection, setSelection] = useState<readonly AssistantSource[]>([]);
@@ -93,9 +120,12 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   });
   // A build can pin a default computer. Never reroute its messages silently
   // when offline, or continue an existing conversation on a different account.
-  const hostId = active?.environmentId ?? pickedHost ?? preferredHost;
+  const hostId =
+    active?.environmentId ?? (preferredHost ? EnvironmentId.make(preferredHost) : null);
   const computer = hostId ? hosts.find((d) => d.environmentId === hostId) : hosts[0];
-  const config = computer ? data.configs.get(computer.environmentId) : null;
+  const environmentId =
+    hostId ?? computer?.environmentId ?? data.destinations[0]?.environmentId ?? null;
+  const config = environmentId ? (data.configs.get(environmentId) ?? null) : null;
   const model = assistantClaude(
     config,
     null,
@@ -107,10 +137,8 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   );
   const host: Host | null =
     computer && model && allowed ? { environmentId: computer.environmentId, ...model } : null;
-  const hostLabel =
-    computer?.label ??
-    (hostId ? data.labels[hostId] : null) ??
-    (hostId === preferredHost ? preferredLabel : null);
+  const current = draftMessage(draft);
+  const text = current.text;
   const targets = review ? destinations(data.destinations, review.mode) : [];
   const target = review?.destination ?? null;
   const targetMissing =
@@ -134,7 +162,13 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   const unavailable = gt("Check the connection and permissions, then try again.");
   const inaccessible =
     (!!initialSource && !initialRow) || sources.some((s) => !data.readable.has(s.environmentId));
-  const sendDisabled = busy || !history.ready || !text.trim() || !host || inaccessible;
+  const attachmentActions = useComposerAttachmentActions({
+    draftKey,
+    serverConfig: config,
+    imagesOnly: true,
+    locked: busy || !history.ready,
+  });
+  const sendDisabled = busy || !history.ready || !host || inaccessible;
 
   function pin(rows: readonly AssistantSource[]) {
     setInitialSource(null);
@@ -151,7 +185,6 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   }
   function back() {
     if (busy) return;
-    if (pane === "destination" && review?.destination) return show("review");
     if (review) pin(review.excerpts.map((e) => e.source));
     setReview(null);
     setIncludeHistory(false);
@@ -159,11 +192,10 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   }
   function reset(id: string | null) {
     setSelected(id);
-    setPickedHost(null);
+    clearComposerDraft(draftKey);
     setReview(null);
     setIncludeHistory(false);
     setPlanning(null);
-    setText("");
     pin([]);
     show("main");
   }
@@ -175,6 +207,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     });
   }
   function save(
+    submission: Submission,
     excerpts: readonly AssistantExcerpt[],
     answer: string,
     handoff?: AssistantTurn["handoff"],
@@ -182,7 +215,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     if (!host) return;
     const refs = modelSources(excerpts);
     const next = saveAssistantTurn(host, active, {
-      request: text.trim(),
+      request: submission.text,
       answer,
       links: excerpts.map(({ source }, i) => ({
         environmentId: source.environmentId,
@@ -193,52 +226,70 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     });
     reset(next.id);
   }
-  function propose(mode: Review["mode"], excerpts: readonly AssistantExcerpt[]) {
+  function propose(
+    mode: Review["mode"],
+    excerpts: readonly AssistantExcerpt[],
+    submission: Submission,
+  ) {
     if (!computer) return;
     const destination =
       mode === "assistant"
         ? computer
         : chooseDestination(
             destinations(data.destinations, mode),
-            text,
+            submission.request,
             excerpts.map((e) => e.source),
             computer.environmentId,
           );
+    if (!destination) return delivery.setError(unavailable);
     setReview({ mode, excerpts, destination });
-    show(destination ? "review" : "destination");
+    show("review");
   }
-  async function ask(excerpts: readonly AssistantExcerpt[]) {
+  async function ask(excerpts: readonly AssistantExcerpt[], submission: Submission) {
     if (!host) return;
-    const reply = await delivery.ask(host, text.trim(), prior, excerpts);
+    const reply = await delivery.ask(
+      host,
+      submission.request,
+      prior,
+      excerpts,
+      submission.draft.attachments,
+    );
     if (!reply) return;
     if (reply.action === "answer" && reply.answer.trim()) {
-      save(excerpts, reply.answer.trim());
+      save(submission, excerpts, reply.answer.trim());
       return;
     }
     if (!delivery.focused()) return;
-    const intent = assistantIntent(reply, text);
+    const intent = assistantIntent(reply, submission.request);
     if (!intent || (excerpts.length && intent.mode === "assistant")) {
       delivery.setError(gt("Could not send the message. Try again."));
       return;
     }
     if (intent.recall && !excerpts.length) setPlanning(intent);
-    else propose(intent.mode, excerpts);
+    else propose(intent.mode, excerpts, submission);
   }
-  async function prepare(rows: readonly AssistantSource[], mode: Review["mode"]) {
+  async function prepare(
+    rows: readonly AssistantSource[],
+    mode: Review["mode"],
+    submission = current,
+  ) {
     const excerpts = await delivery.read(rows);
-    if (excerpts && delivery.focused()) propose(mode, excerpts);
+    if (excerpts && delivery.focused()) propose(mode, excerpts, submission);
   }
-  function send() {
-    if (sendDisabled) return;
+  async function send(_action?: unknown, stillSendable?: () => boolean) {
+    if (sendDisabled || stillSendable?.() === false) return null;
+    const submission = draftMessage(getComposerDraftSnapshot(draftKey));
+    if (!submission.text) return null;
     Keyboard.dismiss();
-    if (sources.length) void prepare(sources, "assistant");
-    else void ask([]);
+    if (sources.length) await prepare(sources, "assistant", submission);
+    else await ask([], submission);
+    return null;
   }
   async function confirm() {
     if (!review || !host || !target || targetMissing || busy || !delivery.ready) return;
-    if (review.mode === "assistant") return ask(review.excerpts);
-    const result = await delivery.transfer(review.mode, text, review.excerpts, notes);
-    if (result) save(review.excerpts, "", result);
+    if (review.mode === "assistant") return ask(review.excerpts, current);
+    const result = await delivery.transfer(host, review.mode, draft, review.excerpts, notes);
+    if (result) save(current, review.excerpts, "", result);
   }
   const finishSearch = useEffectEvent(() => {
     if (!planning) return;
@@ -306,13 +357,13 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     send,
     confirm,
     confirmDisabled: !host || targetMissing || !delivery.ready,
-    hostLabel,
-    hosts,
-    computer,
-    targets,
+    draftKey,
+    attachmentActions,
+    removeAttachment: (id: string) => removeComposerDraftAttachment(draftKey, id),
+    environmentId,
+    config,
+    connected: !!computer,
     target,
-    branch: delivery.branch,
-    worktree: delivery.workspaceMode === "worktree",
     busy,
     error:
       delivery.error ??
@@ -323,16 +374,6 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
           : !host && history.ready
             ? gt("Connect a computer with the latest AgentDock and Claude Sonnet.")
             : null),
-    selectHost: (d: Destination) => {
-      setPickedHost(d.environmentId);
-      show("main");
-    },
-    selectTarget: (d: Destination) => {
-      if (review) {
-        setReview({ ...review, destination: d });
-        show("review");
-      }
-    },
     acceptSelection: () => {
       pin(selection);
       show("main");

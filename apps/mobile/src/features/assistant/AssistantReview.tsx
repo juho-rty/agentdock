@@ -5,27 +5,23 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
 import type { AssistantExcerpt } from "./assistantContext";
 import { sourceKey } from "./assistantRouting";
-import type { Destination } from "./useAssistantCatalog";
 
 export function AssistantReview(props: {
   readonly request: string;
   readonly excerpts: readonly AssistantExcerpt[];
   readonly mode: "assistant" | "agent" | "chat";
-  readonly destination: Destination;
-  readonly branch: string | null;
-  readonly worktree: boolean;
+  readonly projectTitle: string | undefined;
   readonly notes: string;
   readonly includeHistory: boolean;
   readonly toggleHistory: (() => void) | undefined;
   readonly labels: Readonly<Record<string, string>>;
-  readonly changeDestination: (() => void) | undefined;
   readonly confirm: () => void;
   readonly cancel: () => void;
   readonly disabled: boolean;
   readonly busy: boolean;
 }) {
   const gt = useGT();
-  const { mode, destination } = props;
+  const { mode } = props;
   const agent = mode === "agent";
   const transfer = mode !== "assistant";
   return (
@@ -36,39 +32,19 @@ export function AssistantReview(props: {
         keyboardShouldPersistTaps="handled"
       >
         <View className="gap-2 rounded-2xl border border-border bg-card p-4">
-          <Pressable
-            accessibilityRole="button"
-            disabled={!props.changeDestination}
-            onPress={props.changeDestination}
-            className="min-h-11 flex-row items-center gap-2"
-          >
-            <SymbolView
-              name={agent ? "robot" : transfer ? "text.bubble" : "person.bubble"}
-              size={18}
-              tintColorClassName="accent-icon"
-            />
-            <Text className="flex-1 font-t3-semibold">
-              {agent ? gt("Agent") : transfer ? gt("Chat") : gt("Assistant")} · {destination.label}
-            </Text>
-            {props.changeDestination ? (
-              <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
-            ) : null}
-          </Pressable>
-          {agent && destination.project?.workspaceRoot ? (
-            <Text selectable className="text-xs text-foreground-muted">
-              {destination.project.workspaceRoot}
-            </Text>
+          {transfer ? (
+            <View className="flex-row items-center gap-2">
+              <SymbolView
+                name={agent ? "robot" : "text.bubble"}
+                size={18}
+                tintColorClassName="accent-icon"
+              />
+              <Text className="flex-1 font-t3-semibold">
+                {agent ? gt("Start task") : gt("Start chat")}
+                {agent && props.projectTitle ? " · " + props.projectTitle : ""}
+              </Text>
+            </View>
           ) : null}
-          <Text className="text-sm text-foreground-muted">
-            {[
-              "Claude Sonnet",
-              agent ? gt("Supervised") : null,
-              props.worktree ? gt("Worktree") : null,
-              props.branch,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </Text>
           <Text selectable className="text-base">
             {props.request}
           </Text>

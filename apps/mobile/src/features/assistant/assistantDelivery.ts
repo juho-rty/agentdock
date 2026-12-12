@@ -27,6 +27,8 @@ export function matchesDestination(target: Destination, project: EnvironmentProj
 export function buildAssistantDelivery(input: {
   readonly metadata: TurnCommandMetadata;
   readonly text: string;
+  readonly attachments?: QueuedThreadMessage["attachments"];
+  readonly context?: QueuedThreadMessage["context"];
   readonly mode: "agent" | "chat";
   readonly target: Destination;
   readonly project: EnvironmentProject;
@@ -52,7 +54,8 @@ export function buildAssistantDelivery(input: {
     messageId: MessageId.make(metadata.messageId),
     assistant: true,
     text: input.text.trim(),
-    attachments: [],
+    attachments: input.attachments ?? [],
+    ...(input.context ? { context: input.context } : {}),
     createdAt: metadata.createdAt,
     modelSelection: input.model,
     runtimeMode: "approval-required",

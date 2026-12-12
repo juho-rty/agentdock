@@ -83,8 +83,7 @@ describe("assistant routing", () => {
     expect(chooseAgentProject(projects, "이거 수정해줘", [pending])).toBe(projects[0]);
     expect(chooseAgentProject(projects, "진행해", [pending, archived])).toBeNull();
     expect(chooseAgentProject(projects, "수정해줘", [])).toBeNull();
-    expect(chooseAgentProject(projects, "AgentDock 수정해줘", [], projects[2])).toBeNull();
-    expect(chooseAgentProject(projects, "수정해줘", [], projects[2])).toBe(projects[2]);
+    expect(chooseAgentProject(projects.slice(0, 1), "수정해줘", [])).toBeNull();
   });
   it("matches archived titles and older message hits without collisions across hosts", () => {
     const hits = [

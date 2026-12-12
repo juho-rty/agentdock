@@ -98,6 +98,7 @@ import {
   releasePendingAttachmentUploads,
   uploadComposerAttachment,
   withUploadedMobileAttachmentReferences,
+  withAssistantUploads,
 } from "./attachmentUpload";
 
 /** Uploads each attachment directly, as the shared registry does for one holder. */
@@ -198,6 +199,49 @@ describe("prepareTurnAttachments", () => {
         : { _tag: "Success", value: undefined },
     );
     mocks.upload.mockResolvedValue({ status: 204, body: "", headers: {} });
+  });
+
+  it.each(["success", "failure"])(
+    "releases only fresh Assistant uploads after %s",
+    async (result) => {
+      const original = {
+        ...file,
+        uploadedAttachmentId: "pending-other",
+        uploadEnvironmentId: environmentId,
+      };
+      const request = withAssistantUploads(environmentId, [original], async (files) => {
+        expect(files).toEqual([
+          {
+            type: "file",
+            id: MINTED_ID,
+            name: file.name,
+            mimeType: file.mimeType,
+            sizeBytes: file.sizeBytes,
+          },
+        ]);
+        expect(removeCallsFor(MINTED_ID)).toBe(0);
+        if (result === "failure") throw new Error("failed");
+        return "answer";
+      });
+      if (result === "failure") await expect(request).rejects.toThrow("failed");
+      else await expect(request).resolves.toBe("answer");
+      expect(removeCallsFor(MINTED_ID)).toBe(1);
+      expect(removeCallsFor("pending-other")).toBe(0);
+      expect(mocks.deleteFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("drops prior private uploads if a later attachment fails before the reply", async () => {
+    const send = vi.fn();
+    mocks.upload
+      .mockResolvedValueOnce({ status: 204, body: "", headers: {} })
+      .mockRejectedValueOnce(new Error("upload failed"));
+    await expect(
+      withAssistantUploads(environmentId, [fileBackedImage, file], send),
+    ).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+    expect(removeCallsFor(MINTED_ID)).toBeGreaterThanOrEqual(1);
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
   });
 
   it.effect("does not mint or transfer attachments without task operation access", () =>

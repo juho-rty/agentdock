@@ -9,9 +9,27 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { makeThreadShellFixture } from "../../test-fixtures";
+import type { ThreadComposerProps } from "../threads/ThreadComposer";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 
+type TestAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: "file" | "image";
+  fileUri: string;
+};
+type TestDraft = {
+  text: string;
+  attachments: TestAttachment[];
+  context?: { version: 1; records: { kind: string; contextId: string; label: string }[] };
+};
 const ports = vi.hoisted(() => ({
+  draft: { text: "", attachments: [] } as TestDraft,
+  draftListeners: new Set<() => void>(),
+  uploads: vi.fn(),
+  uploadEnabled: true,
   project: { id: "app", title: "Acme", workspaceRoot: "/home/user/app", environmentId: "mac" },
   chat: {
     id: "chats",
@@ -120,7 +138,10 @@ vi.mock("../../components/ui/AppBar", async () => ({
   AppBar: (await import("../../components/ui/SheetHeader")).SheetHeader,
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../../components/ComposerSurface", () => ({ ComposerSurface: Box }));
+vi.mock("../../components/ComposerSurface", () => ({
+  COMPOSER_BOTTOM_GUTTER: 6,
+  useComposerBottomInset: () => 20,
+}));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Box,
@@ -195,6 +216,7 @@ vi.mock("../../state/server", () => ({
     }),
     configValueAtom: () => () => ({
       assistantReplies: ports.enabled,
+      assistantAttachments: ports.uploadEnabled,
       settings: DEFAULT_SERVER_SETTINGS,
       providers: [
         {
@@ -312,7 +334,105 @@ vi.mock("../../state/orchestration", () => ({
   orchestrationEnvironment: { threadPreview: ports.preview },
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (value: unknown) => value }));
+function changeDraft(next: TestDraft) {
+  ports.draft = next;
+  for (const listener of ports.draftListeners) listener();
+}
+function addAttachment(type: "image" | "file") {
+  const photo = type === "image";
+  const name = photo ? "beach.jpg" : "plan.txt";
+  const id = photo ? "photo" : "document";
+  const attachment = {
+    type,
+    id,
+    name,
+    fileUri: "file:///" + name,
+    sizeBytes: 24,
+    mimeType: photo ? "image/jpeg" : "text/plain",
+  };
+  changeDraft({
+    text:
+      ports.draft.text +
+      " " +
+      (photo ? "!" : "") +
+      "[" +
+      name +
+      "](t3-context://v1/" +
+      type +
+      "/" +
+      id +
+      ")",
+    attachments: [...ports.draft.attachments, attachment],
+    context: {
+      version: 1,
+      records: [
+        ...(ports.draft.context?.records ?? []),
+        { kind: type, contextId: id, label: name },
+      ],
+    },
+  });
+}
+vi.mock("../threads/ThreadComposer", () => ({
+  ThreadComposer: (props: ThreadComposerProps) => {
+    expect(props.selectedThread).toBeNull();
+    expect(props.draftKey).toMatch(/^assistant\//);
+    expect(props.canSwitchProvider).toBe(false);
+    expect(props.projectCwd).toBeNull();
+    expect(props.onCaptureDraftPhoto).toBeTypeOf("function");
+    expect(props.onNativePasteImages).toBeTypeOf("function");
+    return (
+      <>
+        <input
+          data-testid="assistant-input"
+          value={ports.draft.text}
+          onChange={(event) => props.onChangeDraftMessage(event.target.value)}
+        />
+        <button onClick={props.onPickDraftMedia}>Photos</button>
+        <button onClick={props.onPickDraftFiles}>Files</button>
+        <button
+          aria-label="Send"
+          disabled={!props.canOperateThread || props.interactionLocked}
+          onClick={() => void props.onSendMessage(undefined, () => true)}
+        />
+      </>
+    );
+  },
+}));
+vi.mock("../../state/use-composer-attachment-actions", () => ({
+  useComposerAttachmentActions: () => ({
+    onPickDraftMedia: () => addAttachment("image"),
+    onPickDraftFiles: () => addAttachment("file"),
+    onCaptureDraftPhoto: vi.fn(),
+    onNativePasteImages: vi.fn(),
+    onNativePasteText: vi.fn(),
+  }),
+}));
+vi.mock("../../lib/attachmentUpload", () => ({
+  withAssistantUploads: async (
+    id: string,
+    files: TestAttachment[],
+    send: (a: unknown[]) => Promise<unknown>,
+  ) => {
+    ports.uploads(id, files);
+    return send(files.map(({ fileUri: _, ...file }) => ({ ...file, id: "pending-" + file.id })));
+  },
+}));
 vi.mock("../../state/use-composer-drafts", () => ({
+  assistantDraftKey: (id: string) => "assistant/" + id,
+  getComposerDraftSnapshot: () => ports.draft,
+  setComposerDraftText: (_: string, text: string) => changeDraft({ ...ports.draft, text }),
+  clearComposerDraft: () => changeDraft({ text: "", attachments: [] }),
+  removeComposerDraftAttachment: vi.fn(),
+  useComposerDraft: () =>
+    useSyncExternalStore(
+      (listener) => {
+        ports.draftListeners.add(listener);
+        return () => {
+          ports.draftListeners.delete(listener);
+        };
+      },
+      () => ports.draft,
+    ),
   attachmentContextRecord: () => ({
     kind: "file",
     contextId: "notes",
@@ -350,6 +470,9 @@ const response = (action: string, answer = "", subject = "") => ({
 async function setup(contextual = false, restore = false) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   ports.messages = [];
+  ports.draft = { text: "", attachments: [] };
+  ports.uploadEnabled = true;
+  ports.uploads.mockReset();
   if (!restore) for (const id of ports.saved.keys()) removeAssistantConversation(id);
   ports.terms = [];
   ports.permission = true;
@@ -462,8 +585,9 @@ async function setup(contextual = false, restore = false) {
 it("keeps ordinary exchanges exclusively in the Assistant across remounts with no mode picker or extra instructions", async () => {
   {
     using app = await setup();
-    expect(app.container.textContent).toContain("Claude Sonnet");
-    expect(app.container.textContent).not.toMatch(/Auto|Agent|Chat/);
+    expect(app.container.textContent).not.toMatch(
+      /Claude Sonnet|Laptop|Acme|Auto|Agent|Chat|Project|Computer|Model/,
+    );
     app.type("How do I get started?");
     await app.tap("Send", true);
     expect(ports.reply).toHaveBeenCalledTimes(1);
@@ -626,4 +750,85 @@ it("cannot send from a hidden workspace tab or after permissions change during r
   ports.permission = false;
   await app.tap("Start task");
   expect(ports.messages).toEqual([]);
+});
+
+it("sends a photo and document on submission, storing only their names with the clean request", async () => {
+  using app = await setup();
+  app.type("Compare these");
+  await app.tap("Photos");
+  await app.tap("Files");
+  expect(ports.uploads).not.toHaveBeenCalled();
+  await app.tap("Send", true);
+  expect(ports.uploads).toHaveBeenCalledTimes(1);
+  expect(ports.reply).toHaveBeenCalledWith({
+    environmentId: "mac",
+    input: {
+      ...ports.model,
+      request: "Compare these",
+      history: [],
+      sources: [],
+      attachments: [
+        {
+          type: "image",
+          id: "pending-photo",
+          name: "beach.jpg",
+          mimeType: "image/jpeg",
+          sizeBytes: 24,
+        },
+        {
+          type: "file",
+          id: "pending-document",
+          name: "plan.txt",
+          mimeType: "text/plain",
+          sizeBytes: 24,
+        },
+      ],
+    },
+  });
+  expect(ports.draft.attachments).toHaveLength(0);
+  expect(ports.messages).toEqual([]);
+  expect(app.container.textContent).toContain("beach.jpg");
+  expect(app.container.textContent).toContain("plan.txt");
+  expect(JSON.stringify([...ports.saved.values()])).not.toMatch(/t3-context|pending-|file:\/\//);
+});
+
+it("keeps an attachment-only draft on an old server or a failure and can retry it", async () => {
+  using app = await setup();
+  await app.tap("Files");
+  ports.uploadEnabled = false;
+  await app.tap("Send");
+  expect(ports.uploads).not.toHaveBeenCalled();
+  expect(ports.reply).not.toHaveBeenCalled();
+  expect(ports.draft.attachments).toHaveLength(1);
+  ports.uploadEnabled = true;
+  ports.reply.mockRejectedValueOnce(new Error("not for display"));
+  await app.tap("Send");
+  expect(ports.draft.attachments).toHaveLength(1);
+  expect(app.container.textContent).not.toContain("not for display");
+  await app.tap("Send");
+  expect(ports.reply.mock.calls.at(-1)?.[0].input.request).toBe("");
+  expect(ports.draft.attachments).toHaveLength(0);
+  expect(ports.messages).toEqual([]);
+});
+
+it("copies original attachments into the outbox only on a confirmed handoff", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValue(response("agent"));
+  app.type("Fix Acme");
+  await app.tap("Photos");
+  await app.tap("Send");
+  expect(app.container.textContent).toContain("beach.jpg");
+  expect(app.container.textContent).not.toMatch(/t3-context|Claude|Laptop|Choose|Select/);
+  expect(ports.messages).toEqual([]);
+  await app.tap("Edit");
+  expect(ports.draft.attachments).toHaveLength(1);
+  await app.tap("Send");
+  await app.tap("Start task");
+  expect(ports.messages).toHaveLength(1);
+  expect(ports.messages[0]?.attachments[0]).toMatchObject({
+    id: "photo",
+    fileUri: "file:///beach.jpg",
+  });
+  expect(ports.messages[0]?.context?.records).toHaveLength(1);
+  expect(ports.draft.attachments).toHaveLength(0);
 });

@@ -163,6 +163,35 @@ function uploadedReference(
       };
 }
 
+// Never share a pending upload with a draft or outbox owner. The private reply is
+// the sole consumer, including when only the first few uploads succeed.
+export async function withAssistantUploads<T>(
+  environmentId: EnvironmentId,
+  attachments: readonly DraftComposerAttachment[],
+  send: (files: readonly (ChatImageAttachment | ChatFileAttachment)[]) => Promise<T>,
+) {
+  const ids: string[] = [];
+  try {
+    const files: (ChatImageAttachment | ChatFileAttachment)[] = [];
+    for (const item of attachments) {
+      const { uploadedAttachmentId: _id, uploadEnvironmentId: _owner, ...file } = item;
+      const release = isFileBackedComposerAttachment(file)
+        ? retainComposerAttachmentFileForPreview(file)
+        : undefined;
+      try {
+        const id = await Effect.runPromise(uploadComposerAttachment(environmentId, file));
+        ids.push(id);
+        files.push(uploadedReference(file, id));
+      } finally {
+        release?.();
+      }
+    }
+    return await send(files);
+  } finally {
+    if (ids.length) await releaseCreatedUploadsQuietly(environmentId, ids);
+  }
+}
+
 function attachmentUploadInput(attachment: DraftComposerAttachment) {
   const fields = { name: attachment.name, sizeBytes: attachment.sizeBytes };
   return isComposerImageAttachment(attachment)
