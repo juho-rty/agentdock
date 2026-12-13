@@ -116,6 +116,7 @@ import { installLocalThreadNotifications } from "./features/agent-awareness/loca
 
 import {
   LaunchIconTransition,
+  markLaunchNavigationReady,
   markLaunchSplashHidden,
   useLaunchIconReady,
 } from "./components/LaunchIconTransition";
@@ -206,6 +207,7 @@ function handleNavigationStateChange(state: NavigationState | undefined): void {
 function handleNavigationReady(): void {
   handleNavigationStateChange(rootNavigationRef.getRootState());
   flushRootNavigationQueue();
+  markLaunchNavigationReady();
 }
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;

@@ -21,7 +21,16 @@ const SPLASH_ICON_SIZE = 220;
 const SPLASH_BACKGROUND = { light: "#ffffff", dark: "#0a0a0a" } as const;
 // Read at launch, before an in-app appearance override: the native splash follows the system.
 const launchScheme = Appearance.getColorScheme();
-const FLIGHT_MS = 680;
+const FLIGHT_MS = 720;
+// After the splash hides, the UI thread still has to mount and draw the first screen, and a
+// flight started during that work freezes mid-air. A native-driven tick of this length ends only
+// once that thread draws frames again, so the icon waits on the splash background until then.
+const SETTLE_MS = 160;
+// A navigator that never reports ready must not keep the overlay on screen.
+const NAVIGATION_WAIT_MS = 2_000;
+const STEADY = { inputRange: [0, 1], outputRange: [1, 1] };
+// The icon is all but in place when it starts to hand over to the mark beneath it.
+const HANDOFF_MS = 150;
 
 type Landing = {
   readonly x: number;
@@ -53,12 +62,18 @@ function milestone(reached: boolean) {
 }
 
 const splashHidden = milestone(false);
+const navigationReady = milestone(false);
 // Without the overlay there is no icon to wait for.
 const iconShown = milestone(skipped());
 
 /** Lets the icon leave the center once the native splash, which it covers exactly, is gone. */
 export function markLaunchSplashHidden() {
   splashHidden.reach();
+}
+
+/** The navigator has rendered its first screen, so the icon's landing exists. */
+export function markLaunchNavigationReady() {
+  navigationReady.reach();
 }
 
 /**
@@ -134,16 +149,34 @@ function skipped() {
 export function LaunchIconTransition() {
   const [finished, setFinished] = useState(skipped);
   const [landing, setLanding] = useState<Landing | null>(null);
+  const [gaveUp, setGaveUp] = useState(false);
   const hidden = useSyncExternalStore(splashHidden.subscribe, splashHidden.get);
+  const navigated = useSyncExternalStore(navigationReady.subscribe, navigationReady.get);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const flight = useAnimatedValue(0, { useNativeDriver: true });
+  const settle = useAnimatedValue(0, { useNativeDriver: true });
+  const handoff = useAnimatedValue(0, { useNativeDriver: true });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures where the icon lands once the native splash is gone and the first screen has laid out its bar
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bounds the wait for the first screen, so a navigator that fails to start cannot leave the overlay on screen
   useEffect(() => {
-    if (finished || !hidden) return;
+    if (finished || !hidden || navigated) return;
+    const timer = setTimeout(() => setGaveUp(true), NAVIGATION_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [finished, hidden, navigated]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- once the first screen is drawn, measures where the icon lands in its settled bar
+  useEffect(() => {
+    if (finished || !hidden || !(navigated || gaveUp)) return;
     let cancelled = false;
-    const timer = setTimeout(() => {
+    settle.setValue(0);
+    const tick = Animated.timing(settle, {
+      toValue: 1,
+      duration: SETTLE_MS,
+      useNativeDriver: true,
+    });
+    tick.start(({ finished: ticked }) => {
+      if (!ticked || cancelled) return;
       void Promise.all([
         findLanding(width, height),
         AccessibilityInfo.isReduceMotionEnabled().catch(() => false),
@@ -159,25 +192,35 @@ export function LaunchIconTransition() {
         }
         setLanding(target ?? { x: 16 + insets.left, y: insets.top + 10, size: 26, kind: "mark" });
       });
-    }, 50);
+    });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      tick.stop();
     };
-  }, [finished, hidden, width, height, insets.left, insets.top, flight]);
+  }, [finished, hidden, navigated, gaveUp, width, height, insets.left, insets.top, flight, settle]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the native-driven flight once its landing is known and unmounts the overlay when it ends
   useEffect(() => {
     if (!landing) return;
-    const animation = Animated.timing(flight, {
-      toValue: 1,
-      duration: FLIGHT_MS,
-      easing: Easing.bezier(0.32, 0.72, 0, 1),
-      useNativeDriver: true,
-    });
+    const animation = Animated.parallel([
+      Animated.timing(flight, {
+        toValue: 1,
+        duration: FLIGHT_MS,
+        // Eases out of the center and settles gently into the bar.
+        easing: Easing.bezier(0.4, 0, 0.12, 1),
+        useNativeDriver: true,
+      }),
+      // Timed by the clock, not the eased path, so the icon fades only once it has arrived.
+      Animated.timing(handoff, {
+        toValue: 1,
+        duration: HANDOFF_MS,
+        delay: FLIGHT_MS - HANDOFF_MS,
+        useNativeDriver: true,
+      }),
+    ]);
     animation.start(() => setFinished(true));
     return () => animation.stop();
-  }, [landing, flight]);
+  }, [landing, flight, handoff]);
 
   if (finished) return null;
   const left = width / 2 - SPLASH_ICON_SIZE / 2;
@@ -202,20 +245,23 @@ export function LaunchIconTransition() {
   });
   // Without a landing (reduced motion), everything fades in place.
   const veil = flight.interpolate({
-    inputRange: landing ? [0, 0.1, 0.7, 1] : [0, 1],
+    inputRange: landing ? [0, 0.12, 0.7, 1] : [0, 1],
     outputRange: landing ? [1, 1, 0, 0] : [1, 0],
   });
-  const iconOpacity = flight.interpolate({
-    inputRange: landing ? [0, 0.75, 1] : [0, 1],
-    outputRange: landing ? [1, 1, end.kind === "icon" ? 1 : 0] : [1, 0],
-  });
+  // An identical icon stays until the overlay goes; over the mark, the icon fades as it lands.
+  const iconOpacity = !landing
+    ? flight.interpolate({ inputRange: [0, 1], outputRange: [1, 0] })
+    : end.kind === "mark"
+      ? handoff.interpolate({ inputRange: [0, 1], outputRange: [1, 0] })
+      : 1;
   return (
-    <View
+    <Animated.View
       pointerEvents="none"
       accessible={false}
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
-      style={StyleSheet.absoluteFill}
+      // The settle tick drives a property that never changes, so it runs on the UI thread.
+      style={[StyleSheet.absoluteFill, { opacity: settle.interpolate(STEADY) }]}
     >
       <Animated.View
         style={[
@@ -247,6 +293,6 @@ export function LaunchIconTransition() {
           style={{ width: SPLASH_ICON_SIZE, height: SPLASH_ICON_SIZE }}
         />
       </Animated.View>
-    </View>
+    </Animated.View>
   );
 }
