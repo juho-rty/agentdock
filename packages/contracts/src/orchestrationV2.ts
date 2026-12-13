@@ -170,12 +170,15 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
   sideChat: Schema.optional(Schema.Boolean),
+  /** A subagent that also gets its own thread-list row, as the Assistant's delegated tasks do. */
+  listed: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
-/** Subagents and side chats live inside their parent's view, never in thread lists. */
+/** Subagents and side chats live inside their parent's view, not in thread lists, unless `listed`. */
 export const isListedThreadLineage = (lineage: OrchestrationV2AppThreadLineage): boolean =>
-  lineage.relationshipToParent !== "subagent" && lineage.sideChat !== true;
+  lineage.listed === true ||
+  (lineage.relationshipToParent !== "subagent" && lineage.sideChat !== true);
 
 export const OrchestrationV2ContextTransferType = Schema.Literals([
   "fork",

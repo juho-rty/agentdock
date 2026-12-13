@@ -9799,19 +9799,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const crossProjectTarget =
         command.targetProjectId !== undefined &&
         command.targetProjectId !== parentProjection.thread.projectId;
+      const parentProject = yield* projects
+        .get(parentProjection.thread.projectId)
+        .pipe(mapDispatchError(command));
+      // The Assistant hands out real project work, so its tasks also get their own list rows.
+      const listedTask =
+        Option.isSome(parentProject) && (yield* isAssistantProject(parentProject.value));
+      const subagentChild = makeSubagentChildThread({
+        parentThread: parentProjection.thread,
+        childThreadId,
+        parentNodeId: taskNodeId,
+        activeProviderThreadId: null,
+        providerInstanceId: command.modelSelection.instanceId,
+        modelSelection: command.modelSelection,
+        title: taskTitle,
+        now,
+        createdBy: command.createdBy,
+        creationSource: command.creationSource,
+      });
       const childThread: OrchestrationV2AppThread = {
-        ...makeSubagentChildThread({
-          parentThread: parentProjection.thread,
-          childThreadId,
-          parentNodeId: taskNodeId,
-          activeProviderThreadId: null,
-          providerInstanceId: command.modelSelection.instanceId,
-          modelSelection: command.modelSelection,
-          title: taskTitle,
-          now,
-          createdBy: command.createdBy,
-          creationSource: command.creationSource,
-        }),
+        ...subagentChild,
+        ...(listedTask ? { lineage: { ...subagentChild.lineage, listed: true } } : {}),
         ...(crossProjectTarget
           ? { projectId: command.targetProjectId!, branch: null, worktreePath: null }
           : {}),
