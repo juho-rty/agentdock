@@ -2,20 +2,22 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import type { EnvironmentId, ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
+import { GlassView } from "expo-glass-effect";
 import { useGT } from "gt-react-native";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { ProviderIcon } from "../../components/ProviderIcon";
-import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { ComposerSurface, useComposerChrome } from "../../components/ComposerSurface";
+import { ComposerInlineControl } from "../../components/ComposerToolbar";
 import {
-  LiquidMetalButton,
-  LiquidMetalSurface,
-  liquidMetalForeground,
-  useLiquidMetalFinish,
-  type LiquidMetalFinish,
-} from "../../components/ui/LiquidMetal";
+  ProviderIcon,
+  ProviderInstanceIcon,
+  providerInstanceNameLabel,
+} from "../../components/ProviderIcon";
+import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
 import { sameModel } from "../../lib/assistantHandoff";
 import { groupByProvider, type ModelOption } from "../../lib/modelOptions";
@@ -23,6 +25,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
 import type { AssistantTurn } from "./assistantHistory";
 import { destinationKey, type Destination } from "./useAssistantCatalog";
@@ -59,7 +62,9 @@ export function AssistantConversation(props: {
 }) {
   const gt = useGT();
   const styles = useMarkdownPreviewStyles();
-  const quiet = useLiquidMetalFinish(false);
+  // The proposal is drawn like the composer below it: the same glass panel and controls.
+  const chrome = useComposerChrome();
+  const panel = useAppearancePreferences().themeVariables["--color-composer-panel"];
   const listRef = useRef<LegendListRef | null>(null);
   const pendingId = props.pending?.id ?? null;
   const { anchorId } = props;
@@ -127,12 +132,27 @@ export function AssistantConversation(props: {
         ? gt("Chat", { $context: "where an Assistant handoff starts, a separate chat" })
         : gt("Scratch");
   const computer = (d: Destination) => props.computerLabels[d.environmentId] ?? d.label;
+  // Named as the composer's model control names it: the short name, or the account when two
+  // accounts share a provider's glyph.
   const modelOption =
     props.models.find((option) => sameModel(option.selection, props.model)) ?? null;
-  const modelLabel = modelOption?.label ?? gt("Choose model");
-  const providerLabel = modelOption?.providerBadge?.showBadge
-    ? modelOption.providerBadge.displayName
-    : (modelOption?.providerLabel ?? null);
+  const badge = modelOption?.providerBadge;
+  const modelName = modelOption ? (modelOption.shortName ?? modelOption.label) : gt("Choose model");
+  const accountName =
+    modelOption && badge
+      ? providerInstanceNameLabel({
+          provider: modelOption.providerDriver,
+          iconUrl: modelOption.providerIconUrl,
+          displayName: badge.displayName,
+          showBadge: badge.showBadge,
+        })
+      : null;
+  const modelLabel = [
+    modelOption?.label ?? gt("Choose model"),
+    badge?.showBadge && badge.displayName,
+  ]
+    .filter(Boolean)
+    .join(", ");
   return (
     <LegendList
       ref={listRef}
@@ -158,7 +178,8 @@ export function AssistantConversation(props: {
         props.computerLabels,
         props.models,
         props.model,
-        quiet,
+        chrome.borderRadius,
+        panel,
         reveal,
       ]}
       data={rows}
@@ -217,12 +238,9 @@ export function AssistantConversation(props: {
               </View>
             ) : null}
             {turn?.handoff ? (
-              <LiquidMetalButton
-                accessibilityRole="link"
-                style={{ alignSelf: "flex-start" }}
+              <GlassLink
                 icon={turn.handoff.mode === "agent" ? "hammer" : "bubble.left.and.bubble.right"}
                 label={turn.handoff.mode === "agent" ? gt("Open Agent task") : gt("Open chat")}
-                trailingIcon="arrow.up.right"
                 onPress={() => {
                   if (turn.handoff) props.open(turn.handoff);
                 }}
@@ -243,117 +261,152 @@ export function AssistantConversation(props: {
               </View>
             ) : null}
             {proposal && target ? (
-              <View className="gap-2.5 rounded-[24px] border border-border bg-card p-3.5">
-                <View className="flex-row items-center gap-2.5 pb-0.5">
-                  <LiquidMetalSurface
-                    finish={quiet}
-                    radius={15}
-                    style={{
-                      width: 30,
-                      height: 30,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <SymbolView
-                      name={agent ? "hammer" : "bubble.left.and.bubble.right"}
-                      size={14}
-                      tintColor={liquidMetalForeground(quiet)}
-                    />
-                  </LiquidMetalSurface>
-                  <Text className="flex-1 font-t3-semibold" style={{ fontSize: 15 }}>
+              <ComposerSurface
+                animateLayout={false}
+                style={{
+                  borderRadius: chrome.borderRadius,
+                  borderCurve: "circular",
+                  overflow: "hidden",
+                  paddingVertical: 6,
+                }}
+              >
+                <View className="flex-row items-center gap-2 px-4 pt-2">
+                  <SymbolView
+                    name={agent ? "hammer" : "bubble.left.and.bubble.right"}
+                    size={15}
+                    tintColorClassName="accent-icon"
+                  />
+                  <Text className="flex-1 font-t3-medium text-base text-foreground">
                     {agent ? gt("Hand this to an Agent?") : gt("Continue in a separate chat?")}
                   </Text>
                 </View>
-                <Menu
-                  accessible
-                  accessibilityRole="button"
-                  accessibilityLabel={gt("Where to start: {place} on {computer}", {
-                    place: place(target),
-                    computer: computer(target),
-                  })}
-                  actions={props.choices.map((choice) => ({
-                    id: destinationKey(choice),
-                    title: place(choice),
-                    subtitle: computer(choice),
-                    state:
-                      destinationKey(choice) === destinationKey(target)
-                        ? ("on" as const)
-                        : ("off" as const),
-                  }))}
-                  onPressAction={({ nativeEvent }) => {
-                    const next = props.choices.find(
-                      (choice) => destinationKey(choice) === nativeEvent.event,
-                    );
-                    if (next) props.choose(next);
-                  }}
-                >
-                  <MetalChoice
-                    finish={quiet}
-                    leading={
-                      <SymbolView
-                        name={target.kind === "chat" ? "text.bubble" : "folder"}
-                        size={14}
-                        tintColor={liquidMetalForeground(quiet)}
+                {/* A native menu opens on a tap; the controls inside only show the choice, so
+                    they take no touches of their own. */}
+                <View className="flex-row items-center gap-1 px-2">
+                  <View className="min-w-0 shrink">
+                    <Menu
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Where to start: {place} on {computer}", {
+                        place: place(target),
+                        computer: computer(target),
+                      })}
+                      style={{ maxWidth: "100%" }}
+                      actions={props.choices.map((choice) => ({
+                        id: destinationKey(choice),
+                        title: place(choice),
+                        subtitle: computer(choice),
+                        state:
+                          destinationKey(choice) === destinationKey(target)
+                            ? ("on" as const)
+                            : ("off" as const),
+                      }))}
+                      onPressAction={({ nativeEvent }) => {
+                        const next = props.choices.find(
+                          (choice) => destinationKey(choice) === nativeEvent.event,
+                        );
+                        if (next) props.choose(next);
+                      }}
+                    >
+                      <ComposerInlineControl
+                        static
+                        emphasized
+                        icon={target.kind === "chat" ? "text.bubble" : "folder"}
+                        label={place(target)}
+                        maxWidth="100%"
+                        suffix={
+                          <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                            {computer(target)}
+                          </Text>
+                        }
                       />
-                    }
-                    label={place(target)}
-                    detail={computer(target)}
+                    </Menu>
+                  </View>
+                  <View className="min-w-0 shrink">
+                    <Menu
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Model for this task: {model}", {
+                        model: modelLabel,
+                      })}
+                      style={{ maxWidth: "100%" }}
+                      actions={groupByProvider(props.models).map((group) => ({
+                        id: "provider:" + group.providerKey,
+                        title: group.providerLabel,
+                        displayInline: true,
+                        subactions: group.models.map((option) => ({
+                          id: option.key,
+                          title: option.label,
+                          state: sameModel(option.selection, props.model)
+                            ? ("on" as const)
+                            : ("off" as const),
+                        })),
+                      }))}
+                      onPressAction={({ nativeEvent }) => {
+                        const next = props.models.find(
+                          (option) => option.key === nativeEvent.event,
+                        );
+                        if (next) props.chooseModel(next.selection);
+                      }}
+                    >
+                      <ComposerInlineControl
+                        static
+                        emphasized
+                        icon={modelOption ? undefined : "cube"}
+                        renderIcon={
+                          modelOption
+                            ? (size) =>
+                                badge?.showBadge ? (
+                                  <ProviderInstanceIcon
+                                    iconUrl={modelOption.providerIconUrl}
+                                    provider={modelOption.providerDriver}
+                                    displayName={badge.displayName}
+                                    accentColor={badge.accentColor}
+                                    showBadge
+                                    surfaceColor={panel}
+                                    size={size}
+                                  />
+                                ) : (
+                                  <ProviderIcon
+                                    iconUrl={modelOption.providerIconUrl}
+                                    provider={modelOption.providerDriver}
+                                    size={size}
+                                  />
+                                )
+                            : undefined
+                        }
+                        label={accountName ?? modelName}
+                        labelEllipsizeMode={accountName ? "middle" : undefined}
+                        maxWidth="100%"
+                        suffix={
+                          accountName ? (
+                            <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                              {modelName}
+                            </Text>
+                          ) : undefined
+                        }
+                      />
+                    </Menu>
+                  </View>
+                </View>
+                <View className="flex-row items-center justify-end gap-1 px-2 pb-1">
+                  <ComposerInlineControl
+                    emphasized
+                    icon="pencil"
+                    label={gt("Edit")}
+                    showChevron={false}
+                    onPress={props.edit}
                   />
-                </Menu>
-                <Menu
-                  accessible
-                  accessibilityRole="button"
-                  accessibilityLabel={gt("Model for this task: {model}", { model: modelLabel })}
-                  actions={groupByProvider(props.models).map((group) => ({
-                    id: "provider:" + group.providerKey,
-                    title: group.providerLabel,
-                    displayInline: true,
-                    subactions: group.models.map((option) => ({
-                      id: option.key,
-                      title: option.label,
-                      state: sameModel(option.selection, props.model)
-                        ? ("on" as const)
-                        : ("off" as const),
-                    })),
-                  }))}
-                  onPressAction={({ nativeEvent }) => {
-                    const next = props.models.find((option) => option.key === nativeEvent.event);
-                    if (next) props.chooseModel(next.selection);
-                  }}
-                >
-                  <MetalChoice
-                    finish={quiet}
-                    leading={
-                      modelOption ? (
-                        <ProviderIcon
-                          provider={modelOption.providerDriver}
-                          iconUrl={modelOption.providerIconUrl}
-                          size={15}
-                        />
-                      ) : (
-                        <SymbolView
-                          name="cube"
-                          size={14}
-                          tintColor={liquidMetalForeground(quiet)}
-                        />
-                      )
-                    }
-                    label={modelLabel}
-                    detail={providerLabel}
-                  />
-                </Menu>
-                <View className="flex-row justify-end gap-2 pt-1">
-                  <LiquidMetalButton icon="pencil" label={gt("Edit")} onPress={props.edit} />
-                  <LiquidMetalButton
-                    prominent
-                    icon="play"
+                  <Button
+                    size="compact"
+                    tone="primary"
+                    icon="arrow.up"
                     label={agent ? gt("Start task") : gt("Start chat")}
                     disabled={props.startDisabled}
                     onPress={props.start}
                   />
                 </View>
-              </View>
+              </ComposerSurface>
             ) : null}
           </View>
         );
@@ -362,49 +415,39 @@ export function AssistantConversation(props: {
   );
 }
 
-/** A menu trigger with a liquid metal face: what is chosen, and where it belongs. */
-function MetalChoice(props: {
-  readonly finish: LiquidMetalFinish;
-  readonly leading: ReactNode;
+/** A link to the started task: a glass capsule like the thread's floating working control. */
+function GlassLink(props: {
+  readonly icon: AppSymbolName;
   readonly label: string;
-  readonly detail: string | null;
+  readonly onPress: () => void;
 }) {
-  const color = liquidMetalForeground(props.finish);
-  return (
-    <LiquidMetalSurface
-      finish={props.finish}
-      radius={14}
-      style={{
-        minHeight: 44,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        paddingHorizontal: 12,
-      }}
+  const dark = useAppearancePreferences().themeAppearance === "dark";
+  const content = (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      className="h-11 flex-row items-center gap-2 px-4 active:opacity-70"
     >
-      {props.leading}
-      <Text
-        className="shrink font-t3-semibold text-sm"
-        style={{ color }}
-        numberOfLines={1}
-        maxFontSizeMultiplier={1.4}
-      >
+      <SymbolView name={props.icon} size={15} tintColorClassName="accent-icon" />
+      <Text className="shrink font-t3-medium text-sm text-foreground" numberOfLines={1}>
         {props.label}
       </Text>
-      {props.detail ? (
-        <Text
-          className="shrink text-sm"
-          style={{ color, opacity: 0.62 }}
-          numberOfLines={1}
-          maxFontSizeMultiplier={1.4}
-        >
-          {props.detail}
-        </Text>
-      ) : null}
-      <View className="flex-1" />
-      <View style={{ opacity: 0.6 }}>
-        <SymbolView name="chevron.down" size={12} tintColor={color} />
-      </View>
-    </LiquidMetalSurface>
+      <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-muted" />
+    </Pressable>
+  );
+  return NATIVE_LIQUID_GLASS_SUPPORTED ? (
+    <GlassView
+      colorScheme={dark ? "dark" : "light"}
+      glassEffectStyle="regular"
+      isInteractive
+      style={{ alignSelf: "flex-start", borderRadius: 22, overflow: "hidden" }}
+    >
+      {content}
+    </GlassView>
+  ) : (
+    <View className="self-start overflow-hidden rounded-full border border-border bg-glass-fallback shadow-md shadow-black/10">
+      {content}
+    </View>
   );
 }

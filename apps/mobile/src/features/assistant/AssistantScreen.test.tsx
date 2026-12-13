@@ -176,13 +176,31 @@ vi.mock("../../components/ui/Menu", () => ({
     </div>
   ),
 }));
-vi.mock("../../components/ui/LiquidMetal", () => ({
-  LiquidMetalButton: Action,
-  LiquidMetalSurface: Box,
-  useLiquidMetalFinish: () => "chrome",
-  liquidMetalForeground: () => "#000",
+vi.mock("expo-glass-effect", () => ({ GlassView: Box }));
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: true }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light", themeVariables: {} }),
 }));
-vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+// A control a menu opens from only shows its choice; one with onPress is a button.
+vi.mock("../../components/ComposerToolbar", () => ({
+  ComposerInlineControl: ({
+    onPress,
+    ...props
+  }: Omit<ButtonProps, "onPress"> & { onPress?: () => void; suffix?: ReactNode }) =>
+    onPress ? (
+      <Action {...props} onPress={onPress} />
+    ) : (
+      <span>
+        {props.label}
+        {props.suffix}
+      </span>
+    ),
+}));
+vi.mock("../../components/ProviderIcon", () => ({
+  ProviderIcon: () => null,
+  ProviderInstanceIcon: () => null,
+  providerInstanceNameLabel: () => null,
+}));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: Action }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/AppBar", async () => ({
@@ -191,7 +209,9 @@ vi.mock("../../components/ui/AppBar", async () => ({
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ComposerSurface", () => ({
   COMPOSER_BOTTOM_GUTTER: 6,
+  ComposerSurface: Box,
   useComposerBottomInset: () => 20,
+  useComposerChrome: () => ({ borderRadius: 27 }),
 }));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
 vi.mock("react-native-keyboard-controller", () => ({
