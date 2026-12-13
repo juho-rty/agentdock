@@ -111,9 +111,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let labels = ["threads": "Chats", "assistant": "Assistant", "pullRequests": "PRs", "issues": "Issues", "usage": "Usage", "settings": "Settings"]
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
+    // The Assistant is AgentDock's own helper, so its tab carries the AgentDock mark.
+    let assistantIcon = UIImage(named: "agentdock-mark", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = ["threads": "text.bubble", "assistant": "person.bubble", "usage": "chart.bar.xaxis", "settings": "gearshape"]
     for (tab, label) in labels {
-      let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")
+      let bitmap = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : tab == "assistant" ? assistantIcon : nil
+      let icon = bitmap ?? UIImage(systemName: symbols[tab] ?? "circle")
       let item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
       item.accessibilityLabel = label
       item.accessibilityIdentifier = "workspace-tab-\(tab)"
