@@ -8,6 +8,7 @@ import {
   CLAUDE_ASSISTANT_T3_MCP_ALLOWED_TOOLS,
   formatAssistantApprovalDetail,
   isAssistantAutoAllowedTool,
+  isAssistantConsequentialExternalTool,
 } from "./assistantToolPolicy.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
@@ -3427,8 +3428,8 @@ const CLAUDE_BYPASS_FULLY_AVAILABLE: ClaudeBypassAvailability = {
 
 /**
  * An Assistant thread below Full access runs behind the approval firewall: reads and orchestration
- * run on their own, external writes and shell commands pause for approval. At Full access it runs
- * like any other Full access thread.
+ * run on their own, external writes and shell commands pause for approval. At Full access only
+ * consequential external actions pause (`isAssistantConsequentialExternalTool`).
  */
 export function isClaudeAssistantFirewalled(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
@@ -3440,7 +3441,9 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   availability: ClaudeBypassAvailability = CLAUDE_BYPASS_FULLY_AVAILABLE,
 ): ClaudeRuntimeQueryPolicy {
-  if (isClaudeAssistantFirewalled(runtimePolicy)) {
+  // The Assistant always runs through the permission callback so consequential external actions
+  // reach the approval card at every mode; Full access lets everything else through there.
+  if (runtimePolicy.assistantMode === true) {
     return {
       permissionMode: "default",
       installPermissionCallback: true,
@@ -12468,7 +12471,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (
             context.input.runtimePolicy.assistantMode === true &&
-            isAssistantAutoAllowedTool(toolName, toolInput, context.input.runtimePolicy.cwd)
+            (isClaudeAssistantFirewalled(context.input.runtimePolicy)
+              ? isAssistantAutoAllowedTool(toolName, toolInput, context.input.runtimePolicy.cwd)
+              : !isAssistantConsequentialExternalTool(toolName))
           ) {
             return {
               behavior: "allow",

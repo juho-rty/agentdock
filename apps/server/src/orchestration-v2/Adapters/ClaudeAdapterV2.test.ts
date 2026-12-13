@@ -677,7 +677,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
   });
 
-  it("runs an Assistant thread behind the approval firewall only below Full access", () => {
+  it("routes every Assistant tool call through the callback, firewalled only below Full access", () => {
     const assistantPolicy = (runtimeMode: "full-access" | "approval-required") =>
       ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode,
@@ -688,11 +688,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
 
     assert.deepEqual(
       ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(assistantPolicy("full-access")),
-      {
-        permissionMode: "bypassPermissions",
-        allowDangerouslySkipPermissions: true,
-        installPermissionCallback: false,
-      },
+      { permissionMode: "default", installPermissionCallback: true },
     );
     assert.isFalse(ClaudeAdapterV2.isClaudeAssistantFirewalled(assistantPolicy("full-access")));
     assert.deepEqual(

@@ -122,6 +122,24 @@ export function isAssistantAutoAllowedTool(
   return false;
 }
 
+const CONSEQUENTIAL_EXTERNAL_LEAF =
+  /(?:^|_)(?:send|reply|forward|trash|delete|remove|spam|post|publish|respond|invite|share)(?:$|_)/i;
+const CALENDAR_EVENT_WRITE_LEAF = /(?:^|_)(?:create|update|move|patch)_(?:\w+_)?events?(?:$|_)/i;
+
+/**
+ * External actions that stop at the approval card even when the Assistant runs with Full access:
+ * sending, replying to or forwarding mail, trashing, deleting or spam-labelling it, changing or
+ * answering calendar events, and posting to external channels. T3's own tools are not external.
+ */
+export function isAssistantConsequentialExternalTool(toolName: string): boolean {
+  if (toolName.startsWith("mcp__t3-code__")) return false;
+  const leaf = mcpLeafName(toolName);
+  return (
+    leaf !== null &&
+    (CONSEQUENTIAL_EXTERNAL_LEAF.test(leaf) || CALENDAR_EVENT_WRITE_LEAF.test(leaf))
+  );
+}
+
 function stringList(value: unknown): string {
   if (typeof value === "string") return value.trim();
   if (Array.isArray(value)) {

@@ -3,7 +3,41 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   formatAssistantApprovalDetail,
   isAssistantAutoAllowedTool,
+  isAssistantConsequentialExternalTool,
 } from "./assistantToolPolicy.ts";
+
+describe("isAssistantConsequentialExternalTool", () => {
+  it("gates mail, calendar and posting actions but not reads, drafts or T3 tools", () => {
+    for (const tool of [
+      "mcp__claude_ai_Gmail__send_message",
+      "mcp__claude_ai_Gmail__reply",
+      "mcp__claude_ai_Gmail__forward",
+      "mcp__claude_ai_Gmail__trash_thread",
+      "mcp__claude_ai_Gmail__mark_message_spam",
+      "mcp__claude_ai_Google_Calendar__create_event",
+      "mcp__claude_ai_Google_Calendar__update_event",
+      "mcp__claude_ai_Google_Calendar__delete_event",
+      "mcp__claude_ai_Google_Calendar__respond_to_event",
+      "mcp__claude_ai_Slack__slack_send_message",
+      "mcp__discord__post_message",
+    ]) {
+      expect(isAssistantConsequentialExternalTool(tool), tool).toBe(true);
+    }
+    for (const tool of [
+      "mcp__claude_ai_Gmail__search_threads",
+      "mcp__claude_ai_Gmail__get_message",
+      "mcp__claude_ai_Gmail__create_draft",
+      "mcp__claude_ai_Google_Calendar__list_events",
+      "mcp__claude_ai_Google_Calendar__suggest_time",
+      "mcp__t3-code__delegate_task",
+      "mcp__t3-code__delete_scheduled_task",
+      "Bash",
+      "Write",
+    ]) {
+      expect(isAssistantConsequentialExternalTool(tool), tool).toBe(false);
+    }
+  });
+});
 
 describe("isAssistantAutoAllowedTool", () => {
   const workspace = "/tmp/agentdock-home/assistant";
