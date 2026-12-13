@@ -47,7 +47,7 @@ import {
   XCircleIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -79,6 +79,7 @@ import {
   type AssistantSubagentSummary,
   type WebAssistantTaskEntry,
 } from "./useWebPersistentAssistant";
+import { useStickToBottom } from "./useStickToBottom";
 
 type FeedRow =
   | {
@@ -103,11 +104,6 @@ type FeedRow =
       readonly kind: "html";
       readonly id: string;
       readonly render: HtmlRenderReference;
-    }
-  | {
-      readonly kind: "status";
-      readonly id: string;
-      readonly label: string;
     };
 
 function friendlyToolActivityLabel(toolName: string, gt: ReturnType<typeof useGT>): string {
@@ -849,9 +845,8 @@ export function AssistantPage() {
   const nowMinuteMs = Date.parse(`${nowMinute}:00.000Z`);
   const navigate = useNavigate();
   const assistant = useWebPersistentAssistant();
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const stickToBottomRef = useRef(true);
+  const { attachScroll, attachContent, stickToBottom, preserveScrollDuring } = useStickToBottom();
 
   const openThread = (ref: ScopedThreadRef) => {
     void navigate({
@@ -998,43 +993,41 @@ export function AssistantPage() {
       }
     }
 
-    if (assistant.activeThreadBusy) {
-      const last = out.at(-1);
-      if (!last || last.kind !== "assistant" || !last.streaming) {
-        out.push({
-          kind: "status",
-          id: "assistant:live-status",
-          label: liveActivityLabel(assistant.visibleTurnItems, gt),
-        });
-      }
-    }
-
     return out;
   })();
 
-  // Stick smoothly to the bottom only when the user hasn't scrolled up to read history.
-  const scrollTrigger = `${rows.length}:${rows.at(-1)?.id ?? ""}:${rows.at(-1)?.kind === "assistant" ? (rows.at(-1) as { text: string }).text.length : 0}:${assistant.pendingApprovals.length}`;
-  const lastScrollTriggerRef = useRef(scrollTrigger);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows streamed output when pinned near the bottom
-  useEffect(() => {
-    if (lastScrollTriggerRef.current === scrollTrigger) return;
-    lastScrollTriggerRef.current = scrollTrigger;
-    const el = scrollContainerRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [scrollTrigger]);
+  const lastRow = rows.at(-1);
+  // Shown in a fixed-height slot after the rows, so it coming and going between streamed
+  // messages and tool calls never changes the list height.
+  const liveStatusLabel =
+    assistant.activeThreadBusy && !(lastRow?.kind === "assistant" && lastRow.streaming)
+      ? liveActivityLabel(assistant.visibleTurnItems, gt)
+      : null;
+  const showFeed = rows.length > 0 || liveStatusLabel !== null;
 
-  const handleScroll = () => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distanceFromBottom < 80;
-  };
+  const activeThreadKey = assistant.activeThreadRef
+    ? scopedThreadKey(assistant.activeThreadRef)
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a newly opened conversation starts at its latest message
+  useLayoutEffect(() => {
+    if (activeThreadKey !== null) stickToBottom();
+  }, [activeThreadKey, stickToBottom]);
+
+  const draftText = assistant.draftText;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the textarea to its value, including when a send clears it
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea || textarea.value !== draftText) return;
+    preserveScrollDuring(() => {
+      textarea.style.height = "auto";
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+    });
+  }, [draftText, preserveScrollDuring]);
 
   const handleSend = async (overrideText?: string) => {
     const text = overrideText ?? assistant.draftText;
     if (!text.trim()) return;
-    stickToBottomRef.current = true;
+    stickToBottom();
     await assistant.sendText(text, overrideText === undefined);
     textareaRef.current?.focus();
   };
@@ -1285,12 +1278,11 @@ export function AssistantPage() {
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div
-            ref={scrollContainerRef}
-            onScroll={handleScroll}
-            className="flex-1 overflow-y-auto px-6 py-6 scrollbar-gutter-both"
+            ref={attachScroll}
+            className="flex-1 overflow-y-auto px-6 pt-6 pb-2 scrollbar-gutter-both"
           >
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
-              {rows.length === 0 ? (
+            <div ref={attachContent} className="mx-auto flex w-full max-w-3xl flex-col gap-5">
+              {!showFeed ? (
                 <div className="flex flex-col items-center gap-6 py-16 text-center">
                   <div className="flex size-12 items-center justify-center rounded-2xl border border-border/80 bg-card shadow-sm">
                     <AgentDockMark className="size-6 text-foreground" />
@@ -1392,21 +1384,19 @@ export function AssistantPage() {
                     );
                   }
 
-                  if (row.kind === "status") {
-                    return (
-                      <div
-                        key={row.id}
-                        className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
-                      >
-                        <Spinner size="xs" />
-                        <span>{row.label}</span>
-                      </div>
-                    );
-                  }
-
                   return null;
                 })
               )}
+              {showFeed ? (
+                <div className="flex h-6 shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                  {liveStatusLabel !== null ? (
+                    <>
+                      <Spinner size="xs" />
+                      <span className="truncate">{liveStatusLabel}</span>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -1462,11 +1452,7 @@ export function AssistantPage() {
                   ref={textareaRef}
                   rows={1}
                   value={assistant.draftText}
-                  onChange={(event) => {
-                    assistant.setDraftText(event.target.value);
-                    event.target.style.height = "auto";
-                    event.target.style.height = `${Math.min(event.target.scrollHeight, 160)}px`;
-                  }}
+                  onChange={(event) => assistant.setDraftText(event.target.value)}
                   onKeyDown={(event) => {
                     if (
                       event.key === "Enter" &&
