@@ -64,25 +64,26 @@ describe("workspace root navigation", () => {
     expect(workspaceUsesColumns("pullRequests")).toBe(true);
   });
 
-  it("completes a saved order when the Assistant tab is added", () => {
+  it("leads with the Assistant, and completes an older saved order with it first", () => {
     expect(resolveWorkspaceTabOrder(undefined)).toEqual([
-      "threads",
       "assistant",
+      "threads",
       "pullRequests",
       "issues",
       "usage",
     ]);
     expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual([
+      "assistant",
       "usage",
       "issues",
       "threads",
-      "assistant",
       "pullRequests",
     ]);
+    expect(initialWorkspaceTabsState().selectedTab).toBe("assistant");
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 640 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "keyboard" });
@@ -113,7 +114,7 @@ describe("workspace root navigation", () => {
   });
 
   it("clear keeps search active without losing the position cancel restores", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 500 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "diff" });
@@ -158,13 +159,13 @@ describe("workspace root navigation", () => {
   });
 
   it("a late native blur cannot reopen a cancelled search", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     state = workspaceTabsReducer(state, { type: "cancel" });
     expect(workspaceTabsReducer(state, { type: "expand" })).toBe(state);
   });
 
   it("a blur from the previous native tab cannot open search in the selected tab", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "keyboard" });
     state = workspaceTabsReducer(state, { type: "select", tab: "pullRequests" });
     state = workspaceTabsReducer(state, { type: "expand", tab: "threads" });
@@ -174,7 +175,7 @@ describe("workspace root navigation", () => {
   });
 
   it("keeps an empty search closed after iOS closes it with only a blur", () => {
-    const opened = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    const opened = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     const closed = workspaceTabsReducer(opened, { type: "expand" });
     const filtered = workspaceTabsReducer(closed, { type: "query", query: "skia" });
 
@@ -247,7 +248,7 @@ vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "assistant", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => ["assistant", "threads", "pullRequests", "usage"],
 }));
 vi.mock("./WorkspaceTabsContext", () => ({
   WorkspaceTabsContext: createContext(null),
@@ -306,8 +307,8 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-it.each(["pullRequests", "assistant"] as const)(
-  "Back from %s returns to Threads instead of leaving the app",
+it.each(["pullRequests", "threads"] as const)(
+  "Back from %s returns to the Assistant, the leftmost tab, instead of leaving the app",
   async (tab) => {
     using _actEnvironment = setup(false, false, selected(tab));
     const opened: string[] = [];
@@ -317,9 +318,18 @@ it.each(["pullRequests", "assistant"] as const)(
     await act(async () => root.render(createElement(WorkspaceRootScreen)));
 
     expect(pressBack()).toBe(true);
-    expect(opened).toEqual(["threads"]);
+    expect(opened).toEqual(["assistant"]);
   },
 );
+
+it("leaves Back to the system on the leftmost tab, where the app opens", async () => {
+  using _actEnvironment = setup(false, false, selected("assistant"));
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+
+  expect(pressBack()).toBe(false);
+});
 
 it.each([
   [false, false],

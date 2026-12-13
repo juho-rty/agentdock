@@ -46,7 +46,7 @@ export function workspaceTabOf(routeName: string | undefined): WorkspaceTab {
 }
 
 export function initialWorkspaceTabsState(
-  selectedTab: WorkspaceTab = "threads",
+  selectedTab: WorkspaceTab = NAVIGATION_TAB_ORDER[0],
 ): WorkspaceTabsState {
   return {
     selectedTab,

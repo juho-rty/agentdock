@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentSessionAnswered } from "../../state/session";
 import { type AssistantRequest, EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { uuidv4 } from "../../lib/uuid";
@@ -191,7 +192,16 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     computer && model && allowed ? { environmentId: computer.environmentId, ...model } : null;
   // The computer this conversation or build answers through, named when it is not connected.
   const pinned = !host && hostId ? (data.computers.get(hostId) ?? null) : null;
-  const reconnecting = pinned?.phase === "connecting" || pinned?.phase === "reconnecting";
+  const answered = useEnvironmentSessionAnswered(pinned?.phase === "connected" ? hostId : null);
+  // The Assistant is the page the app opens on, so it often shows before its computer is ready:
+  // not yet asked to connect, connecting, or just connected and still sending its settings and
+  // what this phone may do there. None of that is an error.
+  const reconnecting =
+    pinned?.phase === "available" ||
+    pinned?.phase === "connecting" ||
+    pinned?.phase === "reconnecting" ||
+    (pinned?.phase === "connected" &&
+      (!answered || (hostId !== null && !data.configs.has(hostId))));
   const text = draftText(draft).text;
   const proposal = pending?.proposal ?? null;
   const target = proposal?.destination ?? null;

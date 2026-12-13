@@ -1,5 +1,6 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { Image } from "expo-image";
 import { AsyncResult } from "effect/reactivity";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { Platform, View } from "react-native";
@@ -28,11 +29,16 @@ import {
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { resolveWorkspaceTabOrder } from "../layout/workspace/workspace-tabs-state";
+import { useControlTheme } from "../../components/ui/useControlTheme";
+
+// The Assistant's tab carries the AgentDock mark, here as in the tab bar.
+const ASSISTANT_ICON = require("../../../assets/icons/agentdock-mark.png");
 
 export function SettingsNavigationRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const iconColor = useControlTheme().colors["--color-icon"];
   const order = useNavigationTabOrder();
   const { layout } = useAdaptiveWorkspaceLayout();
   const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
@@ -71,11 +77,20 @@ export function SettingsNavigationRouteScreen() {
                 : gt("In Settings");
             return (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
-                <SymbolView
-                  name={NAVIGATION_TAB_ICONS[tab]}
-                  size={22}
-                  tintColorClassName="accent-icon"
-                />
+                {tab === "assistant" ? (
+                  <Image
+                    source={ASSISTANT_ICON}
+                    tintColor={iconColor}
+                    accessible={false}
+                    style={{ width: 22, height: 22 }}
+                  />
+                ) : (
+                  <SymbolView
+                    name={NAVIGATION_TAB_ICONS[tab]}
+                    size={22}
+                    tintColorClassName="accent-icon"
+                  />
+                )}
                 <View className="flex-1">
                   <Text>{m(WORKSPACE_TAB_LABELS[tab])}</Text>
                   <Text className="text-xs text-foreground-muted">{statusText}</Text>

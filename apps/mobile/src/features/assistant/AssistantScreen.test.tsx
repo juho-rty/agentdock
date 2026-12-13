@@ -60,6 +60,8 @@ const ports = vi.hoisted(() => ({
   uuid: 0,
   permission: true,
   permissionForSource: true,
+  sessionAnswered: true,
+  configless: new Set<string>(),
   searchPending: false,
   needsApproval: false,
   focused: true,
@@ -320,6 +322,7 @@ vi.mock("../../state/projects", () => ({
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentsWithScope: () => new Set(["mac", "pc"]),
+  useEnvironmentSessionAnswered: () => ports.sessionAnswered,
   readEnvironmentScope: (id: string) =>
     ports.permission && (id !== "pc" || ports.permissionForSource),
 }));
@@ -338,10 +341,12 @@ vi.mock("../../state/entities", async () => {
         () => String(ports.enabled) + String(ports.claudeSignedIn) + String(ports.permission),
       );
       return new Map(
-        ports.envs.map((e) => [
-          e.environmentId,
-          (serverEnvironment.configValueAtom as unknown as () => () => unknown)()(),
-        ]),
+        ports.envs
+          .filter((e) => !ports.configless.has(e.environmentId))
+          .map((e) => [
+            e.environmentId,
+            (serverEnvironment.configValueAtom as unknown as () => () => unknown)()(),
+          ]),
       );
     },
   };
@@ -524,6 +529,8 @@ async function setup(contextual = false, restore = false) {
   ports.terms = [];
   ports.permission = true;
   ports.permissionForSource = true;
+  ports.sessionAnswered = true;
+  ports.configless.clear();
   ports.searchPending = false;
   ports.needsApproval = false;
   ports.focused = true;
@@ -860,6 +867,21 @@ it("names the conversation's computer while it reconnects or is offline", async 
     expect(app.container.textContent).toContain("Connecting to Laptop…");
     expect(app.container.textContent).not.toMatch(/offline|Connect a computer/);
     expect(send().disabled).toBe(true);
+    // The app opens on the Assistant, often before its computer is ready: not yet asked to
+    // connect, or connected but still sending what this phone may do there, or its settings.
+    for (const step of ["available", "session", "settings"] as const) {
+      laptop(step === "available" ? "available" : "connected");
+      ports.sessionAnswered = step !== "session";
+      ports.permission = step !== "session";
+      if (step === "settings") ports.configless.add("mac");
+      await app.refresh();
+      expect(app.container.textContent).toContain("Connecting to Laptop…");
+      expect(app.container.textContent).not.toMatch(/offline|Connect a computer/);
+      expect(send().disabled).toBe(true);
+      ports.sessionAnswered = true;
+      ports.permission = true;
+      ports.configless.clear();
+    }
     laptop("offline");
     await app.refresh();
     expect(app.container.textContent).toContain("Laptop is offline. Try again when it reconnects.");

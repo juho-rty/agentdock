@@ -5,6 +5,7 @@ import { createContext, use, useState, type Dispatch, type ReactNode } from "rea
 import { isMobileLiteBuild } from "../../../lib/liteMode";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
 import {
+  enabledNavigationTabs,
   isSharedSlotTab,
   sharedSlotAbsentee,
   navigationCustomizationAvailable,
@@ -39,10 +40,14 @@ export function useWorkspaceTabs() {
 
 type MobilePreferencesResult = Atom.Type<typeof mobilePreferencesAtom>;
 
-/** Moves the selection off a tab the user has hidden or that no longer exists. */
-function resolveWorkspaceTabsSelection(
+/**
+ * Moves the selection off a tab the user has hidden or that no longer exists. Until a tab is
+ * chosen, a launch that did not open a page shows the leftmost tab, wherever the user put it.
+ */
+export function resolveWorkspaceTabsSelection(
   state: WorkspaceTabsState,
   preferences: MobilePreferencesResult,
+  opensLeftmost: boolean,
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder);
@@ -53,7 +58,10 @@ function resolveWorkspaceTabsSelection(
   // In Lite mode, Pull Requests and Issues remain reachable from the top of Settings even when hidden from the bottom bar.
   const disallowedTabs = liteBuild ? userHidden.filter((tab) => !isSharedSlotTab(tab)) : userHidden;
   const hidden = [...disallowedTabs, sharedSlotAbsentee(state.selectedTab, saved?.sharedSlotTab)];
-  const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
+  const selected =
+    opensLeftmost && state.selectionRevision === 0
+      ? enabledNavigationTabs(order, hidden)[0]
+      : resolveSelectedNavigationTab(order, hidden, state.selectedTab);
   return selected && selected !== state.selectedTab
     ? workspaceTabsReducer(state, { type: "select", tab: selected })
     : state;
@@ -63,6 +71,7 @@ function resolveWorkspaceTabsSelection(
 // they read the current selection from the registry at call time.
 function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   const stored = Atom.make(initialWorkspaceTabsState(selectedTab));
+  const opensLeftmost = selectedTab === undefined;
   const scrollOffsets: Record<WorkspaceSearchTab, number> = {
     threads: 0,
     assistant: 0,
@@ -74,7 +83,7 @@ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
   return {
     stored,
     resolved: Atom.make((get) =>
-      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom)),
+      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom), opensLeftmost),
     ),
     getScrollOffset: (tab: WorkspaceSearchTab) => scrollOffsets[tab],
     recordScrollOffset: (tab: WorkspaceSearchTab, offset: number) => {

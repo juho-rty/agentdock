@@ -1,8 +1,9 @@
 import { msg } from "gt-react-native";
 
+// The Assistant leads: it is the leftmost tab and the page the app opens on.
 export const NAVIGATION_TAB_ORDER = [
-  "threads",
   "assistant",
+  "threads",
   "pullRequests",
   "issues",
   "usage",
@@ -58,9 +59,10 @@ export function resolveNavigationTabOrder(saved?: readonly unknown[]): readonly 
   if (!saved?.length) return NAVIGATION_TAB_ORDER;
   const chosen = saved.filter(isNavigationTab);
   const order = [...new Set([...chosen, ...NAVIGATION_TAB_ORDER])];
+  // An order saved before the Assistant existed gets it first, where a new install has it.
   if (!chosen.includes("assistant")) {
     order.splice(order.indexOf("assistant"), 1);
-    order.splice(order.indexOf("threads") + 1, 0, "assistant");
+    order.unshift("assistant");
   }
   return order;
 }

@@ -47,7 +47,7 @@ import {
   WorkspaceNativeTabs,
   WorkspaceSidebarTabsFooter,
 } from "./workspace/WorkspaceNativeTabs.ios";
-import { workspaceUsesColumns } from "./workspace/workspace-tabs-state";
+import { workspaceTabOf, workspaceUsesColumns } from "./workspace/workspace-tabs-state";
 import { useWorkspaceCompose } from "./workspace/useWorkspaceCompose";
 import { NAVIGATION_TAB_ORDER } from "./workspace/navigation-tab-order";
 import { selectedIssueKeyOf } from "../issues/issueParams";
@@ -696,10 +696,16 @@ function WorkspaceStackNavigator({
       return !isPresentedRoute(descriptors[route.key]?.options);
     }),
   );
+  // A cold-start link lands on a page with no list selection; start on that page's list. A plain
+  // launch opens on the leftmost tab.
+  const linked = state.routes.find((route) => route.name !== "Home")?.name;
   return (
     <NativeWorkspaceModeContext value={usesNativeWorkspaceColumns}>
       <NavigationContent>
-        <WorkspaceTabsProvider settingsOpen={settingsOpen}>
+        <WorkspaceTabsProvider
+          settingsOpen={settingsOpen}
+          initialTab={linked ? workspaceTabOf(linked) : undefined}
+        >
           <WorkspaceStackView
             nativeColumns={usesNativeWorkspaceColumns}
             {...rest}

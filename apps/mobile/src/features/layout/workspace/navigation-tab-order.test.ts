@@ -51,26 +51,20 @@ describe("navigation tab order", () => {
   it("fills missing sections and drops removed placeholders, duplicates, and Settings", () => {
     expect(
       resolveNavigationTabOrder(["usage", "home", "inbox", "settings", "usage", null]),
-    ).toEqual(["usage", "threads", "assistant", "pullRequests", "issues"]);
+    ).toEqual(["assistant", "usage", "threads", "pullRequests", "issues"]);
     expect(resolveNavigationTabOrder()).toEqual(NAVIGATION_TAB_ORDER);
   });
 
-  it("puts Assistant after Threads on upgrade without moving the saved tabs", () => {
+  it("leads with the Assistant, adding it first to an older saved order without moving the rest", () => {
+    expect(NAVIGATION_TAB_ORDER[0]).toBe("assistant");
     const oldOrder = ["issues", "usage", "threads", "pullRequests"];
-    expect(resolveNavigationTabOrder(oldOrder)).toEqual([
-      "issues",
-      "usage",
-      "threads",
-      "assistant",
-      "pullRequests",
-    ]);
-    expect(resolveNavigationTabOrder(["assistant", ...oldOrder])).toEqual([
-      "assistant",
-      ...oldOrder,
-    ]);
+    expect(resolveNavigationTabOrder(oldOrder)).toEqual(["assistant", ...oldOrder]);
+    // Where the user moved it stays theirs.
+    const moved = ["threads", "pullRequests", "assistant", "issues", "usage"];
+    expect(resolveNavigationTabOrder(moved)).toEqual(moved);
     expect(visibleNavigationTabs(undefined, LITE_DEFAULT_HIDDEN_TABS)).toEqual([
-      "threads",
       "assistant",
+      "threads",
       "usage",
     ]);
     expect(selectedNavigationTab(undefined, "assistant", false, ["assistant"])).toBe("settings");
@@ -98,14 +92,14 @@ describe("navigation tab order", () => {
   it("fits every visible section with either shared tab and keeps Settings selected during editing", () => {
     const hidden = [sharedSlotAbsentee("assistant", undefined)];
     expect(visibleNavigationTabs(undefined, hidden)).toEqual([
-      "threads",
       "assistant",
+      "threads",
       "pullRequests",
       "usage",
     ]);
     expect(visibleNavigationTabs(undefined, ["pullRequests"])).toEqual([
-      "threads",
       "assistant",
+      "threads",
       "issues",
       "usage",
     ]);
@@ -119,8 +113,8 @@ describe("navigation tab order", () => {
     const order = moveNavigationTab(undefined, "usage", 0);
     const hidden = toggleNavigationTabVisibility([], "usage");
     expect(enabledNavigationTabs(order, hidden)).toEqual([
-      "threads",
       "assistant",
+      "threads",
       "pullRequests",
       "issues",
     ]);
@@ -132,6 +126,7 @@ describe("navigation tab order", () => {
   });
 
   it("falls back when the selected section is hidden, including when all are hidden", () => {
+    expect(resolveSelectedNavigationTab(undefined, ["assistant"], "assistant")).toBe("threads");
     expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("assistant");
     expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
     expect(

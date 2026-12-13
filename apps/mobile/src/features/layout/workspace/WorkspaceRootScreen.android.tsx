@@ -55,14 +55,13 @@ function WorkspaceRoot() {
   };
   const tab = workspace.state.selectedTab;
   const selectTab = useSelectWorkspaceTab();
-  // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
-  // An open search keeps Back for itself.
+  // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app. It
+  // returns to the leftmost tab, where the app opens. An open search keeps Back for itself.
+  const home = enabled[0];
   useHardwareBack(
-    tab !== "threads" &&
-      enabled.includes("threads") &&
-      workspace.state.tabs[tab].searchMode === "resting",
+    home !== undefined && tab !== home && workspace.state.tabs[tab].searchMode === "resting",
     () => {
-      selectTab("threads");
+      if (home) selectTab(home);
       return true;
     },
   );

@@ -55,6 +55,14 @@ export function useEnvironmentScopeDenied(
   );
 }
 
+/** Whether the host has said what this device may do there, whatever it granted. */
+export function useEnvironmentSessionAnswered(environmentId: EnvironmentId | null): boolean {
+  return useAtomValue(
+    sessionStateAtomFor(environmentId),
+    (result) => !AsyncResult.isInitial(result),
+  );
+}
+
 export function useEnvironmentsWithScope(
   environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
   scope: AuthEnvironmentScope,
