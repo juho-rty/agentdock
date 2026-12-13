@@ -238,6 +238,20 @@ export function createProjectEnvironmentAtoms<R, E>(
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
+    // The same for the Assistant project, which holds persistent Assistant conversations.
+    openAssistant: createEnvironmentCommand(runtime, {
+      label: "environment-data:projects:open-assistant",
+      execute: (
+        input: EnvironmentRpcInput<typeof WS_METHODS.projectsEnsureAssistant>,
+        registry,
+        environmentId,
+      ) =>
+        request(WS_METHODS.projectsEnsureAssistant, input).pipe(
+          Effect.flatMap(({ projectId }) => awaitStoredProject(registry, environmentId, projectId)),
+        ),
+      scheduler: projectScheduler,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
     createNew: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:projects:create-new",
       tag: WS_METHODS.projectsCreateNew,

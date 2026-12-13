@@ -18,7 +18,7 @@ import { openCommandPalette } from "../../commandPaletteBus";
 import { useChatProject } from "../../hooks/useChatProject";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { cn } from "../../lib/utils";
-import { withoutChatProjects } from "../../sidebarThreadMode";
+import { withoutAssistantProjects, withoutChatProjects } from "../../sidebarThreadMode";
 import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { usePullRequestsSupported } from "../../state/environments";
 import { sortScopedProjectsForSidebar } from "../Sidebar.logic";
@@ -55,7 +55,7 @@ function useMobileNewThread() {
       environmentId: filters.environmentId,
       projectOption,
       fallbackProjects: sortScopedProjectsForSidebar(
-        withoutChatProjects(openProjects),
+        withoutAssistantProjects(withoutChatProjects(openProjects)),
         threads,
         "updated_at",
       ),

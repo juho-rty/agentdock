@@ -688,3 +688,35 @@ it.effect("removes the folder when the create is cancelled before the project ex
     );
   }),
 );
+
+it.effect("creates and identifies the managed Assistant project folder", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const path = yield* Path.Path;
+      const root = Option.getOrThrow(yield* folders.assistantRoot);
+      assert.equal(root, path.resolve(baseDir, "assistant"));
+
+      const ensured = yield* folders.ensureAssistantProject;
+      assert.isTrue(yield* folders.isAssistantProject(ensured.projectId));
+      assert.isFalse(yield* folders.isChatProject(ensured.projectId));
+      assert.isFalse(yield* folders.isScratchProject(ensured.projectId));
+
+      const project = (yield* projects.snapshot).projects.find(
+        (candidate) => candidate.id === ensured.projectId,
+      );
+      assert.equal(project?.title, "Assistant");
+      assert.equal(project?.workspaceRoot, root);
+      assert.deepEqual(project?.projectIcon, {
+        kind: "lucide",
+        name: "sparkles",
+        color: "gray",
+      });
+
+      // Re-ensuring returns the same project without creating duplicates.
+      const again = yield* folders.ensureAssistantProject;
+      assert.equal(again.projectId, ensured.projectId);
+    }),
+  ),
+);

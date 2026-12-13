@@ -1,0 +1,1441 @@
+import * as DateTime from "effect/DateTime";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
+import type {
+  EnvironmentId,
+  OrchestrationV2ProjectedTurnItem,
+  ProviderApprovalDecision,
+  ProviderUserInputAnswers,
+  RuntimeRequestId,
+  ScheduledTask,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
+
+type PendingApproval = PendingThreadRequests["approvals"][number];
+type PendingUserInput = PendingThreadRequests["userInputs"][number];
+import {
+  ASSISTANT_ROUTINE_PRESETS,
+  formatRoutineScheduleSummary,
+  matchAssistantRoutinePreset,
+  parseAssistantEmailApproval,
+  routinePresetFromPrompt,
+} from "@t3tools/shared/assistantRoutines";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { useNavigate } from "@tanstack/react-router";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArrowRightIcon,
+  ArrowUpIcon,
+  BellIcon,
+  CalendarClockIcon,
+  CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  HistoryIcon,
+  LaptopIcon,
+  MailIcon,
+  MessageSquareIcon,
+  PlayIcon,
+  PlusIcon,
+  SendIcon,
+  SquareIcon,
+  SunIcon,
+  Trash2Icon,
+  XCircleIcon,
+  XIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { isElectron } from "../../env";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { useNowSecond } from "../../hooks/useNowSecond";
+import { cn } from "../../lib/utils";
+import { formatRelativeTime } from "../../timestampFormat";
+import { AgentDockMark } from "../AgentDockMark";
+import ChatMarkdown from "../ChatMarkdown";
+import { ComposerPendingApprovalActions } from "../chat/ComposerPendingApprovalActions";
+import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
+import { SidebarInset } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import {
+  useWebPersistentAssistant,
+  type AssistantSubagentSummary,
+  type WebAssistantTaskEntry,
+} from "./useWebPersistentAssistant";
+
+type FeedRow =
+  | {
+      readonly kind: "user";
+      readonly id: string;
+      readonly text: string;
+      readonly routineKind: "morning_brief" | "periodic_checkin" | "scheduled" | null;
+      readonly routineLabel: string | null;
+    }
+  | {
+      readonly kind: "assistant";
+      readonly id: string;
+      readonly text: string;
+      readonly streaming: boolean;
+    }
+  | {
+      readonly kind: "task";
+      readonly id: string;
+      readonly entry: WebAssistantTaskEntry;
+    }
+  | {
+      readonly kind: "html";
+      readonly id: string;
+      readonly render: HtmlRenderReference;
+    }
+  | {
+      readonly kind: "status";
+      readonly id: string;
+      readonly label: string;
+    };
+
+function friendlyToolActivityLabel(toolName: string, gt: ReturnType<typeof useGT>): string {
+  const lower = toolName.toLowerCase();
+  if (lower.includes("gmail") || lower.includes("mail")) return gt("Checking your mail…");
+  if (lower.includes("calendar")) return gt("Checking your calendar…");
+  if (lower.includes("slack")) return gt("Checking Slack…");
+  if (lower.includes("notion") || lower.includes("drive")) return gt("Checking your docs…");
+  if (lower.includes("delegate_task")) return gt("Starting background task…");
+  if (lower.includes("schedule_task") || lower.includes("scheduled_tasks"))
+    return gt("Updating routines…");
+  if (lower.includes("t3_thread") || lower.includes("task_status"))
+    return gt("Checking conversations…");
+  if (lower.includes("t3_project") || lower.includes("t3_environment"))
+    return gt("Checking your computers…");
+  if (lower.includes("websearch") || lower.includes("webfetch") || lower.includes("search"))
+    return gt("Searching…");
+  if (lower.includes("html_")) return gt("Building summary view…");
+  if (lower.includes("preview_")) return gt("Checking the browser…");
+  return gt("Working…");
+}
+
+function liveActivityLabel(
+  items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  gt: ReturnType<typeof useGT>,
+): string {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!.item;
+    if (item.type === "dynamic_tool" && item.status === "running") {
+      return friendlyToolActivityLabel(item.toolName ?? "", gt);
+    }
+    if (item.type === "web_search" && item.status === "running") {
+      return gt("Searching the web…");
+    }
+    if (item.type === "command_execution" && item.status === "running") {
+      return gt("Running command…");
+    }
+  }
+  return gt("Thinking…");
+}
+
+function formatElapsed(
+  startedAt: DateTime.Utc | string | null | undefined,
+  nowMs: number,
+): string | null {
+  if (!startedAt) return null;
+  const startedMs =
+    typeof startedAt === "string" ? Date.parse(startedAt) : DateTime.toEpochMillis(startedAt);
+  if (!Number.isFinite(startedMs)) return null;
+  const seconds = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+function ElapsedBadge(props: { readonly startedAt: DateTime.Utc | string | null | undefined }) {
+  const nowMs = useNowSecond();
+  const label = formatElapsed(props.startedAt, nowMs);
+  if (!label) return null;
+  return <span className="font-mono text-2xs text-muted-foreground tabular-nums">{label}</span>;
+}
+
+function TaskCard(props: {
+  readonly entry: WebAssistantTaskEntry;
+  readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onStopTask?: (ref: ScopedThreadRef) => void;
+  readonly onRespondApproval: (
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+    targetRef: ScopedThreadRef,
+  ) => Promise<unknown>;
+}) {
+  const gt = useGT();
+  const { entry } = props;
+  const { subagent, childApproval, isActive, needsAttention, targetThreadRef } = entry;
+  const statusFailed = subagent.status === "failed";
+  const statusCancelled = subagent.status === "cancelled" || subagent.status === "interrupted";
+  const statusDone = !isActive && !statusFailed && !statusCancelled;
+
+  const statusText = needsAttention
+    ? gt("Needs approval")
+    : isActive
+      ? gt("Working")
+      : statusFailed
+        ? gt("Failed")
+        : statusCancelled
+          ? gt("Stopped")
+          : gt("Done");
+
+  const preview =
+    needsAttention && childApproval
+      ? childApproval.approval.detail || childApproval.approval.requestKind
+      : isActive && subagent.progress
+        ? subagent.progress
+        : !isActive && subagent.result
+          ? subagent.result
+          : null;
+
+  return (
+    <div
+      className={cn(
+        "group/task rounded-xl border bg-card/80 transition-colors",
+        needsAttention
+          ? "border-warning/50 bg-warning/5"
+          : isActive
+            ? "border-border hover:border-border/90"
+            : "border-border/70 hover:border-border",
+      )}
+    >
+      <div
+        role={targetThreadRef ? "button" : undefined}
+        tabIndex={targetThreadRef ? 0 : undefined}
+        onClick={() => {
+          if (targetThreadRef) props.onOpenThread(targetThreadRef);
+        }}
+        onKeyDown={(event) => {
+          if (!targetThreadRef) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            props.onOpenThread(targetThreadRef);
+          }
+        }}
+        className={cn(
+          "flex flex-col gap-2 px-3.5 py-3 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset rounded-xl",
+          targetThreadRef && "cursor-pointer",
+        )}
+      >
+        <div className="flex items-start gap-2.5">
+          <span className="mt-1 flex shrink-0 items-center justify-center">
+            {needsAttention ? (
+              <span className="size-2 rounded-full bg-warning motion-safe:animate-pulse" />
+            ) : isActive ? (
+              <Spinner size="xs" />
+            ) : statusFailed ? (
+              <XCircleIcon className="size-3.5 text-destructive" />
+            ) : statusDone ? (
+              <CheckCircle2Icon className="size-3.5 text-success" />
+            ) : (
+              <span className="size-2 rounded-full bg-muted-foreground/50" />
+            )}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-medium text-foreground">
+                {subagent.title || gt("Background task")}
+              </span>
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-medium",
+                  needsAttention
+                    ? "bg-warning/15 text-warning"
+                    : isActive
+                      ? "bg-primary/10 text-primary"
+                      : statusFailed
+                        ? "bg-destructive/10 text-destructive"
+                        : "bg-muted text-muted-foreground",
+                )}
+              >
+                {statusText}
+              </span>
+            </div>
+
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              {entry.targetProjectName ? (
+                <span className="truncate font-medium text-foreground/80">
+                  {entry.targetProjectName}
+                </span>
+              ) : null}
+              {entry.targetEnvironmentLabel ? (
+                <span className="inline-flex items-center gap-1">
+                  <LaptopIcon className="size-3" />
+                  <span>{entry.targetEnvironmentLabel}</span>
+                </span>
+              ) : null}
+              {subagent.model ? <span className="truncate">{subagent.model}</span> : null}
+              {isActive ? <ElapsedBadge startedAt={subagent.startedAt} /> : null}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {isActive && targetThreadRef && props.onStopTask ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt("Stop task")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onStopTask?.(targetThreadRef);
+                }}
+              >
+                <SquareIcon className="size-3 fill-current" />
+              </Button>
+            ) : null}
+            {targetThreadRef ? (
+              <ChevronRightIcon className="size-4 text-muted-foreground/60 transition-transform group-hover/task:translate-x-0.5 group-hover/task:text-foreground" />
+            ) : null}
+          </div>
+        </div>
+
+        {preview ? (
+          <p className="line-clamp-2 pl-6 text-xs leading-relaxed text-muted-foreground">
+            {preview}
+          </p>
+        ) : null}
+      </div>
+
+      {childApproval ? (
+        <div className="border-t border-border/60 px-3.5 py-2.5 pl-9">
+          <div className="flex flex-wrap items-center gap-2">
+            <ComposerPendingApprovalActions
+              presentation="composer"
+              requestId={childApproval.approval.requestId}
+              isResponding={props.respondingApprovalId === childApproval.approval.requestId}
+              canRespond={childApproval.approval.responseCapability === "live"}
+              options={childApproval.approval.options}
+              onRespondToApproval={(requestId, decision) =>
+                props.onRespondApproval(requestId, decision, childApproval.thread)
+              }
+            />
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WebAssistantApprovalCard(props: {
+  readonly approval: PendingApproval;
+  readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly onRespond: (
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+  ) => Promise<unknown>;
+}) {
+  const gt = useGT();
+  const email = parseAssistantEmailApproval({
+    appName: props.approval.appName,
+    detail: props.approval.detail,
+  });
+  const isResponding = props.respondingApprovalId === props.approval.requestId;
+  const canRespond = props.approval.responseCapability === "live";
+
+  if (email) {
+    const heading =
+      email.kind === "reply"
+        ? gt("Send this reply?")
+        : email.kind === "forward"
+          ? gt("Forward this email?")
+          : gt("Send this email?");
+    return (
+      <section className="rounded-xl border border-warning/40 bg-card p-4 shadow-sm">
+        <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <MailIcon className="size-4 text-primary" />
+          <span>{heading}</span>
+        </div>
+
+        <div className="mt-3 space-y-1.5 rounded-lg border border-border/70 bg-muted/30 px-3.5 py-3 text-xs">
+          {email.to ? (
+            <div className="flex gap-2">
+              <span className="w-14 shrink-0 font-medium text-muted-foreground">
+                <T context="email recipients">To</T>
+              </span>
+              <span className="min-w-0 flex-1 break-words text-foreground">{email.to}</span>
+            </div>
+          ) : null}
+          {email.cc ? (
+            <div className="flex gap-2">
+              <span className="w-14 shrink-0 font-medium text-muted-foreground">
+                <T context="email copy recipients">Cc</T>
+              </span>
+              <span className="min-w-0 flex-1 break-words text-foreground">{email.cc}</span>
+            </div>
+          ) : null}
+          {email.subject ? (
+            <div className="flex gap-2">
+              <span className="w-14 shrink-0 font-medium text-muted-foreground">
+                <T context="email subject">Subject</T>
+              </span>
+              <span className="min-w-0 flex-1 break-words font-medium text-foreground">
+                {email.subject}
+              </span>
+            </div>
+          ) : null}
+          {email.body ? (
+            <div className="mt-2 border-t border-border/60 pt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
+              {email.body}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            <T>Reply in chat below if you want to revise this draft first.</T>
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canRespond || isResponding}
+              onClick={() => void props.onRespond(props.approval.requestId, "decline")}
+            >
+              <T>Don't send</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="default"
+              disabled={!canRespond || isResponding}
+              onClick={() => void props.onRespond(props.approval.requestId, "accept")}
+            >
+              <SendIcon className="size-3.5" />
+              <T>Send</T>
+            </Button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="rounded-xl border border-warning/40 bg-card p-4 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-foreground">
+          {props.approval.appName ? (
+            <T>
+              Approve action in <Var>{props.approval.appName}</Var>?
+            </T>
+          ) : (
+            <T>Approve this action?</T>
+          )}
+        </span>
+      </div>
+      <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-border/70 bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+        {props.approval.detail || props.approval.requestKind}
+      </pre>
+      {props.approval.reason ? (
+        <p className="mt-2 text-xs text-muted-foreground">{props.approval.reason}</p>
+      ) : null}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          <T>Or type below to adjust before approving.</T>
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <ComposerPendingApprovalActions
+            presentation="composer"
+            requestId={props.approval.requestId}
+            isResponding={isResponding}
+            canRespond={canRespond}
+            options={props.approval.options}
+            onRespondToApproval={props.onRespond}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function WebAssistantQuestionCard(props: {
+  readonly pendingUserInput: PendingUserInput;
+  readonly submitting: boolean;
+  readonly onSubmit: (
+    requestId: RuntimeRequestId,
+    answers: ProviderUserInputAnswers,
+  ) => Promise<unknown>;
+  readonly onDismiss: (requestId: RuntimeRequestId) => Promise<unknown>;
+}) {
+  const [selected, setSelected] = useState<Record<string, string>>({});
+  const questions = props.pendingUserInput.questions;
+  const canRespond = props.pendingUserInput.responseCapability === "live";
+  const allAnswered =
+    questions.length > 0 && questions.every((q) => Boolean(selected[q.id]?.trim()));
+
+  return (
+    <section className="rounded-xl border border-border bg-card p-4 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-foreground">
+          <T>Quick decision</T>
+        </span>
+        {props.pendingUserInput.dismissible ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            disabled={!canRespond || props.submitting}
+            onClick={() => void props.onDismiss(props.pendingUserInput.requestId)}
+          >
+            <XIcon className="size-3.5" />
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="mt-3 space-y-3">
+        {questions.map((question) => (
+          <div key={question.id} className="space-y-2">
+            <p className="text-sm font-medium text-foreground">{question.question}</p>
+            <div className="grid gap-1.5">
+              {question.options.map((option) => {
+                const isSelected = selected[question.id] === option.label;
+                return (
+                  <button
+                    key={option.label}
+                    type="button"
+                    disabled={!canRespond || props.submitting}
+                    onClick={() => {
+                      const next = { ...selected, [question.id]: option.label };
+                      setSelected(next);
+                      if (questions.length === 1 && canRespond && !props.submitting) {
+                        void props.onSubmit(props.pendingUserInput.requestId, {
+                          [question.id]: option.label,
+                        });
+                      }
+                    }}
+                    className={cn(
+                      "flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                      isSelected
+                        ? "border-primary bg-primary/10"
+                        : "border-border/80 bg-background hover:bg-accent/50",
+                    )}
+                  >
+                    <span className="text-sm font-medium text-foreground">{option.label}</span>
+                    {option.description ? (
+                      <span className="mt-0.5 text-xs text-muted-foreground">
+                        {option.description}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {questions.length > 1 ? (
+        <div className="mt-3 flex justify-end">
+          <Button
+            size="sm"
+            disabled={!allAnswered || !canRespond || props.submitting}
+            onClick={() => {
+              const answers: Record<string, string> = {};
+              for (const q of questions) {
+                const value = selected[q.id];
+                if (value) answers[q.id] = value;
+              }
+              void props.onSubmit(props.pendingUserInput.requestId, answers);
+            }}
+          >
+            <T>Continue</T>
+          </Button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function TasksAndRoutinesView(props: {
+  readonly tasks: ReadonlyArray<WebAssistantTaskEntry>;
+  readonly routines: ReadonlyArray<ScheduledTask>;
+  readonly routineBusyId: string | null;
+  readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly canManageRoutines: boolean;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onStopTask: (ref: ScopedThreadRef) => void;
+  readonly onRespondApproval: (
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+    targetRef: ScopedThreadRef,
+  ) => Promise<unknown>;
+  readonly onTogglePreset: (
+    presetId: "morning_brief" | "periodic_checkin",
+    enabled: boolean,
+    existing: ScheduledTask | null,
+  ) => Promise<unknown>;
+  readonly onToggleRoutine: (task: ScheduledTask, enabled: boolean) => Promise<unknown>;
+  readonly onRunRoutineNow: (task: ScheduledTask) => Promise<unknown>;
+  readonly onDeleteRoutine: (task: ScheduledTask) => Promise<unknown>;
+}) {
+  const gt = useGT();
+  const attention = props.tasks.filter((t) => t.needsAttention);
+  const active = props.tasks.filter((t) => t.isActive && !t.needsAttention);
+  const completed = props.tasks.filter((t) => !t.isActive && !t.needsAttention);
+
+  const presetMatches = new Map<string, ScheduledTask>();
+  for (const task of props.routines) {
+    const preset = matchAssistantRoutinePreset(task);
+    if (preset && !presetMatches.has(preset.id)) {
+      presetMatches.set(preset.id, task);
+    }
+  }
+
+  const presetIds = new Set([...presetMatches.values()].map((t) => t.id));
+  const customRoutines = props.routines.filter((task) => !presetIds.has(task.id));
+
+  return (
+    <div className="flex-1 overflow-y-auto px-6 py-6 scrollbar-gutter-both">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-7 pb-10">
+        {attention.length > 0 ? (
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-semibold tracking-wide text-warning uppercase">
+              <T>Needs your attention</T>
+            </h2>
+            <div className="space-y-2.5">
+              {attention.map((entry) => (
+                <TaskCard
+                  key={entry.subagent.id}
+                  entry={entry}
+                  respondingApprovalId={props.respondingApprovalId}
+                  onOpenThread={props.onOpenThread}
+                  onStopTask={props.onStopTask}
+                  onRespondApproval={props.onRespondApproval}
+                />
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <T>Active tasks</T>
+            </h2>
+            {active.length > 0 ? (
+              <Badge variant="secondary" size="sm">
+                {active.length}
+              </Badge>
+            ) : null}
+          </div>
+          {active.length > 0 ? (
+            <div className="space-y-2.5">
+              {active.map((entry) => (
+                <TaskCard
+                  key={entry.subagent.id}
+                  entry={entry}
+                  respondingApprovalId={props.respondingApprovalId}
+                  onOpenThread={props.onOpenThread}
+                  onStopTask={props.onStopTask}
+                  onRespondApproval={props.onRespondApproval}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border/80 px-4 py-6 text-center text-sm text-muted-foreground">
+              <T>
+                No background tasks running right now. Ask Assistant to build, fix, or investigate
+                something and it will spin up a task here.
+              </T>
+            </div>
+          )}
+        </section>
+
+        {completed.length > 0 ? (
+          <section className="space-y-2.5">
+            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <T>Completed</T>
+            </h2>
+            <div className="space-y-2">
+              {completed.slice(0, 12).map((entry) => (
+                <TaskCard
+                  key={entry.subagent.id}
+                  entry={entry}
+                  respondingApprovalId={props.respondingApprovalId}
+                  onOpenThread={props.onOpenThread}
+                  onRespondApproval={props.onRespondApproval}
+                />
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        <section className="space-y-2.5">
+          <div>
+            <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <T>Proactive routines</T>
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              <T>
+                Turn on recurring check-ins, or ask Assistant in chat to schedule any custom
+                routine.
+              </T>
+            </p>
+          </div>
+
+          <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-card/80">
+            {ASSISTANT_ROUTINE_PRESETS.map((preset) => {
+              const existing = presetMatches.get(preset.id) ?? null;
+              const enabled = existing?.enabled ?? false;
+              const busy =
+                props.routineBusyId === preset.id ||
+                (existing !== null && props.routineBusyId === existing.id);
+              const Icon = preset.id === "morning_brief" ? SunIcon : BellIcon;
+              const title =
+                preset.id === "morning_brief" ? gt("Morning briefing") : gt("Periodic check-in");
+              const subtitle =
+                preset.id === "morning_brief"
+                  ? gt("Daily at 8:00 AM · Mail, calendar & active work")
+                  : gt("Every 4 hours · Checks finished tasks & blockers");
+
+              return (
+                <div key={preset.id} className="flex items-center gap-3 px-4 py-3.5">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-foreground/80">
+                    <Icon className="size-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-foreground">{title}</div>
+                    <div className="text-xs text-muted-foreground">{subtitle}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {existing && enabled ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy || !props.canManageRoutines}
+                        onClick={() => void props.onRunRoutineNow(existing)}
+                      >
+                        <PlayIcon className="size-3" />
+                        <T>Run now</T>
+                      </Button>
+                    ) : null}
+                    <Switch
+                      checked={enabled}
+                      disabled={busy || !props.canManageRoutines}
+                      aria-label={title}
+                      onCheckedChange={(checked) =>
+                        void props.onTogglePreset(preset.id, checked, existing)
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })}
+
+            {customRoutines.map((task) => {
+              const busy = props.routineBusyId === task.id;
+              return (
+                <div key={task.id} className="flex items-center gap-3 px-4 py-3.5">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-foreground/80">
+                    <CalendarClockIcon className="size-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium text-foreground">{task.title}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {formatRoutineScheduleSummary(task.schedule)}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={busy || !props.canManageRoutines}
+                      aria-label={gt("Run now")}
+                      onClick={() => void props.onRunRoutineNow(task)}
+                    >
+                      <PlayIcon className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={busy || !props.canManageRoutines}
+                      aria-label={gt("Delete routine")}
+                      onClick={() => void props.onDeleteRoutine(task)}
+                    >
+                      <Trash2Icon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                    </Button>
+                    <Switch
+                      checked={task.enabled}
+                      disabled={busy || !props.canManageRoutines}
+                      aria-label={task.title}
+                      onCheckedChange={(checked) => void props.onToggleRoutine(task, checked)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export function AssistantPage() {
+  const gt = useGT();
+  const messages = useMessages();
+  const nowMinute = useNowMinute();
+  const nowMinuteMs = Date.parse(`${nowMinute}:00.000Z`);
+  const navigate = useNavigate();
+  const assistant = useWebPersistentAssistant();
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  const openThread = (ref: ScopedThreadRef) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ref.environmentId, threadId: ref.threadId },
+    });
+  };
+
+  // Build Duet-style message stream from the persistent OrchestrationV2 thread projection.
+  const rows: ReadonlyArray<FeedRow> = (() => {
+    const out: FeedRow[] = [];
+    const seenSubagentIds = new Set<string>();
+
+    for (const projected of assistant.visibleTurnItems) {
+      if (projected.visibility === "synthetic") continue;
+      const item = projected.item;
+
+      if (item.type === "user_message") {
+        if (
+          item.senderThreadId ||
+          item.linkedSender ||
+          item.idleCompaction ||
+          item.workflowScript
+        ) {
+          continue;
+        }
+        const text = item.text.trim();
+        const preset = routinePresetFromPrompt(text);
+        if (preset) {
+          out.push({
+            kind: "user",
+            id: item.id,
+            text: "",
+            routineKind: preset.id,
+            routineLabel:
+              preset.id === "morning_brief" ? gt("Morning briefing") : gt("Periodic check-in"),
+          });
+        } else if (item.scheduledTaskId) {
+          out.push({
+            kind: "user",
+            id: item.id,
+            text: "",
+            routineKind: "scheduled",
+            routineLabel: gt("Scheduled check-in"),
+          });
+        } else if (text.length > 0 || item.attachments.length > 0) {
+          const fallback = item.attachments.map((file) => file.name).join("\n");
+          out.push({
+            kind: "user",
+            id: item.id,
+            text: text || fallback,
+            routineKind: null,
+            routineLabel: null,
+          });
+        }
+        continue;
+      }
+
+      if (item.type === "assistant_message") {
+        if (item.phase === "commentary") continue;
+        const text = item.text.trim();
+        if (!text) continue;
+        out.push({
+          kind: "assistant",
+          id: item.id,
+          text,
+          streaming: item.streaming === true,
+        });
+        continue;
+      }
+
+      if (item.type === "subagent") {
+        seenSubagentIds.add(item.subagentId);
+        const childKey = item.remoteChild
+          ? scopedThreadKey(
+              scopeThreadRef(item.remoteChild.environmentId, item.remoteChild.threadId),
+            )
+          : item.childThreadId && assistant.environmentId
+            ? scopedThreadKey(scopeThreadRef(assistant.environmentId, item.childThreadId))
+            : null;
+        const existing =
+          (childKey ? assistant.taskByChildKey.get(childKey) : undefined) ??
+          assistant.taskByChildKey.get(item.subagentId);
+
+        if (existing) {
+          out.push({ kind: "task", id: item.id, entry: existing });
+        } else {
+          const fallbackSubagent: AssistantSubagentSummary = {
+            id: item.subagentId,
+            threadId: item.threadId,
+            childThreadId: item.childThreadId,
+            model: null,
+            driver: item.driver,
+            providerInstanceId: item.providerInstanceId,
+            title: item.title,
+            prompt: item.prompt,
+            status: item.status,
+            progress: item.progress,
+            result: item.result,
+            startedAt: item.startedAt,
+            completedAt: item.completedAt,
+            remoteChild: item.remoteChild,
+          };
+          const targetThreadRef: ScopedThreadRef | null = item.remoteChild
+            ? scopeThreadRef(item.remoteChild.environmentId, item.remoteChild.threadId)
+            : item.childThreadId && assistant.environmentId
+              ? scopeThreadRef(assistant.environmentId, item.childThreadId)
+              : null;
+          out.push({
+            kind: "task",
+            id: item.id,
+            entry: {
+              subagent: fallbackSubagent,
+              childApproval: null,
+              isActive: isActiveSubagentStatus(item.status),
+              needsAttention: false,
+              targetProjectName: null,
+              targetEnvironmentLabel: item.remoteChild?.label ?? null,
+              targetThreadRef,
+            },
+          });
+        }
+        continue;
+      }
+
+      if (item.type === "dynamic_tool") {
+        const sent = sentMessageFromToolItem(item);
+        if (sent && sent.trim().length > 0) {
+          out.push({
+            kind: "assistant",
+            id: `${item.id}:sent`,
+            text: sent.trim(),
+            streaming: false,
+          });
+        }
+        const htmlRender = htmlRenderFromToolItem(item);
+        if (htmlRender) {
+          out.push({
+            kind: "html",
+            id: `${item.id}:html`,
+            render: htmlRender,
+          });
+        }
+      }
+    }
+
+    if (assistant.activeThreadBusy) {
+      const last = out.at(-1);
+      if (!last || last.kind !== "assistant" || !last.streaming) {
+        out.push({
+          kind: "status",
+          id: "assistant:live-status",
+          label: liveActivityLabel(assistant.visibleTurnItems, gt),
+        });
+      }
+    }
+
+    return out;
+  })();
+
+  // Stick smoothly to the bottom only when the user hasn't scrolled up to read history.
+  const scrollTrigger = `${rows.length}:${rows.at(-1)?.id ?? ""}:${rows.at(-1)?.kind === "assistant" ? (rows.at(-1) as { text: string }).text.length : 0}:${assistant.pendingApprovals.length}`;
+  const lastScrollTriggerRef = useRef(scrollTrigger);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows streamed output when pinned near the bottom
+  useEffect(() => {
+    if (lastScrollTriggerRef.current === scrollTrigger) return;
+    lastScrollTriggerRef.current = scrollTrigger;
+    const el = scrollContainerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [scrollTrigger]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 80;
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const text = overrideText ?? assistant.draftText;
+    if (!text.trim()) return;
+    stickToBottomRef.current = true;
+    await assistant.sendText(text, overrideText === undefined);
+    textareaRef.current?.focus();
+  };
+
+  const starterPrompts = [
+    {
+      label: gt("Check my recent emails"),
+      prompt: gt("Summarize my unread or important emails from today and flag anything urgent."),
+    },
+    {
+      label: gt("What's running across my computers?"),
+      prompt: gt(
+        "Check active threads and tasks across my computers and summarize anything needing attention.",
+      ),
+    },
+    {
+      label: gt("Delegate a coding task"),
+      prompt: gt("List my active projects so I can pick one for a background task."),
+    },
+    {
+      label: gt("Set up a morning briefing"),
+      prompt: gt(
+        "Give me a quick sample morning briefing right now from my recent emails and active work.",
+      ),
+    },
+  ];
+
+  const tasksBadgeCount = assistant.attentionCount + assistant.activeTaskCount;
+  const composerPlaceholder =
+    assistant.pendingApprovals.length > 0
+      ? gt("Tell Assistant what to change, or approve above…")
+      : assistant.activeThreadBusy
+        ? gt("Add a follow-up while Assistant works…")
+        : gt("Ask Assistant anything…");
+
+  const ready = Boolean(assistant.environmentId && assistant.assistantModel);
+
+  return (
+    <SidebarInset className="flex min-h-0 flex-1 flex-col">
+      <WorkspacePageHeader
+        electron={isElectron}
+        className="justify-between border-b border-border/60"
+      >
+        <div className="flex min-w-0 items-center gap-3 [-webkit-app-region:no-drag]">
+          <div className="flex items-center gap-2">
+            <AgentDockMark className="size-4 text-foreground" />
+            <h1 className="text-sm font-semibold text-foreground">
+              <T>Assistant</T>
+            </h1>
+          </div>
+
+          <ToggleGroup
+            aria-label={gt("Assistant view")}
+            value={[assistant.view]}
+            onValueChange={(next) => {
+              const value = next[0];
+              if (value === "chat" || value === "tasks") assistant.setView(value);
+            }}
+          >
+            <Toggle value="chat">
+              <MessageSquareIcon className="size-3.5" />
+              <T>Chat</T>
+            </Toggle>
+            <Toggle value="tasks">
+              <ClockIcon className="size-3.5" />
+              <T>Tasks</T>
+              {tasksBadgeCount > 0 ? (
+                <span
+                  className={cn(
+                    "ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
+                    assistant.attentionCount > 0
+                      ? "bg-warning text-warning-foreground"
+                      : "bg-primary/15 text-primary",
+                  )}
+                >
+                  {tasksBadgeCount}
+                </span>
+              ) : null}
+            </Toggle>
+          </ToggleGroup>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+          {assistant.hosts.length > 1 && assistant.selectedHost ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button size="xs" variant="ghost-muted">
+                    <LaptopIcon className="size-3.5" />
+                    <span className="max-w-32 truncate">{assistant.selectedHost.label}</span>
+                    <ChevronDownIcon className="size-3" />
+                  </Button>
+                }
+              />
+              <MenuPopup align="end">
+                <MenuRadioGroup
+                  value={assistant.selectedHost.environmentId}
+                  onValueChange={(value) => assistant.selectHost(value as EnvironmentId)}
+                >
+                  {assistant.hosts.map((host) => (
+                    <MenuRadioItem key={host.environmentId} value={host.environmentId} closeOnClick>
+                      {host.label}
+                    </MenuRadioItem>
+                  ))}
+                </MenuRadioGroup>
+              </MenuPopup>
+            </Menu>
+          ) : assistant.selectedHost ? (
+            <span className="hidden items-center gap-1.5 px-2 text-xs text-muted-foreground sm:inline-flex">
+              <LaptopIcon className="size-3.5" />
+              <span className="max-w-32 truncate">{assistant.selectedHost.label}</span>
+            </span>
+          ) : null}
+
+          {assistant.assistantThreads.length > 0 ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button size="xs" variant="ghost" aria-label={gt("Assistant conversations")}>
+                    <HistoryIcon className="size-3.5" />
+                    <span className="hidden sm:inline">
+                      <T>History</T>
+                    </span>
+                  </Button>
+                }
+              />
+              <MenuPopup align="end" className="w-72">
+                {assistant.assistantThreads.slice(0, 15).map((thread, index) => {
+                  const isSelected = thread.id === assistant.activeThreadId;
+                  const rel = formatRelativeTime(thread.updatedAt, nowMinuteMs, messages);
+                  return (
+                    <div
+                      key={thread.id}
+                      className={cn(
+                        "group flex items-center gap-1 rounded-md pr-1",
+                        isSelected && "bg-accent/70",
+                      )}
+                    >
+                      <MenuItem
+                        className="min-w-0 flex-1"
+                        onClick={() => assistant.selectConversation(thread.id)}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-foreground">
+                            {index === 0 ? gt("Main thread") : thread.title}
+                          </div>
+                          {index === 0 && thread.title ? (
+                            <div className="truncate text-2xs text-muted-foreground">
+                              {thread.title}
+                            </div>
+                          ) : null}
+                        </div>
+                        {rel ? (
+                          <span className="shrink-0 text-2xs text-muted-foreground">
+                            {rel.value}
+                          </span>
+                        ) : null}
+                      </MenuItem>
+                      <button
+                        type="button"
+                        aria-label={gt("Delete conversation")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void assistant.deleteConversation(thread.id);
+                        }}
+                        className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+                <MenuSeparator />
+                <MenuItem onClick={() => assistant.selectConversation(null)}>
+                  <PlusIcon className="size-3.5" />
+                  <T>New side conversation</T>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
+
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={!ready}
+            onClick={() => assistant.selectConversation(null)}
+          >
+            <PlusIcon className="size-3.5" />
+            <T>New</T>
+          </Button>
+        </div>
+      </WorkspacePageHeader>
+
+      {!ready ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <AgentDockMark className="size-10 text-muted-foreground/60" />
+          <h2 className="text-base font-semibold text-foreground">
+            {assistant.hasConnectedHosts ? (
+              <T>Assistant requires Claude and an updated AgentDock server</T>
+            ) : (
+              <T>Connect a computer to use Assistant</T>
+            )}
+          </h2>
+          <p className="max-w-md text-sm text-muted-foreground">
+            <T>
+              Assistant runs directly on your Mac with your connected tools and delegates coding
+              work in the background.
+            </T>
+          </p>
+        </div>
+      ) : assistant.view === "tasks" ? (
+        <TasksAndRoutinesView
+          tasks={assistant.tasks}
+          routines={assistant.routines}
+          routineBusyId={assistant.routineBusyId}
+          respondingApprovalId={assistant.respondingApprovalId}
+          canManageRoutines={ready}
+          onOpenThread={openThread}
+          onStopTask={(ref) => void assistant.stopTask(ref)}
+          onRespondApproval={(requestId, decision, ref) =>
+            assistant.respondToApproval(requestId, decision, ref)
+          }
+          onTogglePreset={assistant.togglePresetRoutine}
+          onToggleRoutine={assistant.toggleRoutineEnabled}
+          onRunRoutineNow={assistant.runRoutineNow}
+          onDeleteRoutine={assistant.deleteRoutine}
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleScroll}
+            className="flex-1 overflow-y-auto px-6 py-6 scrollbar-gutter-both"
+          >
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
+              {rows.length === 0 ? (
+                <div className="flex flex-col items-center gap-6 py-16 text-center">
+                  <div className="flex size-12 items-center justify-center rounded-2xl border border-border/80 bg-card shadow-sm">
+                    <AgentDockMark className="size-6 text-foreground" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                      <T>Your chief of staff across computers</T>
+                    </h2>
+                    <p className="max-w-md text-sm text-muted-foreground">
+                      <T>
+                        Ask for email summaries, research, or coding work. Background tasks start
+                        automatically and stay synced with your phone.
+                      </T>
+                    </p>
+                  </div>
+                  <div className="grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
+                    {starterPrompts.map((starter) => (
+                      <button
+                        key={starter.label}
+                        type="button"
+                        onClick={() => void handleSend(starter.prompt)}
+                        className="group flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/60 px-3.5 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:border-border hover:bg-accent/50"
+                      >
+                        <span className="truncate">{starter.label}</span>
+                        <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                rows.map((row) => {
+                  if (row.kind === "user") {
+                    if (row.routineLabel) {
+                      const RoutineIcon =
+                        row.routineKind === "morning_brief"
+                          ? SunIcon
+                          : row.routineKind === "periodic_checkin"
+                            ? BellIcon
+                            : CalendarClockIcon;
+                      return (
+                        <div key={row.id} className="flex justify-center py-1">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-3 py-1 text-xs font-medium text-muted-foreground">
+                            <RoutineIcon className="size-3.5" />
+                            <span>{row.routineLabel}</span>
+                          </span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div key={row.id} className="flex justify-end">
+                        <div className="max-w-[82%] rounded-2xl bg-primary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-primary-foreground">
+                          {row.text}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (row.kind === "assistant") {
+                    return (
+                      <div key={row.id} className="min-w-0 text-sm leading-relaxed text-foreground">
+                        <ChatMarkdown
+                          text={row.text}
+                          cwd={assistant.assistantProject?.workspaceRoot}
+                          threadRef={assistant.activeThreadRef ?? undefined}
+                          environmentId={assistant.environmentId ?? undefined}
+                          isStreaming={row.streaming}
+                        />
+                      </div>
+                    );
+                  }
+
+                  if (row.kind === "task") {
+                    return (
+                      <TaskCard
+                        key={row.id}
+                        entry={row.entry}
+                        respondingApprovalId={assistant.respondingApprovalId}
+                        onOpenThread={openThread}
+                        onStopTask={(ref) => void assistant.stopTask(ref)}
+                        onRespondApproval={(requestId, decision, ref) =>
+                          assistant.respondToApproval(requestId, decision, ref)
+                        }
+                      />
+                    );
+                  }
+
+                  if (row.kind === "html" && assistant.environmentId) {
+                    return (
+                      <div
+                        key={row.id}
+                        className="overflow-hidden rounded-xl border border-border/80 bg-card"
+                      >
+                        <HtmlRenderFrame
+                          environmentId={assistant.environmentId}
+                          htmlRender={row.render}
+                          threadRef={assistant.activeThreadRef ?? undefined}
+                        />
+                      </div>
+                    );
+                  }
+
+                  if (row.kind === "status") {
+                    return (
+                      <div
+                        key={row.id}
+                        className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
+                      >
+                        <Spinner size="xs" />
+                        <span>{row.label}</span>
+                      </div>
+                    );
+                  }
+
+                  return null;
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Inline approvals, questions, errors, and non-blocking composer */}
+          <div className="shrink-0 border-t border-border/60 bg-background/95 px-6 pt-3 pb-4">
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+              {assistant.error ? (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                >
+                  <span>{assistant.error}</span>
+                  <button
+                    type="button"
+                    aria-label={gt("Dismiss error")}
+                    onClick={assistant.clearError}
+                    className="rounded p-0.5 hover:bg-destructive/15"
+                  >
+                    <XIcon className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
+
+              {assistant.pendingApprovals.map((approval) => (
+                <WebAssistantApprovalCard
+                  key={approval.requestId}
+                  approval={approval}
+                  respondingApprovalId={assistant.respondingApprovalId}
+                  onRespond={(requestId, decision) =>
+                    assistant.respondToApproval(requestId, decision)
+                  }
+                />
+              ))}
+
+              {assistant.pendingUserInputs.map((userInput) => (
+                <WebAssistantQuestionCard
+                  key={userInput.requestId}
+                  pendingUserInput={userInput}
+                  submitting={assistant.respondingUserInputId === userInput.requestId}
+                  onSubmit={assistant.respondToUserInput}
+                  onDismiss={assistant.dismissUserInput}
+                />
+              ))}
+
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleSend();
+                }}
+                className="flex items-end gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 shadow-sm focus-within:border-ring"
+              >
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={assistant.draftText}
+                  onChange={(event) => {
+                    assistant.setDraftText(event.target.value);
+                    event.target.style.height = "auto";
+                    event.target.style.height = `${Math.min(event.target.scrollHeight, 160)}px`;
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  placeholder={composerPlaceholder}
+                  className="max-h-40 min-h-[24px] flex-1 resize-none bg-transparent text-sm leading-6 text-foreground placeholder:text-muted-foreground outline-none"
+                />
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {assistant.activeThreadBusy ? (
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="outline"
+                      aria-label={gt("Stop response")}
+                      onClick={() => void assistant.stopActiveTurn()}
+                    >
+                      <SquareIcon className="size-3.5 fill-current" />
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="submit"
+                    size="icon-sm"
+                    variant="default"
+                    disabled={!assistant.draftText.trim()}
+                    aria-label={gt("Send message")}
+                  >
+                    <ArrowUpIcon className="size-4" />
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+    </SidebarInset>
+  );
+}

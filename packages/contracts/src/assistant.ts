@@ -13,7 +13,7 @@ const snippet = Schema.Struct({
 });
 
 export const ASSISTANT_MAX_SOURCES = 5;
-export const ASSISTANT_MAX_HISTORY = 12;
+const ASSISTANT_MAX_HISTORY = 12;
 export const ASSISTANT_MAX_PROJECTS = 40;
 
 /** A project the person could hand work to, keyed by an id that only lives for one request. */
@@ -58,8 +58,7 @@ const ASSISTANT_MAX_RECIPIENTS = 20;
 const ASSISTANT_MAX_MAIL_SUBJECT = 300;
 const ASSISTANT_MAX_MAIL_BODY = 20000;
 /** A plain address, the form Gmail takes: no display name, spaces or separators. */
-export const ASSISTANT_MAIL_ADDRESS =
-  /^[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+\.[^\s@<>()[\]",;:]+$/u;
+const ASSISTANT_MAIL_ADDRESS = /^[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+\.[^\s@<>()[\]",;:]+$/u;
 const MailAddress = Schema.String.check(
   Schema.isMaxLength(254),
   Schema.isPattern(ASSISTANT_MAIL_ADDRESS),
@@ -78,7 +77,7 @@ const mailFields = {
 export const AssistantMailDraft = Schema.Struct(mailFields);
 export type AssistantMailDraft = typeof AssistantMailDraft.Type;
 
-export function isAssistantMailReady(mail: AssistantMailDraft) {
+function isAssistantMailReady(mail: AssistantMailDraft) {
   return mail.to.length + mail.cc.length > 0 && mail.body.trim().length > 0;
 }
 

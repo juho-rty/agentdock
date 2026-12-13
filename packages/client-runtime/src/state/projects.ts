@@ -156,6 +156,17 @@ export function isChatProject(
   );
 }
 
+export function isAssistantProject(
+  project: { readonly workspaceRoot: string; readonly isAssistant?: true },
+  assistantWorkspaceRoot: string | null | undefined,
+): boolean {
+  return (
+    project.isAssistant === true ||
+    (assistantWorkspaceRoot != null &&
+      findProjectByPath([project], assistantWorkspaceRoot) !== undefined)
+  );
+}
+
 export function inferProjectTitleFromPath(value: string): string {
   const normalized = normalizeProjectPathForDispatch(value);
   const absolutePath = splitAbsolutePath(normalized);
@@ -227,6 +238,12 @@ export function withoutChatProjects<P extends { readonly isChat?: true }>(
   return projects.filter((project) => project.isChat !== true);
 }
 
+export function withoutAssistantProjects<P extends { readonly isAssistant?: true }>(
+  projects: ReadonlyArray<P>,
+): P[] {
+  return projects.filter((project) => project.isAssistant !== true);
+}
+
 export function chatProjectKeys(
   projects: ReadonlyArray<{
     readonly environmentId: string;
@@ -241,6 +258,20 @@ export function chatProjectKeys(
   );
 }
 
+export function assistantProjectKeys(
+  projects: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly id: string;
+    readonly isAssistant?: true;
+  }>,
+): ReadonlySet<string> {
+  return new Set(
+    projects
+      .filter((project) => project.isAssistant === true)
+      .map((project) => `${project.environmentId}:${project.id}`),
+  );
+}
+
 export function isChatThread(
   thread: { readonly environmentId: string; readonly projectId: string },
   chatKeys: ReadonlySet<string>,
@@ -248,21 +279,34 @@ export function isChatThread(
   return chatKeys.has(`${thread.environmentId}:${thread.projectId}`);
 }
 
-/** Agent lists project threads; Chat lists only threads of the chat projects. */
+export function isAssistantThread(
+  thread: { readonly environmentId: string; readonly projectId: string },
+  assistantKeys: ReadonlySet<string>,
+): boolean {
+  return assistantKeys.has(`${thread.environmentId}:${thread.projectId}`);
+}
+
+/** Agent lists project threads; Chat lists only threads of the chat projects. Assistant threads stay in Assistant. */
 export function filterThreadsForMode<
   T extends { readonly environmentId: string; readonly projectId: string },
 >(
   threads: ReadonlyArray<T>,
   mode: ThreadListMode,
   chatKeys: ReadonlySet<string>,
+  assistantKeys?: ReadonlySet<string>,
 ): ReadonlyArray<T> {
-  if (mode === "agent" && chatKeys.size === 0) return threads;
-  return threads.filter((thread) => isChatThread(thread, chatKeys) === (mode === "chat"));
+  const hasAssistant = assistantKeys !== undefined && assistantKeys.size > 0;
+  if (mode === "agent" && chatKeys.size === 0 && !hasAssistant) return threads;
+  return threads.filter(
+    (thread) =>
+      (!hasAssistant || !isAssistantThread(thread, assistantKeys)) &&
+      isChatThread(thread, chatKeys) === (mode === "chat"),
+  );
 }
 
 /**
  * The projects a thread can move to: the other regular projects of its environment, by title.
- * Chat threads stay in Chat, and a thread in its own worktree can move only to a project rooted there.
+ * Chat and Assistant threads stay in place, and a thread in its own worktree can move only to a project rooted there.
  */
 export function threadMoveTargetProjects<
   P extends {
@@ -273,6 +317,7 @@ export function threadMoveTargetProjects<
     readonly archivedAt?: string | null | undefined;
     readonly isScratch?: true | undefined;
     readonly isChat?: true | undefined;
+    readonly isAssistant?: true | undefined;
   },
 >(
   projects: ReadonlyArray<P>,
@@ -287,7 +332,7 @@ export function threadMoveTargetProjects<
       (project) =>
         project.environmentId === thread.environmentId &&
         project.id === thread.projectId &&
-        project.isChat === true,
+        (project.isChat === true || project.isAssistant === true),
     )
   ) {
     return [];
@@ -300,6 +345,7 @@ export function threadMoveTargetProjects<
         project.archivedAt == null &&
         project.isScratch !== true &&
         project.isChat !== true &&
+        project.isAssistant !== true &&
         (thread.worktreePath === null || project.workspaceRoot === thread.worktreePath),
     )
     .sort(

@@ -69,6 +69,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -2484,6 +2485,119 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
+  );
+
+  it.effect(
+    "allows Assistant threads to locally delegate to a target coding project while rejecting non-Assistant threads",
+    () =>
+      Effect.gen(function* () {
+        const targetProjectId = ProjectId.make("project:coding-target");
+        const commands: Array<unknown> = [];
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const makeDeps = (parentIsAssistant: boolean) =>
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: () => Effect.succeed(false),
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId
+                    ? parentProjection(commands.length > 0 ? [task] : [])
+                    : childProjection,
+                ),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  commands.push(command);
+                  return {
+                    sequence: 1,
+                    storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                  } as never;
+                }),
+            }),
+            ServerSettings.layerTest(),
+            providerRegistryLayer([
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+            ]),
+            adapterRegistryLayer([codexInstanceId]),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: (id) =>
+                Effect.succeed(
+                  id === targetProjectId
+                    ? Option.some({
+                        id: targetProjectId,
+                        title: "Target App",
+                        workspaceRoot: "/tmp/target-app",
+                        defaultModelSelection: null,
+                        defaultThreadEnvMode: null,
+                        autoPull: false,
+                        faviconPath: null,
+                        projectIcon: null,
+                        scripts: [],
+                        pinnedAt: null,
+                        archivedAt: null,
+                        createdAt: "2026-09-13T00:00:00.000Z",
+                        updatedAt: "2026-09-13T00:00:00.000Z",
+                        deletedAt: null,
+                      } satisfies Project)
+                    : Option.none(),
+                ),
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/tmp/projects",
+              isAssistantProject: (id) => Effect.succeed(parentIsAssistant && id === projectId),
+              isChatProject: () => Effect.succeed(false),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          );
+
+        // Non-Assistant thread cannot specify target.projectId for local delegation.
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const failure = yield* service
+            .delegateTask(scope, {
+              task: "Fix the bug in Target App.",
+              target: { providerInstanceId: codexInstanceId, projectId: targetProjectId },
+              mode: "async",
+              clientRequestId: "non-assistant-cross-project",
+            })
+            .pipe(Effect.flip);
+          assert.equal(failure.code, "invalid_request");
+          assert.deepEqual(commands, []);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(makeDeps(false)))));
+
+        // Assistant thread can delegate locally into Target App.
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* service.delegateTask(scope, {
+            task: "Fix the bug in Target App.",
+            target: { providerInstanceId: codexInstanceId, projectId: targetProjectId },
+            mode: "async",
+            clientRequestId: "assistant-cross-project",
+          });
+          assert.equal(result.status, "running");
+          assert.equal(commands.length, 1);
+          assert.equal(
+            (commands[0] as { targetProjectId?: ProjectId }).targetProjectId,
+            targetProjectId,
+          );
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(makeDeps(true)))));
+      }),
   );
 
   it.effect("reports the dispatch cause instead of the generic wrapper when delegating fails", () =>

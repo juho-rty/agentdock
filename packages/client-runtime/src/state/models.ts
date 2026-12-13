@@ -27,6 +27,8 @@ export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly isScratch?: true;
   /** The Chats project: its threads are conversations, not coding tasks. */
   readonly isChat?: true;
+  /** The Assistant project: persistent chief-of-staff conversations managed by the Assistant view. */
+  readonly isAssistant?: true;
 }
 
 /**

@@ -1851,6 +1851,7 @@ export const layerWsRpc = (
         const auth = yield* serverAuth.getDescriptor();
         const scratchWorkspaceRoot = yield* managedFolders.scratchRoot;
         const chatWorkspaceRoot = yield* managedFolders.chatRoot;
+        const assistantWorkspaceRoot = yield* managedFolders.assistantRoot;
         const syncedFolderRoots = yield* readSyncedFolderRoots;
         const lastEventLoopStall = yield* eventLoopMonitor.latestNoticeableStall;
         const discovery = yield* resolveOpenDiscoveryForConfig({
@@ -1929,6 +1930,10 @@ export const layerWsRpc = (
           ...Option.match(chatWorkspaceRoot, {
             onNone: () => ({}),
             onSome: (root) => ({ chatWorkspaceRoot: root }),
+          }),
+          ...Option.match(assistantWorkspaceRoot, {
+            onNone: () => ({}),
+            onSome: (root) => ({ assistantWorkspaceRoot: root }),
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...(syncedFolderRoots.length > 0 ? { syncedFolderRoots } : {}),
@@ -2949,6 +2954,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectsEnsureChat]: () =>
           managedFolders.ensureChatProject.pipe(
+            Effect.mapError(
+              (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+            ),
+          ),
+        [WS_METHODS.projectsEnsureAssistant]: () =>
+          managedFolders.ensureAssistantProject.pipe(
             Effect.mapError(
               (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
             ),

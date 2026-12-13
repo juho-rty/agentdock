@@ -742,6 +742,8 @@ export const ServerConfig = Schema.Struct({
   scratchWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /** The one project that holds Chat threads (conversation only, no tools). */
   chatWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The one project that holds persistent Assistant threads (chief-of-staff orchestrator). */
+  assistantWorkspaceRoot: Schema.optionalKey(TrimmedNonEmptyString),
   newProjectsRoot: Schema.optionalKey(TrimmedNonEmptyString),
   /**
    * The Dropbox folders on this host. A project in one is the same project on every machine that

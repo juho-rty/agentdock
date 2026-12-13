@@ -17,8 +17,10 @@ import { useGT, useMessages } from "gt-react-native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  assistantProjectKeys,
   chatProjectKeys,
   filterThreadsForMode,
+  isAssistantThread,
   isChatThread,
   type ThreadListMode,
 } from "@t3tools/client-runtime/state/projects";
@@ -138,9 +140,24 @@ export function HomeRouteScreen() {
   const threadMode = listOptions.threadMode;
   const chatMode = threadMode === "chat";
   const chatKeys = useMemo(() => chatProjectKeys(allProjects), [allProjects]);
+  const assistantKeys = useMemo(() => assistantProjectKeys(allProjects), [allProjects]);
   // Both modes stay built, so switching only slides between ready lists.
-  const agentPage = useHomeModePage("agent", allProjects, allThreads, allPendingTasks, chatKeys);
-  const chatPage = useHomeModePage("chat", allProjects, allThreads, allPendingTasks, chatKeys);
+  const agentPage = useHomeModePage(
+    "agent",
+    allProjects,
+    allThreads,
+    allPendingTasks,
+    chatKeys,
+    assistantKeys,
+  );
+  const chatPage = useHomeModePage(
+    "chat",
+    allProjects,
+    allThreads,
+    allPendingTasks,
+    chatKeys,
+    assistantKeys,
+  );
   // Chat lists every computer's chats together, so the environment and project scope rest.
   const selectedEnvironmentId = chatMode ? null : listOptions.selectedEnvironmentId;
   const agentProjectScopes = useMemo(
@@ -355,19 +372,27 @@ function useHomeModePage(
   allThreads: ReadonlyArray<EnvironmentThreadShell>,
   allPendingTasks: ReturnType<typeof usePendingNewTasks>,
   chatKeys: ReturnType<typeof chatProjectKeys>,
+  assistantKeys: ReturnType<typeof assistantProjectKeys>,
 ) {
   const chatMode = mode === "chat";
   const projects = useMemo(
-    () => allProjects.filter((project) => (project.isChat === true) === chatMode),
+    () =>
+      allProjects.filter(
+        (project) => project.isAssistant !== true && (project.isChat === true) === chatMode,
+      ),
     [allProjects, chatMode],
   );
   const threads = useMemo(
-    () => filterThreadsForMode(allThreads, mode, chatKeys),
-    [allThreads, mode, chatKeys],
+    () => filterThreadsForMode(allThreads, mode, chatKeys, assistantKeys),
+    [allThreads, mode, chatKeys, assistantKeys],
   );
   const pendingTasks = useMemo(
-    () => allPendingTasks.filter((task) => isChatThread(task, chatKeys) === chatMode),
-    [allPendingTasks, chatKeys, chatMode],
+    () =>
+      allPendingTasks.filter(
+        (task) =>
+          !isAssistantThread(task, assistantKeys) && isChatThread(task, chatKeys) === chatMode,
+      ),
+    [allPendingTasks, assistantKeys, chatKeys, chatMode],
   );
   return { projects, threads, pendingTasks };
 }

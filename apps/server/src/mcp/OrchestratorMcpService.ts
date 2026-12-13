@@ -116,6 +116,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1316,6 +1317,20 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const managedFoldersOption = yield* Effect.serviceOption(
+    ManagedProjectFolders.ManagedProjectFolders,
+  );
+  const isAssistantProject = (projectId: ProjectId) =>
+    Option.match(managedFoldersOption, {
+      onNone: () => Effect.succeed(false),
+      onSome: (folders) =>
+        folders.isAssistantProject(projectId).pipe(Effect.orElseSucceed(() => false)),
+    });
+  const isChatProject = (projectId: ProjectId) =>
+    Option.match(managedFoldersOption, {
+      onNone: () => Effect.succeed(false),
+      onSome: (folders) => folders.isChatProject(projectId).pipe(Effect.orElseSucceed(() => false)),
+    });
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -1573,6 +1588,7 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    readonly projectId?: ProjectId;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
@@ -1607,7 +1623,7 @@ const make = Effect.gen(function* () {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
           (yield* threadManagement.isProviderInstanceEnabledForProject({
-            projectId: input.parent.thread.projectId,
+            projectId: input.projectId ?? input.parent.thread.projectId,
             instanceId: candidate.instanceId,
           }));
         if (enabledForProject) {
@@ -2702,15 +2718,36 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      let targetProjectId: ProjectId | undefined;
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
       ) {
-        return yield* failure(
-          "invalid_request",
-          "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
-        );
+        if (!(yield* isAssistantProject(parent.thread.projectId))) {
+          return yield* failure(
+            "invalid_request",
+            "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
+          );
+        }
+        const targetProject = yield* requireProject(input.target.projectId);
+        if (targetProject.archivedAt !== null) {
+          return yield* failure(
+            "invalid_request",
+            `Project "${targetProject.title}" is archived. Unarchive it first.`,
+          );
+        }
+        if (
+          (yield* isAssistantProject(targetProject.id)) ||
+          (yield* isChatProject(targetProject.id))
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `Project "${targetProject.title}" cannot host a delegated coding task.`,
+          );
+        }
+        targetProjectId = targetProject.id;
       }
+      const effectiveProjectId = targetProjectId ?? parent.thread.projectId;
       const parentRun = parent.runs
         .filter(ThreadManagementService.isActiveRun)
         .toSorted((left, right) => right.ordinal - left.ordinal)[0];
@@ -2736,6 +2773,7 @@ const make = Effect.gen(function* () {
         parent,
         target: input.target,
         providers,
+        projectId: effectiveProjectId,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
@@ -2749,10 +2787,14 @@ const make = Effect.gen(function* () {
       );
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
+        const project = yield* requireProject(effectiveProjectId);
+        const baseCwd =
+          targetProjectId !== undefined
+            ? project.workspaceRoot
+            : (parent.thread.worktreePath ?? project.workspaceRoot);
         const base = yield* gitDriver
           .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+            cwd: baseCwd,
             revision: "HEAD",
           })
           .pipe(
@@ -2763,7 +2805,7 @@ const make = Effect.gen(function* () {
         // Launch preparation creates the worktree from the project root, so a
         // parent checkout in another repository (such as a Git folder inside
         // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
+        if (targetProjectId === undefined && parent.thread.worktreePath !== null) {
           yield* gitDriver
             .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
             .pipe(
@@ -2789,6 +2831,7 @@ const make = Effect.gen(function* () {
           parentThreadId: scope.thread.threadId,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
+          ...(targetProjectId === undefined ? {} : { targetProjectId }),
           task: taskPrompt(input),
           ...(input.title === undefined ? {} : { title: input.title }),
           modelSelection: target.modelSelection,

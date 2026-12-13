@@ -2,7 +2,11 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
-import { inferProjectTitleFromPath, isChatProject } from "@t3tools/client-runtime/state/projects";
+import {
+  inferProjectTitleFromPath,
+  isAssistantProject,
+  isChatProject,
+} from "@t3tools/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -160,7 +164,8 @@ export function QuickAskView() {
   const environmentProjects = projects.filter(
     (project) =>
       project.environmentId === environmentId &&
-      !isChatProject(project, serverConfig?.chatWorkspaceRoot),
+      !isChatProject(project, serverConfig?.chatWorkspaceRoot) &&
+      !isAssistantProject(project, serverConfig?.assistantWorkspaceRoot),
   );
   const chips = buildQuickAskProjectChips({
     fileManagerFolder,

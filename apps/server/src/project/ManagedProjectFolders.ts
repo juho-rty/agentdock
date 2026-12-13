@@ -73,6 +73,10 @@ export const scratchFolderRoot = (baseDir: string, path: Path.Path) =>
 /** Chat threads (conversation only, no tools) all live in this one managed project. */
 export const chatFolderRoot = (baseDir: string, path: Path.Path) => path.resolve(baseDir, "chats");
 
+/** Persistent Assistant threads (chief-of-staff orchestrator) all live in this one managed project. */
+export const assistantFolderRoot = (baseDir: string, path: Path.Path) =>
+  path.resolve(baseDir, "assistant");
+
 export type ScratchError = ScratchUnavailableError | ScratchFolderError | ScratchProjectError;
 
 // The spawner checks cwd before spawning, so NotFound from spawn itself means a missing executable.
@@ -121,6 +125,10 @@ export class ManagedProjectFolders extends Context.Service<
     readonly chatRoot: Effect.Effect<Option.Option<string>>;
     readonly ensureChatProject: Effect.Effect<{ readonly projectId: ProjectId }, ScratchError>;
     readonly isChatProject: (projectId: ProjectId) => Effect.Effect<boolean>;
+    /** Available exactly when the scratch project is. */
+    readonly assistantRoot: Effect.Effect<Option.Option<string>>;
+    readonly ensureAssistantProject: Effect.Effect<{ readonly projectId: ProjectId }, ScratchError>;
+    readonly isAssistantProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly folderForThread: (input: {
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
@@ -315,7 +323,7 @@ const make = Effect.gen(function* () {
   const ensureManagedProject = Effect.fn("ManagedProjectFolders.ensureManagedProject")(
     function* (input: {
       readonly probedRoot: string;
-      readonly kind: "scratch" | "chat";
+      readonly kind: "scratch" | "chat" | "assistant";
       readonly title: string;
       readonly iconName: string;
     }) {
@@ -390,6 +398,27 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const assistantRoot = scratchProbe.pipe(
+    Effect.flatMap((probed) =>
+      Result.isSuccess(probed)
+        ? scratchProjectRoot(assistantFolderRoot(config.baseDir, path)).pipe(Effect.asSome)
+        : Effect.succeedNone,
+    ),
+  );
+
+  const ensureAssistantProject: ManagedProjectFolders["Service"]["ensureAssistantProject"] =
+    scratchProbe.pipe(
+      Effect.flatMap(Effect.fromResult),
+      Effect.flatMap(() =>
+        ensureManagedProject({
+          probedRoot: assistantFolderRoot(config.baseDir, path),
+          kind: "assistant",
+          title: "Assistant",
+          iconName: "sparkles",
+        }),
+      ),
+    );
+
   const isScratchRoot = (projectId: ProjectId, root: string) =>
     projects.getById(projectId).pipe(
       Effect.map(
@@ -410,6 +439,16 @@ const make = Effect.gen(function* () {
 
   const isChatProject: ManagedProjectFolders["Service"]["isChatProject"] = (projectId) =>
     chatRoot.pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.succeed(false),
+          onSome: (root) => isScratchRoot(projectId, root),
+        }),
+      ),
+    );
+
+  const isAssistantProject: ManagedProjectFolders["Service"]["isAssistantProject"] = (projectId) =>
+    assistantRoot.pipe(
       Effect.flatMap(
         Option.match({
           onNone: () => Effect.succeed(false),
@@ -570,6 +609,9 @@ const make = Effect.gen(function* () {
     chatRoot,
     ensureChatProject,
     isChatProject,
+    assistantRoot,
+    ensureAssistantProject,
+    isAssistantProject,
     folderForThread,
     namedProjectsRoot,
     createNamedProject,

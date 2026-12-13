@@ -18,9 +18,12 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { T3_CODE_CHAT_MODE_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  T3_CODE_ASSISTANT_INSTRUCTIONS,
+  T3_CODE_CHAT_MODE_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as ServerConfig from "../config.ts";
-import { chatFolderRoot } from "../project/ManagedProjectFolders.ts";
+import { assistantFolderRoot, chatFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -125,6 +128,15 @@ export const conversationOnlyRuntimePolicy = (
     conversationOnly: true,
   });
 
+const assistantRuntimePolicy = (
+  policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+): ProviderAdapter.ProviderAdapterV2RuntimePolicy =>
+  ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+    ...policy,
+    interactionMode: "default",
+    assistantMode: true,
+  });
+
 /** Claude and Codex carry the chat instructions in their system context; other agents get them inline. */
 export const conversationOnlyInlineNote = (input: {
   readonly driver: ProviderDriverKind;
@@ -136,6 +148,18 @@ export const conversationOnlyInlineNote = (input: {
   input.driver !== "codex" &&
   !input.userText.trimStart().startsWith("/")
     ? T3_CODE_CHAT_MODE_INSTRUCTIONS
+    : "";
+
+/** Claude carries assistant instructions in its system prompt; other drivers receive them inline. */
+export const assistantModeInlineNote = (input: {
+  readonly driver: ProviderDriverKind;
+  readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly userText: string;
+}): string =>
+  input.runtimePolicy.assistantMode === true &&
+  input.driver !== "claudeAgent" &&
+  !input.userText.trimStart().startsWith("/")
+    ? T3_CODE_ASSISTANT_INSTRUCTIONS
     : "";
 
 const refuseAboveCeiling = (
@@ -195,6 +219,12 @@ export const layerFromProjectStore: Layer.Layer<
       yield* Effect.serviceOption(ServerConfig.ServerConfig),
       yield* Effect.serviceOption(Path.Path),
     ]).pipe(Option.map(([config, path]) => ({ path, root: chatFolderRoot(config.baseDir, path) })));
+    const assistantRoot = Option.all([
+      yield* Effect.serviceOption(ServerConfig.ServerConfig),
+      yield* Effect.serviceOption(Path.Path),
+    ]).pipe(
+      Option.map(([config, path]) => ({ path, root: assistantFolderRoot(config.baseDir, path) })),
+    );
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
@@ -237,12 +267,20 @@ export const layerFromProjectStore: Layer.Layer<
           ),
         );
         const policy = policyFor(project.workspaceRoot);
-        return Option.exists(
-          chatRoot,
-          ({ path, root }) => path.resolve(project.workspaceRoot) === root,
-        )
-          ? conversationOnlyRuntimePolicy(policy)
-          : policy;
+        if (
+          Option.exists(chatRoot, ({ path, root }) => path.resolve(project.workspaceRoot) === root)
+        ) {
+          return conversationOnlyRuntimePolicy(policy);
+        }
+        if (
+          Option.exists(
+            assistantRoot,
+            ({ path, root }) => path.resolve(project.workspaceRoot) === root,
+          )
+        ) {
+          return assistantRuntimePolicy(policy);
+        }
+        return policy;
       }),
     });
   }),

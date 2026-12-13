@@ -470,12 +470,16 @@ export function resolveDefaultProjectRef(
     (project) =>
       project.archivedAt == null &&
       project.isChat !== true &&
+      project.isAssistant !== true &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
   const [defaultProject] = orderItemsByPreferredIds({
-    items: projects.filter((project) => project.archivedAt == null && project.isChat !== true),
+    items: projects.filter(
+      (project) =>
+        project.archivedAt == null && project.isChat !== true && project.isAssistant !== true,
+    ),
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
     getPreferenceIds: (project) => [

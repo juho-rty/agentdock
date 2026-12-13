@@ -1587,6 +1587,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       onNone: () =>
         isManagedRootByConfig(project.workspaceRoot, ManagedProjectFolders.chatFolderRoot),
     });
+  const isAssistantProject = (project: ProjectStore.ProjectRow): Effect.Effect<boolean> =>
+    Option.match(managedFoldersOption, {
+      onSome: (managedFolders) =>
+        managedFolders
+          .isAssistantProject(project.projectId)
+          .pipe(
+            Effect.catchDefect(() =>
+              isManagedRootByConfig(
+                project.workspaceRoot,
+                ManagedProjectFolders.assistantFolderRoot,
+              ),
+            ),
+          ),
+      onNone: () =>
+        isManagedRootByConfig(project.workspaceRoot, ManagedProjectFolders.assistantFolderRoot),
+    });
   const isScratchProject = (project: ProjectStore.ProjectRow): Effect.Effect<boolean> =>
     Option.match(managedFoldersOption, {
       onSome: (managedFolders) =>
@@ -5770,8 +5786,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (Option.isSome(source) && (yield* isChatProject(source.value))) {
         return yield* reject("Chat threads cannot move to a project.");
       }
+      if (Option.isSome(source) && (yield* isAssistantProject(source.value))) {
+        return yield* reject("Assistant threads cannot move to a project.");
+      }
       if (yield* isChatProject(target.value)) {
         return yield* reject("This thread cannot move to Chats.");
+      }
+      if (yield* isAssistantProject(target.value)) {
+        return yield* reject("This thread cannot move to Assistant.");
       }
       if (yield* isScratchProject(target.value)) {
         return yield* reject("This thread cannot move to No project.");
@@ -9774,6 +9796,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      const crossProjectTarget =
+        command.targetProjectId !== undefined &&
+        command.targetProjectId !== parentProjection.thread.projectId;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -9787,6 +9812,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
+        ...(crossProjectTarget
+          ? { projectId: command.targetProjectId!, branch: null, worktreePath: null }
+          : {}),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),

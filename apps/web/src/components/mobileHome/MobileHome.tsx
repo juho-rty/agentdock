@@ -547,7 +547,9 @@ export function MobileHome() {
     Schema.Boolean,
   );
 
-  const noAgentProjects = bootstrapped && projects.every((project) => project.isChat === true);
+  const noAgentProjects =
+    bootstrapped &&
+    projects.every((project) => project.isChat === true || project.isAssistant === true);
 
   // Per environment, because default instance ids collide across environments.
   const providerEntriesByEnvironment = deriveProviderEntriesByEnvironment(

@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  formatAssistantApprovalDetail,
+  isAssistantAutoAllowedTool,
+} from "./assistantToolPolicy.ts";
+
+describe("isAssistantAutoAllowedTool", () => {
+  const workspace = "/tmp/agentdock-home/assistant";
+
+  it("auto-allows read-only built-in tools and writes strictly inside the assistant folder", () => {
+    expect(isAssistantAutoAllowedTool("Read", { file_path: "/etc/hosts" }, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("WebSearch", { query: "claude duet" }, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("ToolSearch", { query: "gmail" }, workspace)).toBe(true);
+    expect(
+      isAssistantAutoAllowedTool("Write", { file_path: `${workspace}/memory.md` }, workspace),
+    ).toBe(true);
+    expect(isAssistantAutoAllowedTool("Edit", { file_path: "notes/brief.md" }, workspace)).toBe(
+      true,
+    );
+    expect(
+      isAssistantAutoAllowedTool("Write", { file_path: `${workspace}/../outside.md` }, workspace),
+    ).toBe(false);
+    expect(isAssistantAutoAllowedTool("Write", { file_path: "/tmp/other.ts" }, workspace)).toBe(
+      false,
+    );
+    expect(isAssistantAutoAllowedTool("Bash", { command: "ls" }, workspace)).toBe(false);
+  });
+
+  it("auto-allows orchestration delegation and scheduling, while gating destructive T3 actions", () => {
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__delegate_task", {}, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__schedule_task", {}, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_thread_list", {}, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_project_list", {}, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__html_render", {}, workspace)).toBe(true);
+
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_project_delete", {}, workspace)).toBe(
+      false,
+    );
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_environment_unlink", {}, workspace)).toBe(
+      false,
+    );
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__preview_act", {}, workspace)).toBe(false);
+  });
+
+  it("auto-allows read-only claude.ai connectors and gates sends, replies, and deletes", () => {
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Gmail__search_threads", {}, workspace)).toBe(
+      true,
+    );
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Gmail__get_thread", {}, workspace)).toBe(
+      true,
+    );
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Gmail__list_labels", {}, workspace)).toBe(
+      true,
+    );
+    expect(
+      isAssistantAutoAllowedTool("mcp__claude_ai_Google_Calendar__list_events", {}, workspace),
+    ).toBe(true);
+
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Gmail__send_message", {}, workspace)).toBe(
+      false,
+    );
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Gmail__reply", {}, workspace)).toBe(false);
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Gmail__trash_thread", {}, workspace)).toBe(
+      false,
+    );
+    expect(
+      isAssistantAutoAllowedTool("mcp__claude_ai_Google_Calendar__create_event", {}, workspace),
+    ).toBe(false);
+    expect(isAssistantAutoAllowedTool("mcp__claude_ai_Slack__post_message", {}, workspace)).toBe(
+      false,
+    );
+  });
+});
+
+describe("formatAssistantApprovalDetail", () => {
+  it("formats email send and reply tool inputs into a structured preview", () => {
+    const detail = formatAssistantApprovalDetail("mcp__claude_ai_Gmail__send_message", {
+      to: ["alice@example.com"],
+      cc: ["bob@example.com"],
+      subject: "Quarterly sync",
+      body: "Hi Alice,\nLet's meet at 3 PM.",
+    });
+    expect(detail).toEqual({
+      appName: "Send email",
+      prompt:
+        "To: alice@example.com\nCc: bob@example.com\nSubject: Quarterly sync\n\nHi Alice,\nLet's meet at 3 PM.",
+    });
+  });
+
+  it("returns null for non-mail tools", () => {
+    expect(formatAssistantApprovalDetail("Bash", { command: "rm -rf /tmp/x" })).toBeNull();
+  });
+});

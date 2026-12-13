@@ -41,7 +41,7 @@ export function withoutScratchProjectScope(
 type FilterProject = Parameters<typeof pullRequestFilterProjects>[0][number];
 
 export function pullRequestProjectChoices<
-  Project extends FilterProject & { readonly isScratch?: true },
+  Project extends FilterProject & { readonly isScratch?: true; readonly isAssistant?: true },
 >(
   projects: readonly Project[],
   input: {
@@ -58,6 +58,7 @@ export function pullRequestProjectChoices<
     projects.filter(
       (project) =>
         !project.isScratch &&
+        !project.isAssistant &&
         (input.environmentId === null || project.environmentId === input.environmentId) &&
         (input.servesPullRequests(project.environmentId) || isSelected(project)),
     ),

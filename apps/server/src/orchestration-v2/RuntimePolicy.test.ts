@@ -245,3 +245,34 @@ it("adds the chat note inline only for drivers without a system context channel"
   assert.include(note("opencode"), "Chat mode");
   assert.equal(note("opencode", "/compact"), "");
 });
+
+const assistantLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    return layerWithPolicy(undefined, path.join(config.baseDir, "assistant"));
+  }),
+).pipe(
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-runtime-policy-assistant-" }),
+  ),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+it.layer(assistantLayer)("RuntimePolicyV2 for the Assistant project", (it) => {
+  it.effect(
+    "marks threads in the Assistant workspace with assistantMode without forcing chat-only mode",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const now = yield* DateTime.now;
+        const resolved = yield* policy.resolve({
+          thread: makeThread({ now, worktreePath: null, runtimeMode: "full-access" }),
+          modelSelection,
+        });
+        assert.equal(resolved.assistantMode, true);
+        assert.equal(resolved.conversationOnly, undefined);
+        assert.equal(resolved.runtimeMode, "full-access");
+      }),
+  );
+});

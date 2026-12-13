@@ -4,6 +4,11 @@ import {
   mcpToolResultOutput,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
+import {
+  CLAUDE_ASSISTANT_T3_MCP_ALLOWED_TOOLS,
+  formatAssistantApprovalDetail,
+  isAssistantAutoAllowedTool,
+} from "./assistantToolPolicy.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
@@ -216,6 +221,7 @@ import {
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  T3_CODE_ASSISTANT_INSTRUCTIONS,
   T3_CODE_CHAT_MODE_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -2221,6 +2227,8 @@ export function makeClaudeQueryOptions(input: {
   readonly toolSearchOverride?: "true";
   /** A Chat thread: append the chat instructions. */
   readonly conversationOnly?: boolean;
+  /** An Assistant thread: append the proactive chief-of-staff instructions. */
+  readonly assistantMode?: boolean;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -2368,6 +2376,7 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...(input.conversationOnly === true ? [T3_CODE_CHAT_MODE_INSTRUCTIONS] : []),
+        ...(input.assistantMode === true ? [T3_CODE_ASSISTANT_INSTRUCTIONS] : []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -2506,6 +2515,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
+  readonly assistantMode?: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
@@ -2517,7 +2527,9 @@ export function claudeMcpQueryOverrides(input: {
   }
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
-    : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+    : input.assistantMode === true
+      ? CLAUDE_ASSISTANT_T3_MCP_ALLOWED_TOOLS
+      : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
@@ -3417,6 +3429,15 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   availability: ClaudeBypassAvailability = CLAUDE_BYPASS_FULLY_AVAILABLE,
 ): ClaudeRuntimeQueryPolicy {
+  // Assistant threads always run under default permission mode with our permission firewall so
+  // read/orchestration tools run seamlessly while external writes & shell commands pause for
+  // explicit human approval (even when the thread's runtimeMode ceiling allows full-access delegates).
+  if (runtimePolicy.assistantMode === true) {
+    return {
+      permissionMode: "default",
+      installPermissionCallback: true,
+    };
+  }
   const requestedMode = permissionModeForClaudeRuntimePolicy(runtimePolicy);
   const downgraded = requestedMode === "bypassPermissions" && availability.bypassDisabled;
   const permissionMode = downgraded
@@ -12437,6 +12458,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
+          if (
+            context.input.runtimePolicy.assistantMode === true &&
+            isAssistantAutoAllowedTool(toolName, toolInput, context.input.runtimePolicy.cwd)
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
           if (!requiresClaudeApproval(context)) {
             return {
               behavior: "allow",
@@ -12469,8 +12501,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           const requestKind = providerRequestKindFromClaudeTool(toolName);
           // The user approves the command itself; Claude's title and description only summarize it.
+          const assistantApproval =
+            context.input.runtimePolicy.assistantMode === true
+              ? formatAssistantApprovalDetail(toolName, toolInput)
+              : null;
           const command = inputRecordValue(nativeToolInput, "command");
           const prompt =
+            assistantApproval?.prompt ??
             (typeof command === "string" && command.trim() !== "" ? command : undefined) ??
             callbackOptions.title ??
             callbackOptions.description ??
@@ -12482,6 +12519,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nativeRequestId,
             requestKind,
             prompt,
+            ...(assistantApproval?.appName === undefined
+              ? {}
+              : { appName: assistantApproval.appName }),
+            ...(assistantApproval !== null ? { options: CLAUDE_NO_STANDING_GRANT_OPTIONS } : {}),
             presentation: claudeApprovalPresentation({
               permissionMode: context.queryPolicy.permissionMode,
               prompt,
@@ -12848,6 +12889,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpSession,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
+            assistantMode: turnInput.runtimePolicy.assistantMode === true,
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
@@ -13010,6 +13052,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : { mcpServers: mcpOverrides.mcpServers }),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             conversationOnly: turnInput.runtimePolicy.conversationOnly === true,
+            assistantMode: turnInput.runtimePolicy.assistantMode === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}

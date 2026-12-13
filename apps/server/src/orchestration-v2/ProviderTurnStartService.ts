@@ -1952,7 +1952,15 @@ export const layer: Layer.Layer<
                   runtimePolicy: turnInput.runtimePolicy,
                   userText,
                 });
-          const context = [delivery.context, sideChatContext, restartNote, chatNote]
+          const assistantNote =
+            compact || goalCommand || turnInput.resume === true
+              ? ""
+              : RuntimePolicy.assistantModeInlineNote({
+                  driver: session.driver,
+                  runtimePolicy: turnInput.runtimePolicy,
+                  userText,
+                });
+          const context = [delivery.context, sideChatContext, restartNote, chatNote, assistantNote]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

@@ -112,6 +112,7 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
+import { SidebarAssistantButton } from "./assistant/SidebarAssistantButton";
 import {
   pickableProjectGroups,
   selectProjectGroupingSettings,
@@ -136,8 +137,10 @@ import {
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useChatProject } from "../hooks/useChatProject";
 import {
+  assistantProjectKeys,
   chatProjectKeys,
   filterThreadsForMode,
+  isAssistantThread,
   isChatThread,
   SIDEBAR_THREAD_MODE_STORAGE_KEY,
   type SidebarThreadMode,
@@ -922,6 +925,7 @@ function useSidebarLookups() {
   return {
     projects,
     chatKeys: chatProjectKeys(projects),
+    assistantKeys: assistantProjectKeys(projects),
     serverConfigs,
     projectGroups,
     environmentLabelById,
@@ -1027,6 +1031,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const {
     projects,
     chatKeys,
+    assistantKeys,
     serverConfigs,
     projectGroups,
     environmentLabelById,
@@ -1243,7 +1248,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     SidebarThreadModeSchema,
   );
   const isChatMode = threadMode === "chat";
-  const modeThreads = filterThreadsForMode(threads, threadMode, chatKeys);
+  const modeThreads = filterThreadsForMode(threads, threadMode, chatKeys, assistantKeys);
   const listedThreads =
     promotingDraftThreadKeys.length === 0
       ? modeThreads
@@ -1261,11 +1266,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? null
       : threads.find((candidate) => threadShellKey(candidate) === routeRowThreadKey)) ??
     routeDraftThread;
-  const routeMode: SidebarThreadMode | null = routeModeSource
-    ? isChatThread(routeModeSource, chatKeys)
-      ? "chat"
-      : "agent"
-    : null;
+  const routeMode: SidebarThreadMode | null =
+    routeModeSource && !isAssistantThread(routeModeSource, assistantKeys)
+      ? isChatThread(routeModeSource, chatKeys)
+        ? "chat"
+        : "agent"
+      : null;
   const routeModeKey = routeRowThreadKey ?? routeDraftThread?.threadId ?? null;
   const appliedRouteModeKeyRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening a thread of the other kind switches the persisted Agent/Chat tab once per route, so the open row stays listed
@@ -3798,6 +3804,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <SidebarAssistantButton />
             <ToggleGroup
               aria-label={gt("Thread kind")}
               className="mt-1.5 w-full *:flex-1"

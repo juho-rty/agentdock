@@ -17,8 +17,11 @@ export function readSidebarThreadMode(): SidebarThreadMode {
 }
 
 export {
+  assistantProjectKeys,
   chatProjectKeys,
   filterThreadsForMode,
+  isAssistantThread,
   isChatThread,
+  withoutAssistantProjects,
   withoutChatProjects,
 } from "@t3tools/client-runtime/state/projects";

@@ -58,6 +58,12 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   maxRuntimeMode: Schema.optional(RuntimeMode),
   /** A Chat thread: conversation only, read-only tools, chat instructions instead of coding ones. */
   conversationOnly: Schema.optional(Schema.Boolean),
+  /**
+   * An Assistant thread: proactive personal chief-of-staff that reads connected apps, delegates
+   * coding/computer work across projects and machines, runs scheduled briefings, and pauses for
+   * explicit user approval before consequential external writes or shell commands.
+   */
+  assistantMode: Schema.optional(Schema.Boolean),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 

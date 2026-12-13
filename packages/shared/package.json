@@ -19,6 +19,10 @@
       "types": "./src/assistantRouting.ts",
       "import": "./src/assistantRouting.ts"
     },
+    "./assistantRoutines": {
+      "types": "./src/assistantRoutines.ts",
+      "import": "./src/assistantRoutines.ts"
+    },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
       "import": "./src/authScopeOptions.ts"
