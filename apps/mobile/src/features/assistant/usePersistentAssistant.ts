@@ -76,7 +76,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import type { AssistantSubagent } from "./AssistantTaskCard";
 import type { AssistantTaskEntry } from "./AssistantTasksView";
 
-export type AssistantViewMode = "chat" | "tasks" | "history";
+export type AssistantViewMode = "chat" | "tasks";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 const EMPTY_THREAD_ATOM = Atom.make(null).pipe(Atom.withLabel("assistant:empty-thread"));
@@ -139,7 +139,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const [view, setView] = useState<AssistantViewMode>("chat");
   const [draftKey] = useState(() => assistantDraftKey(uuidv4()));
   const draft = useComposerDraft(draftKey);
-  const [pickedHostId, setPickedHostId] = useState<EnvironmentId | null>(null);
   // undefined = default to the latest ongoing Assistant thread; null = new side conversation.
   const [selectedThreadId, setSelectedThreadId] = useState<ThreadId | null | undefined>(
     initialSource ? null : undefined,
@@ -213,10 +212,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   }, [projects, allShells]);
 
   const selectedHost = useMemo(() => {
-    if (pickedHostId) {
-      const match = hosts.find((env) => env.environmentId === pickedHostId);
-      if (match) return match;
-    }
     if (preferredHostEnv) {
       const preferred = hosts.find(
         (env) => env.environmentId === EnvironmentId.make(preferredHostEnv),
@@ -234,7 +229,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         return bConnected - aConnected;
       })[0] ?? null
     );
-  }, [hosts, pickedHostId, latestAssistantActivityByHost]);
+  }, [hosts, latestAssistantActivityByHost]);
 
   const environmentId = selectedHost?.environmentId ?? null;
   const hostConnectionState: EnvironmentConnectionPhase =
@@ -484,7 +479,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const interruptTurnCmd = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
-  const deleteThreadCmd = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const upsertScheduledTask = useAtomCommand(serverEnvironment.upsertScheduledTask, {
     reportFailure: false,
   });
@@ -744,17 +738,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     });
   }
 
-  async function deleteConversation(threadId: ThreadId) {
-    if (!environmentId) return;
-    const result = await deleteThreadCmd({
-      environmentId,
-      input: { threadId },
-    });
-    if (result._tag === "Success" && activeThreadId === threadId) {
-      setSelectedThreadId(undefined);
-    }
-  }
-
   async function togglePresetRoutine(presetId: AssistantRoutinePresetId, enabled: boolean) {
     if (!environmentId || !assistantModel) return;
     const preset = ASSISTANT_ROUTINE_PRESETS.find((candidate) => candidate.id === presetId);
@@ -899,18 +882,11 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   return {
     view,
     setView,
-    hosts,
-    selectedHost,
-    selectHost: (id: EnvironmentId) => {
-      setPickedHostId(id);
-      setSelectedThreadId(undefined);
-    },
     environmentId,
     hostConnectionState,
     config,
     canSend,
     canOperate,
-    assistantThreads,
     activeThreadId,
     activeThreadRef,
     activeThreadShell,
@@ -952,7 +928,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     dismissUserInput,
     stopAssistant,
     stopTask,
-    deleteConversation,
     togglePresetRoutine,
     toggleRoutine,
     runRoutineNow,

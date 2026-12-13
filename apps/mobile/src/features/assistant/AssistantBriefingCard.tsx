@@ -108,18 +108,9 @@ export function AssistantBriefingCard(props: {
   );
 }
 
-export function AssistantDisclaimer() {
-  const gt = useGT();
-  return (
-    <Text className="px-1 text-xs text-foreground-muted">
-      {gt("Assistant is AI and can make mistakes.")}
-    </Text>
-  );
-}
-
 /** The phone layout's tab bar, for presentations without the workspace tab bar beneath. */
 export function AssistantBottomBar(props: {
-  readonly view: "chat" | "tasks" | "history";
+  readonly view: "chat" | "tasks";
   readonly ready: boolean;
   readonly onChat: () => void;
   readonly onTasks: () => void;

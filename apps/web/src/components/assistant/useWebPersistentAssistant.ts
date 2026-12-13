@@ -472,7 +472,6 @@ export function useWebPersistentAssistant() {
   const interruptTurnCmd = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
-  const deleteThreadCmd = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const upsertScheduledTask = useAtomCommand(serverEnvironment.upsertScheduledTask, {
     reportFailure: false,
   });
@@ -685,14 +684,6 @@ export function useWebPersistentAssistant() {
     });
   }
 
-  async function deleteConversation(threadId: ThreadId) {
-    if (!environmentId) return;
-    await deleteThreadCmd({ environmentId, input: { threadId } });
-    if (activeThreadId === threadId) {
-      setSelectedThreadId(undefined);
-    }
-  }
-
   async function togglePresetRoutine(
     presetId: AssistantRoutinePresetId,
     enabled: boolean,
@@ -793,10 +784,7 @@ export function useWebPersistentAssistant() {
   return {
     view,
     setView,
-    hosts,
-    selectedHost,
     unreachableHost,
-    selectHost: (id: EnvironmentId) => chooseHost(id),
     canUseThisComputer: hosts.some((host) => host.environmentId === primaryEnvironmentId),
     switchToThisComputer: () => chooseHost(null),
     environmentId,
@@ -811,7 +799,6 @@ export function useWebPersistentAssistant() {
       setError(null);
       setView("chat");
     },
-    deleteConversation,
     visibleTurnItems,
     briefing,
     tasks,

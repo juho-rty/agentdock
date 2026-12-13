@@ -1,12 +1,11 @@
 import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import type { LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 import {
-  Alert,
   type LayoutChangeEvent,
   Platform,
   Pressable,
@@ -30,7 +29,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { COMPOSER_BOTTOM_GUTTER, useComposerBottomInset } from "../../components/ComposerSurface";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
-import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -38,7 +37,6 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { useHardwareBack } from "../../lib/backHandler";
 import { cn } from "../../lib/cn";
-import { relativeTime } from "../../lib/time";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -48,7 +46,6 @@ import { AssistantAvatar } from "./AssistantAvatar";
 import {
   AssistantBottomBar,
   AssistantBriefingCard,
-  AssistantDisclaimer,
   useAssistantGreeting,
 } from "./AssistantBriefingCard";
 import { AssistantFeed } from "./AssistantFeed";
@@ -90,7 +87,6 @@ function Assistant({
   const insets = useSafeAreaInsets();
   const composerInset = useComposerBottomInset();
   const state = usePersistentAssistant(workspace, source);
-  const isHistory = state.view === "history";
   // Resting tab-bar clearance stays constant while the keyboard animates so the composer and
   // chat feed never double-shift or bounce when the keyboard opens or closes.
   const restingTabClearance = workspace
@@ -113,15 +109,6 @@ function Assistant({
     return true;
   });
 
-  const openHistory: AppBarAction = {
-    icon: "line.3.horizontal",
-    accessibilityLabel: gt("Assistant conversations"),
-    onPress: () => {
-      state.collapseComposer();
-      state.setView("history");
-    },
-    disabled: !state.environmentId,
-  };
   // One shared capsule on iOS, as the reference's pill of two buttons.
   const pillButtons: AppBarAction[] = [
     {
@@ -146,99 +133,58 @@ function Assistant({
   // iOS lays out trailing bar items from the edge inward.
   const pillActions = Platform.OS === "ios" ? [...pillButtons].reverse() : pillButtons;
 
-  const menus: AppBarMenu[] = isHistory
-    ? [
-        {
-          title: gt("Assistant computer"),
-          icon: "laptopcomputer",
-          items: [
-            ...state.hosts.map((host) => ({
-              id: host.environmentId,
-              title: host.environmentLabel,
-              selected: host.environmentId === state.environmentId,
-              onPress: () => state.selectHost(host.environmentId),
-            })),
-            { id: "manage-computers", title: gt("Manage computers"), onPress: openComputers },
-          ],
-        },
-      ]
-    : [];
-
-  const header = {
-    title: isHistory ? gt("Conversations") : gt("Assistant"),
-    ...(menus.length > 0 ? { menus } : {}),
-  };
-
   const working = state.activeThreadBusy;
   const attention = state.attentionCount > 0;
   // The Assistant's face, centred in the bar, shows whether it is working.
-  const titleContent = !isHistory ? (
+  const titleContent = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={working ? gt("Assistant is working") : gt("Assistant")}
       onPress={() => state.setView("chat")}
-      className={cn(
-        "size-10 items-center justify-center rounded-full border bg-card",
-        working ? "border-primary" : "border-border/80",
-      )}
+      className="size-10 items-center justify-center rounded-full border border-border/80 bg-card"
     >
-      <AssistantAvatar size={28} />
+      <AssistantAvatar size={22} />
       {working || attention ? (
         <View
           className={cn(
             "absolute right-0 bottom-0 size-3 rounded-full border-2 border-card",
-            attention ? "bg-warning-foreground" : "bg-primary",
+            attention ? "bg-warning-foreground" : "bg-foreground",
           )}
         />
       ) : null}
     </Pressable>
-  ) : undefined;
+  );
 
   return (
     <View className={workspace ? "flex-1 bg-thread-canvas" : "flex-1 bg-sheet"} collapsable={false}>
       {workspace ? (
         <AppBar
-          {...header}
-          {...(titleContent ? { titleContent, leadingAction: openHistory } : {})}
-          actions={isHistory ? [] : pillActions}
-          optionsVersion={[state.view, state.environmentId, state.hosts.length, working, attention]}
-          {...(isHistory
-            ? {
-                onBack: () => state.setView("chat"),
-                guardBack: true,
-                backInSplitView: { accessibilityLabel: gt("Back"), icon: "chevron.left" },
-              }
-            : {})}
+          title={gt("Assistant")}
+          titleContent={titleContent}
+          actions={pillActions}
+          optionsVersion={[state.view, state.environmentId, working, attention]}
         />
       ) : (
         <SheetHeader
-          {...header}
-          actions={isHistory ? [] : [openHistory, ...pillActions]}
-          onClose={isHistory ? () => state.setView("chat") : () => navigation.goBack()}
+          title={gt("Assistant")}
+          actions={pillActions}
+          onClose={() => navigation.goBack()}
         />
       )}
 
       <ScreenContent surface={workspace ? "canvas" : "sheet"}>
-        <View
-          className="min-h-0 flex-1"
-          style={{
-            paddingTop: bar + 4,
-            paddingBottom: isHistory ? restingBottom : 0,
-          }}
-        >
-          {state.error && !isHistory ? (
+        <View className="min-h-0 flex-1" style={{ paddingTop: bar + 4 }}>
+          {state.error ? (
             <Pressable onPress={state.clearError} className="px-4 py-1.5">
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
                 {state.error}
               </Text>
             </Pressable>
-          ) : state.statusNotice && !isHistory ? (
+          ) : state.statusNotice ? (
             <Text className="px-4 py-1.5 text-sm text-foreground-muted">{state.statusNotice}</Text>
           ) : null}
 
-          {isHistory ? (
-            <ConversationHistory state={state} />
-          ) : state.view === "tasks" ? (
+          {state.view === "tasks" ? (
             <AssistantTasksView
               environmentId={state.environmentId}
               bottomInset={restingBottom}
@@ -492,7 +438,6 @@ function AssistantChatPane({
                 disabled={!state.canSend}
                 onStart={(suggestion) => state.sendPrompt(suggestion.prompt)}
               />
-              <AssistantDisclaimer />
             </NativeScrollView>
           </Animated.View>
         )}
@@ -571,62 +516,5 @@ function AssistantChatPane({
         </KeyboardStickyView>
       ) : null}
     </View>
-  );
-}
-
-function ConversationHistory({ state }: { readonly state: Model }) {
-  const gt = useGT();
-  return (
-    <LegendList
-      renderScrollComponent={NativeScrollView}
-      className="flex-1 px-4"
-      estimatedItemSize={74}
-      data={state.assistantThreads}
-      keyExtractor={(item) => item.id}
-      ListEmptyComponent={
-        <Text className="py-8 text-center text-foreground-muted">{gt("No conversations yet")}</Text>
-      }
-      renderItem={({ item }) => {
-        const active = item.id === state.activeThreadId;
-        return (
-          <View className="flex-row items-center gap-2 border-b border-border">
-            <Pressable
-              className="flex-1 gap-1 py-3"
-              accessibilityRole="button"
-              onPress={() => state.selectConversation(item.id)}
-            >
-              <View className="flex-row items-center gap-2">
-                <Text
-                  className={cn("flex-1 font-t3-medium", active && "text-primary")}
-                  numberOfLines={2}
-                >
-                  {item.title}
-                </Text>
-              </View>
-              <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                {relativeTime(item.updatedAt)}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Delete conversation")}
-              className="size-11 items-center justify-center"
-              onPress={() => {
-                Alert.alert(gt("Delete conversation"), item.title.slice(0, 100), [
-                  { text: gt("Cancel"), style: "cancel" },
-                  {
-                    text: gt("Delete"),
-                    style: "destructive",
-                    onPress: () => void state.deleteConversation(item.id),
-                  },
-                ]);
-              }}
-            >
-              <SymbolView name="trash" size={16} tintColorClassName="accent-icon-muted" />
-            </Pressable>
-          </View>
-        );
-      }}
-    />
   );
 }

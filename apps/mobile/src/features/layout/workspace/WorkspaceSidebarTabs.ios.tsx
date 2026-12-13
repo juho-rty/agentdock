@@ -34,6 +34,16 @@ export function WorkspaceSidebarTabs(props: {
   const { colors, colorScheme } = useControlTheme();
   // UIKit loses accessible names when updating nil-titled items in place.
   const tabBarKey = tabs.join(":");
+  const leading = props.compact ? 8 : 0;
+  const trailing = props.compact ? 12 : 0;
+  const composeSlot =
+    (props.reserveComposeSpace ?? props.compact) && !props.onNewTask
+      ? props.compact
+        ? 64
+        : 76
+      : 0;
+  // Where Compose is hidden the bar keeps its width and moves to the centre.
+  const centredInset = (leading + trailing + composeSlot) / 2;
   return (
     <NativeSidebarTabBar
       key={tabBarKey}
@@ -58,16 +68,9 @@ export function WorkspaceSidebarTabs(props: {
       style={{
         position: "absolute",
         bottom: 0,
-        left: props.compact ? 8 : 0,
+        left: composeSlot > 0 ? centredInset : leading,
         maxWidth: layout.variant === "medium" ? 280 : undefined,
-        // Keep the tab icons in place when Compose disappears on other destinations.
-        right:
-          (props.compact ? 12 : 0) +
-          ((props.reserveComposeSpace ?? props.compact) && !props.onNewTask
-            ? props.compact
-              ? 64
-              : 76
-            : 0),
+        right: composeSlot > 0 ? centredInset : trailing,
         height: 128,
       }}
     />

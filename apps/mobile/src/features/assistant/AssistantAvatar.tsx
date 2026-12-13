@@ -1,15 +1,6 @@
-import { Image } from "expo-image";
+import { AgentDockMark } from "../../components/AgentDockMark";
 
-import { AGENTDOCK_ROUNDED_ICON_SOURCE } from "../../components/brandAssets";
-
-/** The Assistant's face is the AgentDock icon, shown beside its name in the bar. */
+/** The Assistant's face: the colorless AgentDock mark, tinted like the bar's other icons. */
 export function AssistantAvatar(props: { readonly size: number }) {
-  return (
-    <Image
-      source={AGENTDOCK_ROUNDED_ICON_SOURCE}
-      accessible={false}
-      accessibilityIgnoresInvertColors
-      style={{ width: props.size, height: props.size }}
-    />
-  );
+  return <AgentDockMark size={props.size} colorClassName="accent-icon" />;
 }

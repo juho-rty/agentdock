@@ -20,13 +20,13 @@ import {
   SunIcon,
   SunriseIcon,
 } from "lucide-react";
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import type { ComponentPropsWithoutRef } from "react";
 
 import { cn } from "../../lib/utils";
 import { AgentDockMark } from "../AgentDockMark";
 
 /** The bordered round control the Assistant's bars are built from. */
-export function AssistantRoundButton({ className, ...props }: ComponentPropsWithoutRef<"button">) {
+function AssistantRoundButton({ className, ...props }: ComponentPropsWithoutRef<"button">) {
   return (
     <button
       type="button"
@@ -58,8 +58,6 @@ function PillIconButton({
 }
 
 export function AssistantTopBar(props: {
-  /** The conversation menu; its trigger should be an `AssistantRoundButton`. */
-  readonly menu: ReactNode;
   readonly working: boolean;
   readonly attention: boolean;
   readonly tasksActive: boolean;
@@ -72,12 +70,9 @@ export function AssistantTopBar(props: {
   const gt = useGT();
   return (
     <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3">
-      <div className="flex min-w-0 items-center [-webkit-app-region:no-drag]">{props.menu}</div>
+      <div />
       <AssistantRoundButton
-        className={cn(
-          "size-10 [-webkit-app-region:no-drag]",
-          props.working && "border-primary/70 ring-2 ring-primary/25",
-        )}
+        className="size-10 [-webkit-app-region:no-drag]"
         aria-label={props.working ? gt("Assistant is working") : gt("Assistant")}
         onClick={props.onAvatarPress}
       >
@@ -87,7 +82,7 @@ export function AssistantTopBar(props: {
             aria-hidden
             className={cn(
               "absolute right-0.5 bottom-0.5 size-2.5 rounded-full border-2 border-card",
-              props.attention ? "bg-warning" : "bg-primary",
+              props.attention ? "bg-warning" : "bg-foreground",
             )}
           />
         ) : null}
@@ -205,15 +200,6 @@ export function AssistantBriefingCard(props: {
         </ul>
       ) : null}
     </section>
-  );
-}
-
-export function AssistantDisclaimer() {
-  const gt = useGT();
-  return (
-    <p className="px-1 text-xs text-muted-foreground/80">
-      {gt("Assistant is AI and can make mistakes.")}
-    </p>
   );
 }
 

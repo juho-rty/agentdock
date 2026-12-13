@@ -35,7 +35,7 @@ import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadHtmlRender } from "../threads/HtmlRenderWebView";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
-import { AssistantBriefingCard, AssistantDisclaimer } from "./AssistantBriefingCard";
+import { AssistantBriefingCard } from "./AssistantBriefingCard";
 import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
 
 type FeedRow =
@@ -388,11 +388,6 @@ export function AssistantFeed(props: {
         estimatedItemSize={110}
         initialScrollAtEnd
         alignItemsAtEnd
-        ListFooterComponent={
-          <View className="pt-2 pb-1">
-            <AssistantDisclaimer />
-          </View>
-        }
         data={rows}
         extraData={[styles.nativeTextStyle, props.busy, props.childApprovals]}
         keyExtractor={(row) => row.id}
@@ -429,19 +424,22 @@ export function AssistantFeed(props: {
               );
 
             case "assistant":
+              // Each message is its own card, so consecutive messages never read as one.
               return (
-                <View className="gap-3 py-1.5">
+                <View className="gap-3 py-2">
                   {item.text ? (
-                    <SelectableMarkdownText
-                      markdown={item.text}
-                      writingDirection={markdownProseDirection(item.text)}
-                      textStyle={styles.nativeTextStyle}
-                      onLinkPress={(href) => {
-                        if (/^https?:\/\//i.test(href)) {
-                          void tryOpenExternalUrl(href, "markdown-link");
-                        }
-                      }}
-                    />
+                    <View className="rounded-[20px] border border-border/70 bg-card px-3.5 py-3">
+                      <SelectableMarkdownText
+                        markdown={item.text}
+                        writingDirection={markdownProseDirection(item.text)}
+                        textStyle={styles.nativeTextStyle}
+                        onLinkPress={(href) => {
+                          if (/^https?:\/\//i.test(href)) {
+                            void tryOpenExternalUrl(href, "markdown-link");
+                          }
+                        }}
+                      />
+                    </View>
                   ) : null}
                   {item.briefing ? (
                     <AssistantBriefingCard

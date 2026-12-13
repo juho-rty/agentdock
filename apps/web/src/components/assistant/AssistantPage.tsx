@@ -26,7 +26,7 @@ import {
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import {
   ArrowUpIcon,
   BellIcon,
@@ -35,9 +35,7 @@ import {
   ChevronRightIcon,
   LaptopIcon,
   MailIcon,
-  MenuIcon,
   PlayIcon,
-  PlusIcon,
   SendIcon,
   SquareIcon,
   SunIcon,
@@ -52,24 +50,12 @@ import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { cn } from "../../lib/utils";
-import { formatRelativeTime } from "../../timestampFormat";
 import { AgentDockMark } from "../AgentDockMark";
 import ChatMarkdown from "../ChatMarkdown";
 import { ComposerPendingApprovalActions } from "../chat/ComposerPendingApprovalActions";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
@@ -77,8 +63,6 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
   AssistantBottomBar,
   AssistantBriefingCard,
-  AssistantDisclaimer,
-  AssistantRoundButton,
   AssistantTopBar,
   useAssistantGreeting,
 } from "./AssistantChrome";
@@ -103,8 +87,6 @@ type FeedRow =
       readonly text: string;
       readonly briefing: AssistantBriefing | null;
       readonly streaming: boolean;
-      /** Directly after another assistant message, which would otherwise read as one block. */
-      readonly followsAssistant: boolean;
     }
   | {
       readonly kind: "task";
@@ -852,120 +834,6 @@ function AssistantHostUnreachable(props: {
   );
 }
 
-type AssistantModel = ReturnType<typeof useWebPersistentAssistant>;
-
-function AssistantConversationMenu(props: {
-  readonly assistant: AssistantModel;
-  readonly ready: boolean;
-  readonly nowMinuteMs: number;
-  readonly onOpenComputers: () => void;
-}) {
-  const gt = useGT();
-  const messages = useMessages();
-  const { assistant } = props;
-  const hostLabel = assistant.selectedHost?.label ?? assistant.unreachableHost?.label ?? null;
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <AssistantRoundButton aria-label={gt("Assistant conversations")}>
-            <MenuIcon />
-          </AssistantRoundButton>
-        }
-      />
-      <MenuPopup align="start" className="w-72">
-        {assistant.assistantThreads.slice(0, 15).map((thread, index) => {
-          const isSelected = thread.id === assistant.activeThreadId;
-          const rel = formatRelativeTime(thread.updatedAt, props.nowMinuteMs, messages);
-          return (
-            <div
-              key={thread.id}
-              className={cn(
-                "group flex items-center gap-1 rounded-md pr-1",
-                isSelected && "bg-accent/70",
-              )}
-            >
-              <MenuItem
-                className="min-w-0 flex-1"
-                onClick={() => assistant.selectConversation(thread.id)}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs font-medium text-foreground">
-                    {index === 0 ? gt("Main thread") : thread.title}
-                  </div>
-                  {index === 0 && thread.title ? (
-                    <div className="truncate text-2xs text-muted-foreground">{thread.title}</div>
-                  ) : null}
-                </div>
-                {rel ? (
-                  <span className="shrink-0 text-2xs text-muted-foreground">{rel.value}</span>
-                ) : null}
-              </MenuItem>
-              {/* Out of the tab order so opening the menu never focuses a destructive action. */}
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={gt("Delete conversation")}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void assistant.deleteConversation(thread.id);
-                }}
-                className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-              >
-                <Trash2Icon className="size-3.5" />
-              </button>
-            </div>
-          );
-        })}
-        {assistant.assistantThreads.length > 0 ? <MenuSeparator /> : null}
-        <MenuItem disabled={!props.ready} onClick={() => assistant.selectConversation(null)}>
-          <PlusIcon className="size-3.5" />
-          <T>New side conversation</T>
-        </MenuItem>
-        <MenuSeparator />
-        {assistant.hosts.length > 1 || assistant.unreachableHost ? (
-          <MenuGroup>
-            <MenuGroupLabel>
-              <T>Assistant computer</T>
-            </MenuGroupLabel>
-            <MenuRadioGroup
-              value={
-                assistant.selectedHost?.environmentId ?? assistant.unreachableHost?.environmentId
-              }
-              onValueChange={(value) => assistant.selectHost(value as EnvironmentId)}
-            >
-              {assistant.hosts.map((host) => (
-                <MenuRadioItem key={host.environmentId} value={host.environmentId} closeOnClick>
-                  {host.label}
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-            {assistant.unreachableHost && assistant.canUseThisComputer ? (
-              <MenuItem onClick={assistant.switchToThisComputer}>
-                <T>Use this computer's Assistant</T>
-              </MenuItem>
-            ) : null}
-          </MenuGroup>
-        ) : hostLabel ? (
-          <MenuGroup>
-            <MenuGroupLabel>
-              <T>Assistant computer</T>
-            </MenuGroupLabel>
-            <div className="flex items-center gap-2 px-2 py-1 text-xs text-foreground">
-              <LaptopIcon className="size-3.5 text-muted-foreground" />
-              <span className="truncate">{hostLabel}</span>
-            </div>
-          </MenuGroup>
-        ) : null}
-        <MenuItem onClick={props.onOpenComputers}>
-          <LaptopIcon className="size-3.5" />
-          <T>Manage computers</T>
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
-  );
-}
-
 function AssistantComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
@@ -1133,7 +1001,6 @@ export function AssistantPage() {
           text,
           briefing,
           streaming: item.streaming === true,
-          followsAssistant: out.at(-1)?.kind === "assistant",
         });
         continue;
       }
@@ -1201,7 +1068,6 @@ export function AssistantPage() {
             text: sent.trim(),
             briefing: null,
             streaming: false,
-            followsAssistant: out.at(-1)?.kind === "assistant",
           });
         }
         const htmlRender = htmlRenderFromToolItem(item);
@@ -1300,14 +1166,6 @@ export function AssistantPage() {
     <SidebarInset className="flex min-h-0 flex-1 flex-col">
       <WorkspacePageHeader electron={isElectron}>
         <AssistantTopBar
-          menu={
-            <AssistantConversationMenu
-              assistant={assistant}
-              ready={ready}
-              nowMinuteMs={nowMinuteMs}
-              onOpenComputers={openComputers}
-            />
-          }
           working={assistant.activeThreadBusy}
           attention={assistant.attentionCount > 0}
           tasksActive={assistant.view === "tasks"}
@@ -1417,22 +1275,19 @@ export function AssistantPage() {
                   }
 
                   if (row.kind === "assistant") {
+                    // Each message is its own card, so consecutive messages never read as one.
                     return (
-                      <div
-                        key={row.id}
-                        className={cn(
-                          "flex min-w-0 flex-col gap-4 text-sm leading-relaxed text-foreground",
-                          row.followsAssistant && "border-t border-border/60 pt-5",
-                        )}
-                      >
+                      <div key={row.id} className="flex min-w-0 flex-col gap-3">
                         {row.text ? (
-                          <ChatMarkdown
-                            text={row.text}
-                            cwd={assistant.assistantProject?.workspaceRoot}
-                            threadRef={assistant.activeThreadRef ?? undefined}
-                            environmentId={assistant.environmentId ?? undefined}
-                            isStreaming={row.streaming}
-                          />
+                          <div className="min-w-0 rounded-2xl border border-border/70 bg-card px-4 py-3 text-sm leading-relaxed text-foreground shadow-xs sm:px-5">
+                            <ChatMarkdown
+                              text={row.text}
+                              cwd={assistant.assistantProject?.workspaceRoot}
+                              threadRef={assistant.activeThreadRef ?? undefined}
+                              environmentId={assistant.environmentId ?? undefined}
+                              isStreaming={row.streaming}
+                            />
+                          </div>
                         ) : null}
                         {row.briefing ? (
                           <AssistantBriefingCard
@@ -1488,7 +1343,6 @@ export function AssistantPage() {
                   ) : null}
                 </div>
               ) : null}
-              <AssistantDisclaimer />
             </div>
           </div>
 
