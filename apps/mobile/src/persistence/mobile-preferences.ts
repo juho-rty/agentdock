@@ -151,9 +151,20 @@ export type AssistantSession = typeof AssistantSession.Type;
 const isAssistantSession = Schema.is(AssistantSession);
 export const ASSISTANT_HISTORY_LIMIT = 20;
 
+/**
+ * Raised when the Assistant became the first tab and the page the app opens on. A tab order saved
+ * before then gets the Assistant moved to the front once; an order saved since stays as arranged.
+ */
+export const NAVIGATION_TAB_ORDER_REVISION = 2;
+
+function assistantFirst(order: readonly string[]): readonly string[] {
+  return order.length === 0 ? order : ["assistant", ...order.filter((tab) => tab !== "assistant")];
+}
+
 export interface Preferences {
   readonly assistantHistory?: readonly AssistantSession[];
   readonly navigationTabOrder?: readonly string[];
+  readonly navigationTabOrderRevision?: number;
   readonly hiddenNavigationTabs?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
   readonly sharedSlotTab?: "pullRequests" | "issues";
@@ -251,6 +262,7 @@ const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
     navigationTabOrder?: readonly string[];
+    navigationTabOrderRevision?: number;
     hiddenNavigationTabs?: readonly string[];
     sharedSlotTab?: "pullRequests" | "issues";
     pullRequestHideTestFiles?: boolean;
@@ -302,9 +314,13 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
 
   if (Array.isArray(parsed.navigationTabOrder)) {
-    preferences.navigationTabOrder = parsed.navigationTabOrder.filter(
-      (tab): tab is string => typeof tab === "string",
-    );
+    const order = parsed.navigationTabOrder.filter((tab): tab is string => typeof tab === "string");
+    preferences.navigationTabOrder =
+      parsed.navigationTabOrderRevision === NAVIGATION_TAB_ORDER_REVISION
+        ? order
+        : assistantFirst(order);
+    // Kept with the order, so saving any other setting does not move the Assistant again.
+    preferences.navigationTabOrderRevision = NAVIGATION_TAB_ORDER_REVISION;
   }
 
   if (parsed.sharedSlotTab === "pullRequests" || parsed.sharedSlotTab === "issues") {

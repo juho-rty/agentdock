@@ -18,6 +18,8 @@ import { Button } from "../../components/ui/Button";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { isMobileLiteBuild } from "../../lib/liteMode";
+// An order the user arranges carries the revision, so the Assistant is never moved again.
+import { NAVIGATION_TAB_ORDER_REVISION } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
   NAVIGATION_TAB_ICONS,
@@ -127,6 +129,7 @@ export function SettingsNavigationRouteScreen() {
                           tab,
                           index - 1,
                         ),
+                        navigationTabOrderRevision: NAVIGATION_TAB_ORDER_REVISION,
                       }),
                     })
                   }
@@ -143,6 +146,7 @@ export function SettingsNavigationRouteScreen() {
                           tab,
                           index + 1,
                         ),
+                        navigationTabOrderRevision: NAVIGATION_TAB_ORDER_REVISION,
                       }),
                     })
                   }
