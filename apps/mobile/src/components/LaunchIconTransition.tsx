@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { use, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { NativeWorkspaceTabActivityContext } from "../native/v5-workspace-context";
 import { AGENTDOCK_ROUNDED_ICON_SOURCE } from "./brandAssets";
 
 // The native splash (app.config.ts): the rounded icon at 220pt, centered on a plain background.
@@ -90,11 +91,14 @@ export function LaunchIconTarget(props: {
   readonly children: ReactNode;
 }) {
   const { kind } = props;
+  // A tab not shown yet still mounts its header, which UIKit lays out without the window's safe
+  // area, so it measures as if it were on screen, higher up.
+  const shown = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   return (
     <View
       collapsable={false}
       ref={(view) => {
-        if (!view) return;
+        if (!view || !shown) return;
         targets.set(view, kind);
         return () => {
           targets.delete(view);
@@ -116,7 +120,7 @@ function measure(view: ViewInstance) {
   });
 }
 
-/** The top-left target on screen; views of tabs that are not shown measure empty. */
+/** The top-left target on screen; tabs that are not shown register none. */
 async function findLanding(width: number, height: number): Promise<Landing | null> {
   const found = await Promise.all(
     [...targets].map(async ([view, kind]) => ({ rect: await measure(view), kind })),
