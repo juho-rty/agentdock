@@ -94,6 +94,8 @@ type FeedRow =
       readonly id: string;
       readonly text: string;
       readonly streaming: boolean;
+      /** Directly after another assistant message, which would otherwise read as one block. */
+      readonly followsAssistant: boolean;
     }
   | {
       readonly kind: "task";
@@ -914,6 +916,7 @@ export function AssistantPage() {
           id: item.id,
           text,
           streaming: item.streaming === true,
+          followsAssistant: out.at(-1)?.kind === "assistant",
         });
         continue;
       }
@@ -980,6 +983,7 @@ export function AssistantPage() {
             id: `${item.id}:sent`,
             text: sent.trim(),
             streaming: false,
+            followsAssistant: out.at(-1)?.kind === "assistant",
           });
         }
         const htmlRender = htmlRenderFromToolItem(item);
@@ -1342,7 +1346,13 @@ export function AssistantPage() {
 
                   if (row.kind === "assistant") {
                     return (
-                      <div key={row.id} className="min-w-0 text-sm leading-relaxed text-foreground">
+                      <div
+                        key={row.id}
+                        className={cn(
+                          "min-w-0 text-sm leading-relaxed text-foreground",
+                          row.followsAssistant && "border-t border-border/60 pt-5",
+                        )}
+                      >
                         <ChatMarkdown
                           text={row.text}
                           cwd={assistant.assistantProject?.workspaceRoot}
