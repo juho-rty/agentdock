@@ -802,7 +802,8 @@ function AssistantHostUnreachable(props: {
     readonly label: string | null;
     readonly reason: "missing" | "connecting" | "offline" | "unavailable";
   };
-  readonly onUseThisComputer: () => void;
+  /** Absent when this computer doesn't run an Assistant of its own. */
+  readonly onUseThisComputer: (() => void) | null;
 }) {
   const label = props.host.label;
   return (
@@ -842,9 +843,11 @@ function AssistantHostUnreachable(props: {
           </T>
         )}
       </p>
-      <Button size="sm" variant="outline" onClick={props.onUseThisComputer}>
-        <T>Use this computer's Assistant</T>
-      </Button>
+      {props.onUseThisComputer ? (
+        <Button size="sm" variant="outline" onClick={props.onUseThisComputer}>
+          <T>Use this computer's Assistant</T>
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -937,7 +940,7 @@ function AssistantConversationMenu(props: {
                 </MenuRadioItem>
               ))}
             </MenuRadioGroup>
-            {assistant.unreachableHost ? (
+            {assistant.unreachableHost && assistant.canUseThisComputer ? (
               <MenuItem onClick={assistant.switchToThisComputer}>
                 <T>Use this computer's Assistant</T>
               </MenuItem>
@@ -1068,6 +1071,7 @@ export function AssistantPage() {
     });
   };
   const openComputers = () => void navigate({ to: "/settings/connections" });
+  const openGeneralSettings = () => void navigate({ to: "/settings/general" });
 
   // Build Duet-style message stream from the persistent OrchestrationV2 thread projection.
   const rows: ReadonlyArray<FeedRow> = (() => {
@@ -1318,8 +1322,24 @@ export function AssistantPage() {
       {assistant.unreachableHost ? (
         <AssistantHostUnreachable
           host={assistant.unreachableHost}
-          onUseThisComputer={assistant.switchToThisComputer}
+          onUseThisComputer={assistant.canUseThisComputer ? assistant.switchToThisComputer : null}
         />
+      ) : !ready && assistant.turnedOff ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <AgentDockMark className="size-10 text-muted-foreground/60" />
+          <h2 className="text-base font-semibold text-foreground">
+            <T>The Assistant is turned off</T>
+          </h2>
+          <p className="max-w-md text-sm text-muted-foreground">
+            <T>
+              Turn on “Run the Assistant on this computer” in Settings on the computer that should
+              run it.
+            </T>
+          </p>
+          <Button variant="outline" size="sm" onClick={openGeneralSettings}>
+            <T>Open settings</T>
+          </Button>
+        </div>
       ) : !ready ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <AgentDockMark className="size-10 text-muted-foreground/60" />

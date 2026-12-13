@@ -975,7 +975,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadDevicePreview: createNativeStackScreen({
       screen: DevicePreviewRouteScreen,
       linking: `${THREAD_LINKING_PREFIX}/devices`,
-      options: immersiveRoute({ hideSystemBars: true }),
+      options: immersiveRoute({ hideHomeIndicator: true }),
     }),
     ThreadBrowserPreview: createNativeStackScreen({
       screen: BrowserPreviewRouteScreen,

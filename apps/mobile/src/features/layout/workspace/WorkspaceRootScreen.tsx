@@ -176,6 +176,12 @@ function WorkspaceRootContent() {
               ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }
               : {}),
             unstable_headerLeftItems: () => [],
+            // The editor style puts the title at the leading edge; the Assistant centres its face.
+            unstable_navigationItemStyle: NATIVE_LIQUID_GLASS_SUPPORTED
+              ? !settingsOpen && state.selectedTab === "assistant"
+                ? "navigator"
+                : "editor"
+              : undefined,
             // Beside a detail column the tab bar names the tab and the detail header the page,
             // so the sidebar keeps the brand.
             headerTitle:

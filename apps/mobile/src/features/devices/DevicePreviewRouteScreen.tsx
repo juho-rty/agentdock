@@ -31,7 +31,6 @@ import { m } from "../../i18n/messages";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { useAppForeground } from "../../lib/appState";
-import { useHardwareBack } from "../../lib/backHandler";
 import { deriveBottomControlInsets } from "../../lib/reserved-regions";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { uuidv4 } from "../../lib/uuid";
@@ -130,10 +129,6 @@ export function DevicePreviewScreen({
     });
     return () => subscription.remove();
   }, [focused, foreground, embedded]);
-  useHardwareBack(!controlsVisible, () => {
-    setControlsVisible(true);
-    return true;
-  });
 
   const shutDownDevice = async () => {
     if (!preview || shuttingDown) return;

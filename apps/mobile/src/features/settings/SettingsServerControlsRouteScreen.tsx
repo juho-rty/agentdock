@@ -407,6 +407,23 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
+                <SettingsSection title={gt("Assistant")}>
+                  <SettingsSwitchRow
+                    icon="text.bubble"
+                    label={gt("Run the Assistant")}
+                    subtitle={managedSubtitle(
+                      "assistantEnabled",
+                      projectSelected
+                        ? gt("Environment-wide setting. Select All projects to change it.")
+                        : gt(
+                            "With several computers, keep this on for one. Every device then opens that computer's Assistant, which hands work to the others.",
+                          ),
+                    )}
+                    value={uniform("assistantEnabled")}
+                    disabled={disabledFor("assistantEnabled")}
+                    onValueChange={(value) => write({ assistantEnabled: value })}
+                  />
+                </SettingsSection>
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
               </>
             ) : null}

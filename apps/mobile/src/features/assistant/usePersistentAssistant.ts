@@ -179,6 +179,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
           return false;
         }
         const config = configs.get(env.environmentId);
+        if (config?.settings.assistantEnabled === false) return false;
         if (config?.assistantWorkspaceRoot && assistantClaude(config)) return true;
         return projects.some(
           (project) =>
@@ -873,6 +874,15 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     }
   } else if (!connectionsReady || !shellCachesRead || hasConnectingEnabledHost) {
     transientStatusNotice = gt("Connecting to your computer…");
+  } else if (
+    enabledEnvironments.some((env) => {
+      const config = configs.get(env.environmentId);
+      return config?.settings.assistantEnabled === false && Boolean(config.assistantWorkspaceRoot);
+    })
+  ) {
+    immediateStatusNotice = gt(
+      "The Assistant is turned off. Turn on “Run the Assistant” in Settings for the computer that should run it.",
+    );
   } else if (hasOlderConnectedServer) {
     immediateStatusNotice = gt("Update AgentDock on your Mac to enable the always-on Assistant.");
   } else {

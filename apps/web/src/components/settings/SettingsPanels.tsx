@@ -606,6 +606,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.keepAwakeWhileAgentsWork !== DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork
       ? [gt("Keep awake while agents work")]
       : []),
+    ...(settings.assistantEnabled !== DEFAULT_UNIFIED_SETTINGS.assistantEnabled
+      ? [gt("Run the Assistant on this computer")]
+      : []),
     ...(settings.defaultThreadEnvMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode
       ? [gt("New thread mode")]
       : []),
@@ -735,6 +738,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
+      assistantEnabled: DEFAULT_UNIFIED_SETTINGS.assistantEnabled,
       backgroundActivityProfile: DEFAULT_UNIFIED_SETTINGS.backgroundActivityProfile,
       automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
       providerHealthRefreshInterval: DEFAULT_UNIFIED_SETTINGS.providerHealthRefreshInterval,
@@ -858,6 +862,35 @@ export function GeneralSettingsPanel() {
               checked={settings.inAppNotificationsEnabled}
               onCheckedChange={(checked) => updateSettings({ inAppNotificationsEnabled: checked })}
               aria-label={gt("In-app notifications")}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="assistant" title={gt("Assistant")}>
+        <SettingsRow
+          serverScoped
+          settingKeys={["assistantEnabled"]}
+          {...setting("run-assistant")}
+          description={gt(
+            "With several computers, keep this on for one. Every device then opens that computer's Assistant, which hands work to the others.",
+          )}
+          resetAction={
+            settings.assistantEnabled !== DEFAULT_UNIFIED_SETTINGS.assistantEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset run the Assistant on this computer to default")}
+                onClick={() =>
+                  updateSettings({ assistantEnabled: DEFAULT_UNIFIED_SETTINGS.assistantEnabled })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["assistantEnabled"]}
+              checked={settings.assistantEnabled}
+              onCheckedChange={(checked) => updateSettings({ assistantEnabled: Boolean(checked) })}
+              aria-label={gt("Run the Assistant on this computer")}
             />
           }
         />

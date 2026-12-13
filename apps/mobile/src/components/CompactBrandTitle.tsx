@@ -5,7 +5,6 @@ import { useState } from "react";
 import { Platform, View } from "react-native";
 
 import { AgentDockMark } from "./AgentDockMark";
-import { LaunchIconTarget } from "./LaunchIconTransition";
 import { AppText as Text } from "./ui/AppText";
 import { IPAD_HOME_TITLE_OFFSET } from "../lib/layoutMetrics";
 import { isMobileLiteBuild } from "../lib/liteMode";
@@ -60,9 +59,7 @@ export function CompactBrandTitle(
       ]}
     >
       <View style={{ marginRight: 4 * scale }}>
-        <LaunchIconTarget kind="mark">
-          <AgentDockMark size={22 * scale} />
-        </LaunchIconTarget>
+        <AgentDockMark size={22 * scale} />
       </View>
       <Text
         allowFontScaling={props.allowFontScaling}

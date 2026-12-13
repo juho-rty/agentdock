@@ -8,6 +8,7 @@ import { useRef, useState } from "react";
 import {
   Alert,
   type LayoutChangeEvent,
+  Platform,
   Pressable,
   ScrollView,
   View,
@@ -27,7 +28,6 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { COMPOSER_BOTTOM_GUTTER, useComposerBottomInset } from "../../components/ComposerSurface";
-import { LaunchIconTarget } from "../../components/LaunchIconTransition";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
@@ -123,7 +123,7 @@ function Assistant({
     disabled: !state.environmentId,
   };
   // One shared capsule on iOS, as the reference's pill of two buttons.
-  const pillActions: AppBarAction[] = [
+  const pillButtons: AppBarAction[] = [
     {
       icon: "square.grid.2x2",
       accessibilityLabel: gt("Tasks and routines"),
@@ -143,6 +143,8 @@ function Assistant({
       disabled: !state.environmentId,
     },
   ];
+  // iOS lays out trailing bar items from the edge inward.
+  const pillActions = Platform.OS === "ios" ? [...pillButtons].reverse() : pillButtons;
 
   const menus: AppBarMenu[] = isHistory
     ? [
@@ -180,9 +182,7 @@ function Assistant({
         working ? "border-primary" : "border-border/80",
       )}
     >
-      <LaunchIconTarget kind="icon">
-        <AssistantAvatar size={28} />
-      </LaunchIconTarget>
+      <AssistantAvatar size={28} />
       {working || attention ? (
         <View
           className={cn(

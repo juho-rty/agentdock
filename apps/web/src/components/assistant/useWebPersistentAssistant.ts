@@ -186,12 +186,17 @@ export function useWebPersistentAssistant() {
   const readable = useEnvironmentsWithScope(connected, AuthOrchestrationReadScope);
   const writable = useEnvironmentsWithScope(connected, AuthOrchestrationOperateScope);
 
-  const hosts: ReadonlyArray<EnvironmentPresentation> = connected.filter((env) => {
+  const capable = connected.filter((env) => {
     if (!readable.has(env.environmentId) || !writable.has(env.environmentId)) return false;
     const config = configs.get(env.environmentId);
-    const providers = providersByEnvironment.get(env.environmentId);
-    return Boolean(config?.assistantWorkspaceRoot && selectAssistantClaudeModel(config, providers));
+    return Boolean(
+      config?.assistantWorkspaceRoot &&
+      selectAssistantClaudeModel(config, providersByEnvironment.get(env.environmentId)),
+    );
   });
+  const hosts: ReadonlyArray<EnvironmentPresentation> = capable.filter(
+    (env) => configs.get(env.environmentId)?.settings.assistantEnabled,
+  );
 
   const hostResolution = resolveAssistantHost({
     preferredHostId,
@@ -792,6 +797,7 @@ export function useWebPersistentAssistant() {
     selectedHost,
     unreachableHost,
     selectHost: (id: EnvironmentId) => chooseHost(id),
+    canUseThisComputer: hosts.some((host) => host.environmentId === primaryEnvironmentId),
     switchToThisComputer: () => chooseHost(null),
     environmentId,
     assistantProject,
@@ -834,5 +840,7 @@ export function useWebPersistentAssistant() {
     runRoutineNow,
     deleteRoutine,
     hasConnectedHosts: connected.length > 0,
+    /** A computer could run the Assistant but has it switched off in its settings. */
+    turnedOff: hosts.length === 0 && capable.length > 0,
   };
 }

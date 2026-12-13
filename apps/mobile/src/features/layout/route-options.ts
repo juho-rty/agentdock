@@ -145,14 +145,15 @@ export function modalRoute(options: ModalRouteOptions = {}): AppScreenOptions {
   };
 }
 
-/** Full-screen media (a device stream, a browser, an app) with no bar and no dismiss gesture. */
-export function immersiveRoute(options: { readonly hideSystemBars?: boolean } = {}) {
+/**
+ * Full-screen media (a device stream, a browser, an app) with no bar and no dismiss gesture.
+ * Android keeps its navigation bar: hidden, its first swipe only reveals the bar, so Back takes two.
+ */
+export function immersiveRoute(options: { readonly hideHomeIndicator?: boolean } = {}) {
   return {
     presentation: "fullScreenModal",
     headerShown: false,
     gestureEnabled: false,
-    ...(options.hideSystemBars
-      ? { autoHideHomeIndicator: true, navigationBarHidden: true }
-      : undefined),
+    ...(options.hideHomeIndicator ? { autoHideHomeIndicator: true } : undefined),
   } satisfies AppScreenOptions;
 }

@@ -317,7 +317,6 @@ vi.mock("../../components/ui/List", () => ({
   ),
 }));
 vi.mock("./AssistantAvatar", () => ({ AssistantAvatar: () => null }));
-vi.mock("../../components/LaunchIconTransition", () => ({ LaunchIconTarget: Box }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({

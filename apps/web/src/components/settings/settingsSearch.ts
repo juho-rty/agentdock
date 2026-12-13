@@ -841,6 +841,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "run-assistant",
+    title: msg("Run the Assistant on this computer"),
+    to: "/settings/general",
+    scope: "environment-defaults",
+    searchTerms: [msg("assistant host computer machine delegate chief of staff briefing")],
+  },
+  {
     id: "keep-awake-while-agents-work",
     title: msg("Keep awake while agents work"),
     to: "/settings/maintenance",
