@@ -74,10 +74,17 @@ const ports = vi.hoisted(() => ({
   queuedByKey: {} as Record<string, ReadonlyArray<QueuedThreadMessage>>,
   routines: [] as Array<ScheduledTask>,
   hasAssistantRoot: true,
+  hasThreadDetail: true,
+  connectionsReady: true,
+  shellCachesRead: true,
+  deniedEnvironments: new Set<EnvironmentId>(),
+  delayedStatusReady: false,
+  delayedStatusListeners: new Set<() => void>(),
   keyboardVisible: false,
   tabBottomClearance: 114,
   tabRestingBottomClearance: 114,
   lastComposerBottomInset: null as number | null,
+  lastComposerConnectionState: null as string | null,
   lastStickyOffsetOpened: null as number | null,
   lastFeedKeyboardOffset: null as number | null,
   uuid: 0,
@@ -213,10 +220,13 @@ vi.mock("gt-react-native", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => {
-    const label = (atom as { label?: string } | null)?.label ?? "";
+    const rawLabel = (atom as { label?: unknown } | null)?.label;
+    const label = typeof rawLabel === "string" ? rawLabel : "";
     if (label === "quietThreadShells") return ports.shells;
     if (label === "queuedByKey") return ports.queuedByKey;
+    if (label === "shellCachesRead") return ports.shellCachesRead;
     if (label.startsWith("threadDetail:")) {
+      if (!ports.hasThreadDetail) return null;
       return {
         projection: {
           visibleTurnItems: ports.visibleTurnItems,
@@ -236,6 +246,9 @@ vi.mock("../../native/NativeScrollViewMarker", () => ({
 }));
 vi.mock("../../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span>LoadingIndicator</span>,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -368,6 +381,18 @@ vi.mock("react-native-keyboard-controller", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
+vi.mock("../../lib/useDelayedStatus", () => ({
+  useDelayedStatus: (_key: string, value: unknown) => {
+    const ready = useSyncExternalStore(
+      (listener) => {
+        ports.delayedStatusListeners.add(listener);
+        return () => ports.delayedStatusListeners.delete(listener);
+      },
+      () => ports.delayedStatusReady,
+    );
+    return ready ? value : null;
+  },
+}));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => `uuid-${++ports.uuid}` }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: vi.fn() }));
 vi.mock("../files/FileMarkdownPreview", () => ({ useMarkdownPreviewStyles: () => ({}) }));
@@ -386,6 +411,7 @@ vi.mock("../threads/PendingApprovalCard", () => ({
 vi.mock("../threads/ThreadComposer", () => ({
   ThreadComposer: (props: ThreadComposerProps) => {
     ports.lastComposerBottomInset = props.bottomInset ?? null;
+    ports.lastComposerConnectionState = props.connectionState;
     return (
       <div>
         <input
@@ -421,11 +447,14 @@ vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => ports.selectDetail,
 }));
 vi.mock("../../state/workspace", () => ({
+  useConnectionsReady: () => ports.connectionsReady,
   useWorkspaceEnvironments: () => ports.envs,
 }));
+vi.mock("../../state/shell", () => ({
+  shellCachesReadAtom: { label: "shellCachesRead" },
+}));
 vi.mock("../../state/session", () => ({
-  useEnvironmentsWithScope: (envs: Array<{ environmentId: EnvironmentId }>) =>
-    new Set(envs.map((env) => env.environmentId)),
+  useEnvironmentsDeniedScope: () => ports.deniedEnvironments,
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => ports.projects,
@@ -621,6 +650,14 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     ports.draft = { text: "", attachments: [] };
+    ports.envs = [
+      {
+        environmentId: "mac" as EnvironmentId,
+        environmentLabel: "Mac mini",
+        isEnabled: true,
+        connectionState: "connected",
+      },
+    ];
     ports.shells = [makeAssistantShell()];
     ports.visibleTurnItems = [];
     ports.subagents = [];
@@ -630,10 +667,16 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     ports.queuedByKey = {};
     ports.routines = [];
     ports.hasAssistantRoot = true;
+    ports.hasThreadDetail = true;
+    ports.connectionsReady = true;
+    ports.shellCachesRead = true;
+    ports.deniedEnvironments = new Set();
+    ports.delayedStatusReady = false;
     ports.keyboardVisible = false;
     ports.tabBottomClearance = 114;
     ports.tabRestingBottomClearance = 114;
     ports.lastComposerBottomInset = null;
+    ports.lastComposerConnectionState = null;
     ports.lastStickyOffsetOpened = null;
     ports.lastFeedKeyboardOffset = null;
     ports.selectDetail.mockReset();
@@ -884,5 +927,103 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(ports.lastComposerBottomInset).toBe(closedBottomInset);
     expect(ports.lastStickyOffsetOpened).toBe(closedStickyOffset);
     expect(ports.lastFeedKeyboardOffset).toBe(closedFeedOffset);
+  });
+
+  it("keeps cached messages and composer interactive while reconnecting without flashing Connecting", async () => {
+    ports.envs = [
+      {
+        environmentId: "mac" as EnvironmentId,
+        environmentLabel: "Mac mini",
+        isEnabled: true,
+        connectionState: "reconnecting",
+      },
+    ];
+    ports.visibleTurnItems = [
+      {
+        visibility: "visible",
+        item: {
+          type: "assistant_message",
+          id: "item:cached-1",
+          text: "Cached briefing from SQLite.",
+          streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+    ];
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    // Cached conversation stays mounted and no immediate Connecting/Reconnecting notice appears.
+    expect(container.textContent).toContain("Cached briefing from SQLite.");
+    expect(container.textContent).not.toContain("Connecting to your computer");
+    expect(container.textContent).not.toContain("Reconnecting to");
+    expect(ports.lastComposerConnectionState).toBe("reconnecting");
+
+    const sendButton = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    expect(sendButton).toBeTruthy();
+    expect(sendButton.disabled).toBe(false);
+
+    // Sending while reconnecting queues into the outbox immediately.
+    await act(async () => {
+      ports.draft = { text: "Queued while waking up", attachments: [] };
+      for (const listener of ports.draftListeners) listener();
+    });
+    await act(async () => {
+      sendButton.click();
+    });
+    expect(ports.enqueueOutbox).toHaveBeenCalledTimes(1);
+    expect(ports.enqueueOutbox.mock.calls[0]?.[0]).toMatchObject({
+      environmentId: EnvironmentId.make("mac"),
+      threadId: ThreadId.make("thread:assistant-main"),
+      text: "Queued while waking up",
+    });
+
+    // Only after the quiet delay passes does the reconnecting notice appear, still keeping chat visible.
+    await act(async () => {
+      ports.delayedStatusReady = true;
+      for (const listener of ports.delayedStatusListeners) listener();
+    });
+    expect(container.textContent).toContain("Cached briefing from SQLite.");
+    expect(container.textContent).toContain("Reconnecting to {environment}...");
+  });
+
+  it("does not flash the empty greeting while an existing cached Assistant thread is hydrating", async () => {
+    ports.hasThreadDetail = false;
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    expect(container.textContent).not.toContain("Delegate work, check mail");
+    expect(container.textContent).not.toContain("LoadingIndicator");
+
+    await act(async () => {
+      ports.delayedStatusReady = true;
+      for (const listener of ports.delayedStatusListeners) listener();
+    });
+    expect(container.textContent).toContain("LoadingIndicator");
+  });
+
+  it("excludes hosts that explicitly denied orchestration scopes", async () => {
+    ports.deniedEnvironments = new Set([EnvironmentId.make("mac")]);
+    ports.visibleTurnItems = [
+      {
+        visibility: "visible",
+        item: {
+          type: "assistant_message",
+          id: "item:denied-1",
+          text: "Should not appear when denied.",
+          streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+    ];
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    expect(container.textContent).not.toContain("Should not appear when denied.");
+    expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
   });
 });

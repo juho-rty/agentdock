@@ -27,6 +27,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { COMPOSER_BOTTOM_GUTTER, useComposerBottomInset } from "../../components/ComposerSurface";
 import { LaunchIconTarget } from "../../components/LaunchIconTransition";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -37,6 +38,7 @@ import { useBarOverlap } from "../../components/ui/useBarInset";
 import { useHardwareBack } from "../../lib/backHandler";
 import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/time";
+import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadComposer } from "../threads/ThreadComposer";
@@ -52,6 +54,8 @@ type Model = ReturnType<typeof usePersistentAssistant>;
 const FEED_END_GAP = 12;
 /** Compact composer pill height before its first layout measurement arrives. */
 const ESTIMATED_COMPOSER_PILL_HEIGHT = 56;
+/** Local SQLite thread cache reads finish well within this, avoiding a spinner flash. */
+const HYDRATION_SPINNER_DELAY_MS = 400;
 
 export function AssistantWorkspaceScreen() {
   return <Assistant workspace />;
@@ -379,6 +383,12 @@ function AssistantChatPane({
     (state.visibleTurnItems.length > 0 ||
       state.activeQueuedMessages.length > 0 ||
       state.activeThreadBusy);
+  const showHydratingIndicator =
+    useDelayedStatus(
+      `assistant:hydrating:${state.activeThreadId ?? "none"}`,
+      state.isHydratingActiveThread ? "loading" : null,
+      HYDRATION_SPINNER_DELAY_MS,
+    ) !== null;
   const activeApproval = state.pendingApprovals[0] ?? null;
   const activeQuestion = state.pendingUserInputs[0] ?? null;
 
@@ -424,6 +434,28 @@ function AssistantChatPane({
             onOpenThread={state.openThread}
             onRespondChildApproval={state.respondToChildApproval}
           />
+        ) : state.isHydratingActiveThread ? (
+          <Animated.View
+            className="flex-1 items-center justify-center gap-2 px-8"
+            style={emptyStateBottomStyle}
+          >
+            {showHydratingIndicator ? (
+              state.hostConnectionState === "offline" ||
+              state.hostConnectionState === "error" ||
+              state.hostConnectionState === "unsupported" ? (
+                <>
+                  <Text className="text-center text-base font-t3-semibold text-foreground">
+                    {gt("Messages not cached")}
+                  </Text>
+                  <Text className="text-center text-sm text-foreground-muted">
+                    {gt("Reconnect this environment to load the conversation.")}
+                  </Text>
+                </>
+              ) : (
+                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+              )
+            ) : null}
+          </Animated.View>
         ) : (
           <Animated.View
             className="flex-1 items-center justify-center gap-5 px-8"
@@ -442,7 +474,7 @@ function AssistantChatPane({
                   {state.about}
                 </Text>
               </View>
-            ) : state.canOperate ? (
+            ) : state.canSend ? (
               <View className="flex-row flex-wrap justify-center gap-2">
                 <QuickChip
                   icon="sun.max"
@@ -509,16 +541,18 @@ function AssistantChatPane({
               environmentId={state.environmentId}
               environmentLabel={null}
               serverConfig={state.config}
-              connectionState="connected"
-              canOperateThread={state.canOperate}
+              connectionState={state.hostConnectionState}
+              canOperateThread={state.canSend}
               placeholder={activeApproval ? gt("Reply to revise or decline…") : gt("Ask Assistant")}
               bottomInset={bottomInset}
-              interactionLocked={!state.canOperate}
+              interactionLocked={!state.canSend}
               hasCompactableConversation={false}
               queueCount={state.activeQueuedMessages.length}
               activeThreadBusy={state.activeThreadBusy}
               redirectsApproval={activeApproval !== null}
-              canStopThread={state.activeThreadBusy && state.activeThreadRef !== null}
+              canStopThread={
+                state.canOperate && state.activeThreadBusy && state.activeThreadRef !== null
+              }
               projectCwd={null}
               followUpBehavior={activeApproval !== null ? "steer" : "queue"}
               canSteerActiveTurn={activeApproval !== null}

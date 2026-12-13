@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -14,6 +15,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
   MessageId,
+  type ProjectId,
   ProviderDriverKind,
   ThreadId,
   type OrchestrationV2RunStatus,
@@ -29,6 +31,7 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -39,12 +42,14 @@ import { assistantClaude } from "../../lib/assistantClaude";
 import { handoffRuntimeMode } from "../../lib/assistantHandoff";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { uuidv4 } from "../../lib/uuid";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentsWithScope } from "../../state/session";
+import { useEnvironmentsDeniedScope } from "../../state/session";
+import { shellCachesReadAtom } from "../../state/shell";
 import { enqueueThreadOutboxMessage, threadOutboxManager } from "../../state/thread-outbox";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
@@ -65,7 +70,7 @@ import {
   setComposerDraftText,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
-import { useWorkspaceEnvironments } from "../../state/workspace";
+import { useConnectionsReady, useWorkspaceEnvironments } from "../../state/workspace";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import type { AssistantSubagent } from "./AssistantTaskCard";
 import type { AssistantTaskEntry } from "./AssistantTasksView";
@@ -83,6 +88,10 @@ const EMPTY_CHILD_APPROVALS_ATOM = Atom.make<ReadonlyArray<ChildThreadApproval>>
 const EMPTY_QUEUED: ReadonlyArray<QueuedThreadMessage> = [];
 
 const preferredHostEnv = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT;
+
+// Brief reconnects after launch or app resume usually finish within this window, so cached
+// Assistant conversations stay uninterrupted without flashing a reconnecting notice.
+const QUIET_STATUS_DELAY_MS = 2_500;
 
 function isRunActiveStatus(status: OrchestrationV2RunStatus | null | undefined): boolean {
   return (
@@ -143,26 +152,63 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   useEffect(() => () => clearComposerDraft(draftKey), [draftKey]);
 
   const environments = useWorkspaceEnvironments();
-  const connected = useMemo(
-    () => environments.filter((env) => env.isEnabled && env.connectionState === "connected"),
+  const connectionsReady = useConnectionsReady();
+  const shellCachesRead = useAtomValue(shellCachesReadAtom);
+  const enabledEnvironments = useMemo(
+    () => environments.filter((env) => env.isEnabled),
     [environments],
   );
-  const readable = useEnvironmentsWithScope(connected, AuthOrchestrationReadScope);
-  const writable = useEnvironmentsWithScope(connected, AuthOrchestrationOperateScope);
+  // Keep cached hosts active while reconnecting or waiting for `/session`; only drop a host
+  // once the server explicitly denies read or operate permission.
+  const readDenied = useEnvironmentsDeniedScope(enabledEnvironments, AuthOrchestrationReadScope);
+  const operateDenied = useEnvironmentsDeniedScope(
+    enabledEnvironments,
+    AuthOrchestrationOperateScope,
+  );
   const configs = useServerConfigs();
   const projects = useProjects();
   const allShells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
 
-  // Computers that support the persistent server-side Assistant (assistantWorkspaceRoot + Claude).
+  // Computers whose cached or live config supports the persistent server-side Assistant
+  // (or that already hold a cached Assistant workspace).
   const hosts = useMemo(
     () =>
-      connected.filter((env) => {
-        if (!readable.has(env.environmentId) || !writable.has(env.environmentId)) return false;
+      enabledEnvironments.filter((env) => {
+        if (readDenied.has(env.environmentId) || operateDenied.has(env.environmentId)) {
+          return false;
+        }
         const config = configs.get(env.environmentId);
-        return Boolean(config?.assistantWorkspaceRoot && assistantClaude(config));
+        if (config?.assistantWorkspaceRoot && assistantClaude(config)) return true;
+        return projects.some(
+          (project) =>
+            project.environmentId === env.environmentId &&
+            project.isAssistant === true &&
+            project.archivedAt == null,
+        );
       }),
-    [connected, readable, writable, configs],
+    [enabledEnvironments, readDenied, operateDenied, configs, projects],
   );
+
+  // Track each host's most recent Assistant thread so default selection stays pinned to the
+  // computer the user chats with instead of hopping when another machine reconnects first.
+  const latestAssistantActivityByHost = useMemo(() => {
+    const assistantProjectIds = new Map<EnvironmentId, ProjectId>();
+    for (const project of projects) {
+      if (project.isAssistant === true && project.archivedAt == null) {
+        assistantProjectIds.set(project.environmentId, project.id);
+      }
+    }
+    const latest = new Map<EnvironmentId, string>();
+    for (const shell of allShells) {
+      if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
+      if (assistantProjectIds.get(shell.environmentId) !== shell.projectId) continue;
+      const previous = latest.get(shell.environmentId);
+      if (!previous || shell.updatedAt.localeCompare(previous) > 0) {
+        latest.set(shell.environmentId, shell.updatedAt);
+      }
+    }
+    return latest;
+  }, [projects, allShells]);
 
   const selectedHost = useMemo(() => {
     if (pickedHostId) {
@@ -175,12 +221,27 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       );
       if (preferred) return preferred;
     }
-    return hosts[0] ?? null;
-  }, [hosts, pickedHostId]);
+    if (hosts.length <= 1) return hosts[0] ?? null;
+    return (
+      [...hosts].sort((a, b) => {
+        const aTime = latestAssistantActivityByHost.get(a.environmentId) ?? "";
+        const bTime = latestAssistantActivityByHost.get(b.environmentId) ?? "";
+        if (aTime !== bTime) return bTime.localeCompare(aTime);
+        const aConnected = a.connectionState === "connected" ? 1 : 0;
+        const bConnected = b.connectionState === "connected" ? 1 : 0;
+        return bConnected - aConnected;
+      })[0] ?? null
+    );
+  }, [hosts, pickedHostId, latestAssistantActivityByHost]);
 
   const environmentId = selectedHost?.environmentId ?? null;
+  const hostConnectionState: EnvironmentConnectionPhase =
+    selectedHost?.connectionState ?? "available";
+  const isHostConnected = hostConnectionState === "connected";
   const config = environmentId ? (configs.get(environmentId) ?? null) : null;
   const assistantModel = assistantClaude(config);
+  const canSend = Boolean(environmentId && assistantModel && hostConnectionState !== "unsupported");
+  const canOperate = Boolean(canSend && isHostConnected);
 
   const assistantProject = useMemo(
     () =>
@@ -227,8 +288,8 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     [environmentId, activeThreadId],
   );
 
-  // Mount the live projection subscription for the active Assistant thread.
-  useEnvironmentThread(environmentId, activeThreadId);
+  // Mount the cached + live projection subscription for the active Assistant thread.
+  const threadState = useEnvironmentThread(environmentId, activeThreadId);
 
   const threadDetail = useAtomValue(
     activeThreadRef ? environmentThreadDetails.threadAtom(activeThreadRef) : EMPTY_THREAD_ATOM,
@@ -248,6 +309,12 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     : EMPTY_QUEUED;
 
   const projection = threadDetail?.projection ?? null;
+  const isHydratingActiveThread =
+    activeThreadId !== null &&
+    threadDetail === null &&
+    activeQueuedMessages.length === 0 &&
+    threadState?.status !== "deleted" &&
+    (threadState ? Option.isNone(threadState.error) : true);
   const visibleTurnItems = projection?.visibleTurnItems ?? [];
   const subagents = projection?.subagents ?? [];
   const pendingApprovals = pendingRequests?.approvals ?? [];
@@ -470,7 +537,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   }
 
   async function sendText(rawText: string, fromComposer = false): Promise<MessageId | null> {
-    if (!environmentId || !assistantModel) {
+    if (!environmentId || !assistantModel || hostConnectionState === "unsupported") {
       setError(gt("Connect a computer with the latest AgentDock and Claude."));
       return null;
     }
@@ -761,27 +828,55 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     }
   }
 
-  const reconnecting =
-    !environmentId &&
-    environments.some(
-      (env) =>
-        env.isEnabled &&
-        (env.connectionState === "available" ||
-          env.connectionState === "connecting" ||
-          env.connectionState === "reconnecting"),
-    );
+  const hasConnectingEnabledHost = enabledEnvironments.some(
+    (env) =>
+      env.connectionState === "available" ||
+      env.connectionState === "connecting" ||
+      env.connectionState === "reconnecting",
+  );
 
   const hasOlderConnectedServer =
     !environmentId &&
-    connected.some((env) => !configs.get(env.environmentId)?.assistantWorkspaceRoot);
+    enabledEnvironments.some(
+      (env) =>
+        env.connectionState === "connected" &&
+        !configs.get(env.environmentId)?.assistantWorkspaceRoot,
+    );
 
-  const statusNotice = reconnecting
-    ? gt("Connecting to your computer…")
-    : !environmentId
-      ? hasOlderConnectedServer
-        ? gt("Update AgentDock on your Mac to enable the always-on Assistant.")
-        : gt("Connect a computer with AgentDock and Claude to use Assistant.")
-      : null;
+  let immediateStatusNotice: string | null = null;
+  let transientStatusNotice: string | null = null;
+  if (selectedHost) {
+    if (selectedHost.connectionState === "offline") {
+      immediateStatusNotice = gt("You are offline");
+    } else if (selectedHost.connectionState === "unsupported") {
+      immediateStatusNotice = gt("Client not supported");
+    } else if (selectedHost.connectionState === "error") {
+      transientStatusNotice = gt("{environment} is unavailable", {
+        environment: selectedHost.environmentLabel,
+      });
+    } else if (
+      selectedHost.connectionState === "available" ||
+      selectedHost.connectionState === "connecting" ||
+      selectedHost.connectionState === "reconnecting"
+    ) {
+      transientStatusNotice = gt("Reconnecting to {environment}...", {
+        environment: selectedHost.environmentLabel,
+      });
+    }
+  } else if (!connectionsReady || !shellCachesRead || hasConnectingEnabledHost) {
+    transientStatusNotice = gt("Connecting to your computer…");
+  } else if (hasOlderConnectedServer) {
+    immediateStatusNotice = gt("Update AgentDock on your Mac to enable the always-on Assistant.");
+  } else {
+    immediateStatusNotice = gt("Connect a computer with AgentDock and Claude to use Assistant.");
+  }
+
+  const delayedStatusNotice = useDelayedStatus(
+    "assistant:status",
+    transientStatusNotice,
+    QUIET_STATUS_DELAY_MS,
+  );
+  const statusNotice = immediateStatusNotice ?? delayedStatusNotice;
 
   return {
     view,
@@ -793,13 +888,16 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       setSelectedThreadId(undefined);
     },
     environmentId,
+    hostConnectionState,
     config,
-    canOperate: Boolean(environmentId && assistantModel),
+    canSend,
+    canOperate,
     assistantThreads,
     activeThreadId,
     activeThreadRef,
     activeThreadShell,
     activeThreadBusy,
+    isHydratingActiveThread,
     visibleTurnItems,
     subagents,
     pendingApprovals,

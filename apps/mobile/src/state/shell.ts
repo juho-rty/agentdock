@@ -13,6 +13,7 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { serverEnvironment } from "./server";
 
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
 export const environmentSnapshotAtom = createEnvironmentSnapshotAtom(environmentShell.stateAtom);
@@ -31,6 +32,10 @@ const shellCacheRead = (state: EnvironmentShellState) => state !== EMPTY_SHELL_S
 const shellCacheReadAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => shellCacheRead(get(environmentShell.stateValueAtom(environmentId)))),
 );
+// Boolean wrapper so later live config deltas do not re-trigger splash-cache readers.
+const serverConfigWarmedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => get(serverEnvironment.configValueAtom(environmentId)) !== null),
+);
 
 /**
  * True once every enabled environment has read its cached shell. A list that paints before
@@ -42,6 +47,9 @@ export const shellCachesReadAtom = Atom.make((get) => {
   // Reads every environment, so each one loads its cache now and not after the one before it.
   let allRead = true;
   for (const environmentId of enabledEnvironmentIds(catalog)) {
+    // Hydrate cached server configs in parallel with shells so Assistant hosts and project flags
+    // (assistant/chat/scratch) are ready on the very first frame after the splash screen.
+    get(serverConfigWarmedAtom(environmentId));
     if (!get(shellCacheReadAtom(environmentId))) allRead = false;
   }
   return allRead;

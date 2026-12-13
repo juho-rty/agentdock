@@ -21,19 +21,24 @@ vi.mock("@effect/atom-react", async () => {
   };
 });
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
-vi.mock("@t3tools/client-runtime/state/session", () => ({
-  createEnvironmentSessionAtoms: () => ({
-    sessionStateAtom: Atom.family((_id: EnvironmentId) =>
-      Atom.make(AsyncResult.initial<AuthSessionState, Error>()).pipe(Atom.keepAlive),
-    ),
-  }),
-}));
+vi.mock("@t3tools/client-runtime/state/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/client-runtime/state/session")>();
+  return {
+    ...actual,
+    createEnvironmentSessionAtoms: () => ({
+      sessionStateAtom: Atom.family((_id: EnvironmentId) =>
+        Atom.make(AsyncResult.initial<AuthSessionState, Error>()).pipe(Atom.keepAlive),
+      ),
+    }),
+  };
+});
 
 import { appAtomRegistry } from "./atom-registry";
 import {
   environmentSession,
   readEnvironmentScope,
   useEnvironmentScope,
+  useEnvironmentsDeniedScope,
   useEnvironmentsWithScope,
 } from "./session";
 
@@ -134,4 +139,27 @@ it("limits provider accounts to environments granting provider management", () =
     AsyncResult.success({ ...session(true), scopes: [AuthProvidersManageScope], permissions: [] }),
   );
   expect(permitted()).toEqual(new Set([primary]));
+});
+
+it("only marks environments as denied after the host answers without the scope", () => {
+  const environments = [{ environmentId: primary }, { environmentId: secondary }];
+  const denied = () => useEnvironmentsDeniedScope(environments, AuthOrchestrationOperateScope);
+
+  // primary has grant, secondary is still initial/pending -> neither denied.
+  expect(denied()).toEqual(new Set());
+
+  // Transient network failure is not a denial.
+  appAtomRegistry.set(
+    source(secondary),
+    AsyncResult.failure(Cause.fail(new Error("Network timeout"))),
+  );
+  expect(denied()).toEqual(new Set());
+
+  // Explicit answer lacking the scope denies only that environment.
+  appAtomRegistry.set(source(secondary), AsyncResult.success(session(false)));
+  expect(denied()).toEqual(new Set([secondary]));
+
+  // Granting the scope clears the denial.
+  appAtomRegistry.set(source(secondary), AsyncResult.success(session(true)));
+  expect(denied()).toEqual(new Set());
 });

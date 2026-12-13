@@ -83,6 +83,30 @@ export function useEnvironmentsWithScope(
   return useAtomValue(permittedEnvironments);
 }
 
+/**
+ * Unlike `!useEnvironmentsWithScope`, omits environments whose session lookup is still pending
+ * or offline, returning only hosts that explicitly answered without the scope (or rejected auth).
+ */
+export function useEnvironmentsDeniedScope(
+  environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+  scope: AuthEnvironmentScope,
+): ReadonlySet<EnvironmentId> {
+  const deniedEnvironments = useMemo(
+    () =>
+      Atom.make((get) => {
+        const denied = new Set<EnvironmentId>();
+        for (const { environmentId } of environments) {
+          if (sessionDeniesScope(get(environmentSession.sessionStateAtom(environmentId)), scope)) {
+            denied.add(environmentId);
+          }
+        }
+        return denied;
+      }),
+    [environments, scope],
+  );
+  return useAtomValue(deniedEnvironments);
+}
+
 export function readEnvironmentScope(
   environmentId: EnvironmentId,
   scope: AuthEnvironmentScope,
