@@ -21,6 +21,8 @@ import { useHardwareBack } from "../../lib/backHandler";
 import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import { LaunchIconTarget } from "../../components/LaunchIconTransition";
+import { AssistantAvatar } from "./AssistantAvatar";
 import { AssistantConversation } from "./AssistantConversation";
 import { removeAssistantConversation } from "./assistantHistory";
 import { useAssistantConversation } from "./useAssistantConversation";
@@ -79,11 +81,27 @@ function Assistant({
       ]
     : [];
   const header = { title: main ? gt("Assistant") : gt("Assistant history"), actions };
+  // The bar carries the Assistant's icon, where the launch icon lands when the app opens here.
+  const titleContent = main ? (
+    <View className="flex-row items-center gap-2" accessible accessibilityRole="header">
+      <LaunchIconTarget kind="icon">
+        <AssistantAvatar size={26} />
+      </LaunchIconTarget>
+      <Text
+        className="font-t3-bold text-foreground"
+        style={{ fontSize: 19, letterSpacing: -0.4 }}
+        maxFontSizeMultiplier={1.4}
+      >
+        {gt("Assistant")}
+      </Text>
+    </View>
+  ) : undefined;
   return (
     <View className={workspace ? "flex-1 bg-thread-canvas" : "flex-1 bg-sheet"} collapsable={false}>
       {workspace ? (
         <AppBar
           {...header}
+          {...(titleContent ? { titleContent } : {})}
           optionsVersion={[pane, busy, history.ready]}
           {...(!main
             ? {
@@ -184,6 +202,9 @@ function AssistantMain({
             open={state.open}
             start={() => void state.start()}
             edit={state.edit}
+            choose={state.choose}
+            choices={state.choices}
+            computerLabels={state.computerLabels}
             startDisabled={state.startDisabled}
           />
         ) : !history.ready ? (
@@ -192,7 +213,12 @@ function AssistantMain({
           </View>
         ) : (
           <View className="flex-1 items-center justify-center gap-4">
-            <Text className="text-center text-xl font-t3-semibold">{gt("How can I help?")}</Text>
+            <View className="items-center gap-1 px-6">
+              <Text className="text-center text-2xl font-t3-semibold">{greeting(gt)}</Text>
+              <Text className="text-center text-base text-foreground-muted">
+                {gt("How can I help?")}
+              </Text>
+            </View>
             {state.about ? (
               <View className="max-w-full flex-row items-center gap-1.5 px-6">
                 <SymbolView name="text.bubble" size={14} tintColorClassName="accent-icon-muted" />
@@ -264,6 +290,13 @@ function AssistantMain({
       ) : null}
     </>
   );
+}
+
+function greeting(gt: ReturnType<typeof useGT>) {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return gt("Good morning", { $context: "Assistant greeting" });
+  if (hour >= 12 && hour < 18) return gt("Good afternoon", { $context: "Assistant greeting" });
+  return gt("Good evening", { $context: "Assistant greeting" });
 }
 
 function History({ state }: { readonly state: Model }) {

@@ -167,6 +167,7 @@ export function AppBar(props: AppBarProps) {
             !(props.guardBack && props.onBack),
           ...(props.guardBack ? { gestureEnabled: false } : undefined),
           title: props.title,
+          ...(props.titleContent ? { headerTitle: () => props.titleContent } : undefined),
           unstable_headerSubtitle: props.subtitle || undefined,
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }

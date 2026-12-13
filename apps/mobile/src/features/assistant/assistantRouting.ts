@@ -31,22 +31,32 @@ type Project = {
   readonly title: string;
 };
 
+/**
+ * The project a request names, or the one its sources come from. A title found on several
+ * computers resolves to the copy on `preferred`, or else the first listed.
+ */
 export function chooseAgentProject<T extends Project>(
   projects: readonly T[],
   text: string,
   sources: readonly AssistantSource[],
+  preferred?: EnvironmentId,
 ): T | null {
   const normalized = normalize(text);
-  const named = projects.filter(
+  const matches = projects.filter(
     (project) =>
       normalize(project.title).length >= 2 && normalized.includes(normalize(project.title)),
   );
+  // "AgentDock" names AgentDock, not also a project called "Agent".
+  const longest = Math.max(0, ...matches.map((p) => normalize(p.title).length));
+  const named = matches.filter((p) => normalize(p.title).length === longest);
   const available = named.length > 0 ? named : projects;
   if (named.length === 1) return named[0]!;
   const referenced = available.filter((p) =>
     sources.some((s) => s.environmentId === p.environmentId && s.projectId === p.id),
   );
-  return referenced.length === 1 ? referenced[0]! : null;
+  if (referenced.length === 1) return referenced[0]!;
+  if (new Set(named.map((p) => normalize(p.title))).size !== 1) return null;
+  return named.find((p) => p.environmentId === preferred) ?? named[0]!;
 }
 
 /** Search mounts older matches into the visible catalog. Do not synthesize

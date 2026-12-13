@@ -260,6 +260,8 @@ const agentDockScheme =
       : ["agentdock", "t3code"];
 // Full-bleed and opaque: iOS masks the icon itself, so the macOS tile's margin would shrink it.
 const agentDockIcon = fromRepoRoot("assets/agentdock/agentdock-ios-1024.png");
+// The splash draws the icon already rounded; the launch transition flies this same image.
+const agentDockSplashIcon = fromRepoRoot("assets/agentdock/agentdock-icon-rounded-1024.png");
 
 const config: ExpoConfig = {
   name: isIosPersonalTeamBuild ? agentDockAppName : variant.appName,
@@ -470,12 +472,12 @@ const config: ExpoConfig = {
     [
       "expo-splash-screen",
       {
-        image: isIosPersonalTeamBuild ? agentDockIcon : variant.assets.splashIcon,
+        image: isIosPersonalTeamBuild ? agentDockSplashIcon : variant.assets.splashIcon,
         resizeMode: "contain",
         backgroundColor: "#ffffff",
         imageWidth: 220,
         dark: {
-          image: isIosPersonalTeamBuild ? agentDockIcon : variant.assets.splashIcon,
+          image: isIosPersonalTeamBuild ? agentDockSplashIcon : variant.assets.splashIcon,
           backgroundColor: "#0a0a0a",
         },
         android: {

@@ -5318,11 +5318,16 @@
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool-Aufrufe im Chat",
   "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
-  "c990a83a1e5ec441": "Als Agentenaufgabe starten?",
-  "20c98ca3ce8539d9": "Als separaten Chat starten?",
   "c2d572880c45b4d9": "Ich habe keine Unterhaltung zu „{topic}“ gefunden.",
   "679f09140a6158a0": "Ich habe keine aktuellen Unterhaltungen gefunden.",
   "5c7d898be47a5231": "Deine Unterhaltungen konnten nicht gelesen werden. Versuche es erneut.",
   "f0e582a3ba4a858f": "Verbindung mit {computer} wird hergestellt …",
-  "328eb3817533afdf": "{computer} ist offline. Versuche es erneut, wenn die Verbindung wieder besteht."
+  "328eb3817533afdf": "{computer} ist offline. Versuche es erneut, wenn die Verbindung wieder besteht.",
+  "a8611e6c46a8c32a": "Chat",
+  "265b4a53224e3c93": "An einen Agenten übergeben?",
+  "e3d991661ecea424": "In einem separaten Chat fortfahren?",
+  "3d4cd3abd8364da5": "Startort: {place} auf {computer}",
+  "6e353424a85393a0": "Guten Morgen",
+  "ddfa8dd7624e9e0a": "Guten Tag",
+  "7027ce3428e93782": "Guten Abend"
 }

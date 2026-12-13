@@ -43,6 +43,8 @@ import { useWorkspaceCompose } from "./useWorkspaceCompose";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
+// The Assistant is AgentDock's own helper, so its tab carries the AgentDock mark.
+const ASSISTANT_ICON = require("../../../../assets/icons/agentdock-mark.png");
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -248,7 +250,9 @@ export function WorkspaceNativeTabs(props: {
                       ? { type: "templateSource", templateSource: PULL_REQUEST_ICON }
                       : tab === "issues"
                         ? { type: "templateSource", templateSource: ISSUE_ICON }
-                        : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                        : tab === "assistant"
+                          ? { type: "templateSource", templateSource: ASSISTANT_ICON }
+                          : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
                   selectedIcon:
                     !settings && tab === "threads"
                       ? { type: "sfSymbol", name: "text.bubble.fill" }

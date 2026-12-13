@@ -5312,11 +5312,16 @@
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Appels d’outils dans la discussion",
   "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
-  "c990a83a1e5ec441": "Lancer ceci comme tâche de l’agent ?",
-  "20c98ca3ce8539d9": "Lancer ceci dans une discussion séparée ?",
   "c2d572880c45b4d9": "Je n’ai trouvé aucune conversation sur « {topic} ».",
   "679f09140a6158a0": "Je n’ai trouvé aucune conversation récente.",
   "5c7d898be47a5231": "Impossible de lire vos conversations. Réessayez.",
   "f0e582a3ba4a858f": "Connexion à {computer}…",
-  "328eb3817533afdf": "{computer} est hors ligne. Réessayez quand il sera reconnecté."
+  "328eb3817533afdf": "{computer} est hors ligne. Réessayez quand il sera reconnecté.",
+  "a8611e6c46a8c32a": "Discussion",
+  "265b4a53224e3c93": "Confier ceci à un agent ?",
+  "e3d991661ecea424": "Continuer dans une discussion séparée ?",
+  "3d4cd3abd8364da5": "Où commencer : {place} sur {computer}",
+  "6e353424a85393a0": "Bonjour",
+  "ddfa8dd7624e9e0a": "Bon après-midi",
+  "7027ce3428e93782": "Bonsoir"
 }

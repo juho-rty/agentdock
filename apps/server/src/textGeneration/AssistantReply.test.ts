@@ -152,3 +152,34 @@ it.effect("allows an attachment-only reply but never lets the file initiate a ha
     expect(error.message).not.toContain("private filename");
   }),
 );
+
+it.effect("keeps a suggested project only for an agent proposal that names a listed project", () =>
+  Effect.gen(function* () {
+    const projects = [{ id: "p1", title: "AgentDock", computer: "MacBook", recent: [] }];
+    const run = (reply: AssistantReply, listed = projects) =>
+      handler({}, (forwarded) => {
+        expect(forwarded.projects).toEqual(listed);
+        return Effect.succeed(reply);
+      })({ ...input, projects: listed });
+    expect(yield* run({ action: "agent", answer: "", subject: "", project: "p1" })).toEqual({
+      action: "agent",
+      answer: "",
+      subject: "",
+      project: "p1",
+    });
+    expect(
+      yield* run({ action: "agent_search", answer: "", subject: "Aurora", project: " p1 " }),
+    ).toMatchObject({ action: "agent_search", project: "p1" });
+    for (const reply of [
+      { action: "agent", answer: "", subject: "", project: "p9" },
+      { action: "agent", answer: "", subject: "", project: "" },
+      { action: "chat", answer: "", subject: "", project: "p1" },
+      { action: "answer", answer: "OK", subject: "", project: "p1" },
+    ] as const) {
+      expect(yield* run(reply)).not.toHaveProperty("project");
+    }
+    expect(
+      yield* run({ action: "agent", answer: "", subject: "", project: "p1" }, []),
+    ).not.toHaveProperty("project");
+  }),
+);

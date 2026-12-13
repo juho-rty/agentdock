@@ -5318,11 +5318,16 @@
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Verktygsanrop i chatten",
   "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "c990a83a1e5ec441": "Starta detta som en agentuppgift?",
-  "20c98ca3ce8539d9": "Starta detta som en separat chatt?",
   "c2d572880c45b4d9": "Jag hittade ingen konversation om ”{topic}”.",
   "679f09140a6158a0": "Jag hittade inga konversationer från den senaste tiden.",
   "5c7d898be47a5231": "Det gick inte att läsa dina konversationer. Försök igen.",
   "f0e582a3ba4a858f": "Ansluter till {computer} …",
-  "328eb3817533afdf": "{computer} är offline. Försök igen när den är ansluten igen."
+  "328eb3817533afdf": "{computer} är offline. Försök igen när den är ansluten igen.",
+  "a8611e6c46a8c32a": "Chatt",
+  "265b4a53224e3c93": "Lämna över detta till en agent?",
+  "e3d991661ecea424": "Fortsätta i en separat chatt?",
+  "3d4cd3abd8364da5": "Var det startar: {place} på {computer}",
+  "6e353424a85393a0": "God morgon",
+  "ddfa8dd7624e9e0a": "God eftermiddag",
+  "7027ce3428e93782": "God kväll"
 }

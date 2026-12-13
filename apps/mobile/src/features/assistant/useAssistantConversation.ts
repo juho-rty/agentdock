@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
-import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import { type AssistantRequest, EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { uuidv4 } from "../../lib/uuid";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
@@ -25,6 +25,7 @@ import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import { assistantClaude } from "../../lib/assistantClaude";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { resolveThreadFeedSubmissionAnchor } from "../threads/thread-feed-scroll-position";
 import { type AssistantExcerpt, modelSources, transferNotes } from "./assistantContext";
 import {
   promptHistory,
@@ -33,7 +34,12 @@ import {
   type AssistantTurn,
 } from "./assistantHistory";
 import { chooseAgentProject, suggestSources, type AssistantSource } from "./assistantRouting";
-import { destinationKey, useAssistantCatalog, type Destination } from "./useAssistantCatalog";
+import {
+  destinationKey,
+  useAssistantCatalog,
+  type AssistantProjectChoice,
+  type Destination,
+} from "./useAssistantCatalog";
 import { useAssistantDelivery, type Host } from "./useAssistantDelivery";
 
 type Pane = "main" | "history";
@@ -44,19 +50,40 @@ export type Proposal = {
   readonly destination: Destination;
 };
 
+/**
+ * Where a proposal starts: the project Claude suggested, else one the request names or its
+ * sources come from, on any computer; else this computer's Chat or Scratch.
+ */
 export function chooseDestination(
   targets: readonly Destination[],
   request: string,
   sources: readonly AssistantSource[],
   host: EnvironmentId,
+  suggested: Destination | null = null,
 ) {
-  const local = targets.filter((target) => target.environmentId === host);
-  const chat = local.find((target) => target.kind === "chat");
-  if (chat) return chat;
-  const scratch = local.find((target) => target.kind === "scratch");
-  const projects = local.flatMap((d) => (d.kind === "project" && d.project ? [d.project] : []));
-  const project = chooseAgentProject(projects, request, sources);
-  return local.find((d) => d.project && d.project === project) ?? scratch ?? null;
+  if (suggested && targets.some((t) => destinationKey(t) === destinationKey(suggested)))
+    return suggested;
+  const chat = targets.filter((target) => target.kind === "chat");
+  if (chat.length) return chat.find((target) => target.environmentId === host) ?? chat[0]!;
+  const projects = targets.flatMap((d) => (d.kind === "project" && d.project ? [d.project] : []));
+  const project = chooseAgentProject(projects, request, sources, host);
+  const scratch = targets.filter((target) => target.kind === "scratch");
+  return (
+    targets.find((d) => d.project && d.project === project) ??
+    scratch.find((target) => target.environmentId === host) ??
+    scratch[0] ??
+    null
+  );
+}
+
+/** The request's project list, keyed by position so a reply can only name one of them. */
+export function listedProjects(choices: readonly AssistantProjectChoice[]) {
+  return choices.map((choice, index) => ({
+    id: "p" + (index + 1),
+    title: choice.title.slice(0, 200),
+    computer: choice.computer.slice(0, 80),
+    recent: choice.recent.map((title) => title.slice(0, 200)),
+  })) satisfies NonNullable<AssistantRequest["projects"]>;
 }
 
 type Draft = ReturnType<typeof getComposerDraftSnapshot>;
@@ -126,6 +153,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   const [planning, setPlanning] = useState<{
     readonly intent: AssistantIntent;
     readonly submission: Submission;
+    readonly suggested: Destination | null;
   } | null>(null);
   const history = useAssistantHistory();
   const active =
@@ -218,6 +246,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   function restore(submission: Submission, error: string | null) {
     setPending(null);
     setPlanning(null);
+    setAnchorId((current) => (current === submission.id ? null : current));
     sentFiles.current = [];
     if (error) delivery.setError(error);
     const { text, attachments, context } = submission.draft;
@@ -252,13 +281,27 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     setInitialSource(null);
     setPending(null);
   }
-  function propose(mode: Handoff, excerpts: readonly AssistantExcerpt[], submission: Submission) {
+  // Recently active projects first, so a name found on several computers picks the current one.
+  function options(mode: Handoff) {
+    const order = new Map(
+      data.projectChoices.map((choice, index) => [destinationKey(choice.destination), index]),
+    );
+    const rank = (d: Destination) => order.get(destinationKey(d)) ?? order.size;
+    return destinations(data.destinations, mode).sort((a, b) => rank(a) - rank(b));
+  }
+  function propose(
+    mode: Handoff,
+    excerpts: readonly AssistantExcerpt[],
+    submission: Submission,
+    suggested: Destination | null,
+  ) {
     const destination = computer
       ? chooseDestination(
-          destinations(data.destinations, mode),
+          options(mode),
           submission.request,
           excerpts.map((e) => e.source),
           computer.environmentId,
+          mode === "agent" ? suggested : null,
         )
       : null;
     if (!destination) return restore(submission, unavailable);
@@ -272,14 +315,19 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   }
   async function ask(excerpts: readonly AssistantExcerpt[], submission: Submission) {
     if (!host) return restore(submission, unavailable);
+    // Only a server that reads the project list gets one.
+    const choices = config?.assistantProjects ? data.projectChoices : [];
     const reply = await delivery.ask(
       host,
       submission.request,
       prior,
       excerpts,
       submission.draft.attachments,
+      listedProjects(choices),
     );
     if (!reply) return restore(submission, null);
+    const index = reply.project?.startsWith("p") ? Number(reply.project.slice(1)) - 1 : -1;
+    const suggested = choices[index]?.destination ?? null;
     if (reply.action === "answer" && reply.answer.trim()) {
       save(submission, excerpts, reply.answer.trim());
       return;
@@ -290,22 +338,23 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     if (!delivery.focused()) return restore(submission, null);
     if (intent.recall && !excerpts.length) {
       setPending((current) => current && { ...current, searching: true });
-      setPlanning({ intent, submission });
+      setPlanning({ intent, submission, suggested });
       return;
     }
     if (intent.mode === "assistant") return restore(submission, failed);
-    propose(intent.mode, excerpts, submission);
+    propose(intent.mode, excerpts, submission, suggested);
   }
   // Reads the found conversations, then answers from them or proposes the task.
   async function gather(
     rows: readonly AssistantSource[],
     mode: AssistantIntent["mode"],
     submission: Submission,
+    suggested: Destination | null,
   ) {
     const excerpts = await delivery.read(rows);
     if (!excerpts) return restore(submission, null);
     if (mode === "assistant") return ask(excerpts, submission);
-    propose(mode, excerpts, submission);
+    propose(mode, excerpts, submission, suggested);
   }
   async function submit(submission: Submission, recall?: AssistantIntent) {
     collapseComposer();
@@ -313,7 +362,17 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     // The message moves into the conversation at once, like a sent chat message.
     clearComposerDraftContent(draftKey, { deferAttachmentCleanup: true });
     sentFiles.current = submission.draft.attachments;
-    setAnchorId(submission.id);
+    // As in a thread: a new conversation's first message holds the top; follow-ups stay at the end.
+    setAnchorId((current) =>
+      resolveThreadFeedSubmissionAnchor({
+        currentAnchorMessageId: current,
+        submittedMessageId: submission.id,
+        hasStartedTurn: false,
+        hasUserMessage: !!active?.turns.length,
+        queuedMessageCount: 0,
+        deliveryDeferred: false,
+      }),
+    );
     setPending({
       id: submission.id,
       request: submission.text,
@@ -321,10 +380,10 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
       searching: !!recall,
       proposal: null,
     });
-    if (recall) return setPlanning({ intent: recall, submission });
+    if (recall) return setPlanning({ intent: recall, submission, suggested: null });
     if (!initialSource) return ask([], submission);
     if (!initialRow) return restore(submission, unavailable);
-    return gather([initialRow], "assistant", submission);
+    return gather([initialRow], "assistant", submission, null);
   }
   async function send(_action?: unknown, stillSendable?: () => boolean) {
     if (sendDisabled || stillSendable?.() === false) return null;
@@ -362,14 +421,21 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     restore(pending.submission, null);
     editorRef.current?.focus();
   }
+  // The person can move a proposal to any other place that takes the same kind of work.
+  function choose(destination: Destination) {
+    if (delivery.busy) return;
+    setPending((current) =>
+      current?.proposal ? { ...current, proposal: { ...current.proposal, destination } } : current,
+    );
+  }
   const finishSearch = useEffectEvent(() => {
     if (!planning) return;
-    const { intent, submission } = planning;
+    const { intent, submission, suggested } = planning;
     setPlanning(null);
     if (!delivery.focused()) return restore(submission, null);
     const rows = suggestSources(intent, data.matches);
-    if (rows.length) return void gather(rows, intent.mode, submission);
-    if (intent.mode !== "assistant") return propose(intent.mode, [], submission);
+    if (rows.length) return void gather(rows, intent.mode, submission, suggested);
+    if (intent.mode !== "assistant") return propose(intent.mode, [], submission, suggested);
     save(
       submission,
       [],
@@ -419,6 +485,9 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     send,
     start,
     edit,
+    choose,
+    choices: proposal ? options(proposal.mode) : [],
+    computerLabels: data.labels,
     startDisabled: !host || targetMissing || delivery.busy || !delivery.ready,
     draftKey,
     editorRef,

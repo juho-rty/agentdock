@@ -5319,11 +5319,16 @@
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool calls in chat",
   "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
-  "c990a83a1e5ec441": "Start this as an Agent task?",
-  "20c98ca3ce8539d9": "Start this as a separate chat?",
   "c2d572880c45b4d9": "I couldn't find a conversation about “{topic}”.",
   "679f09140a6158a0": "I couldn't find any recent conversations.",
   "5c7d898be47a5231": "Could not read your conversations. Try again.",
   "f0e582a3ba4a858f": "Connecting to {computer}…",
-  "328eb3817533afdf": "{computer} is offline. Try again when it reconnects."
+  "328eb3817533afdf": "{computer} is offline. Try again when it reconnects.",
+  "a8611e6c46a8c32a": "Chat",
+  "265b4a53224e3c93": "Hand this to an Agent?",
+  "e3d991661ecea424": "Continue in a separate chat?",
+  "3d4cd3abd8364da5": "Where to start: {place} on {computer}",
+  "6e353424a85393a0": "Good morning",
+  "ddfa8dd7624e9e0a": "Good afternoon",
+  "7027ce3428e93782": "Good evening"
 }

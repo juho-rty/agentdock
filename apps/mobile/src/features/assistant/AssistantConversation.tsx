@@ -1,5 +1,5 @@
 import { LegendList } from "@legendapp/list/react-native";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { useGT } from "gt-react-native";
@@ -8,12 +8,15 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { Menu } from "../../components/ui/Menu";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
+import { AssistantAvatar } from "./AssistantAvatar";
 import type { AssistantTurn } from "./assistantHistory";
+import { destinationKey, type Destination } from "./useAssistantCatalog";
 import type { PendingTurn } from "./useAssistantConversation";
 
 type Row = {
@@ -23,10 +26,8 @@ type Row = {
   readonly pending: PendingTurn | null;
 };
 
-// An opened conversation lands on its end and stays there while its rows measure.
+// Like the thread feed: the end stays in view as rows arrive and measure.
 const FOLLOW_END = { animated: false, on: { dataChange: true, itemLayout: true, layout: true } };
-// After a send, a new row still scrolls into place, but a long reply keeps its start in view.
-const FOLLOW_SENT = { animated: false, on: { dataAppend: true, layout: true } };
 
 /** The Assistant's messages, shown like a thread: the request in a bubble, then the reply. */
 export function AssistantConversation(props: {
@@ -37,6 +38,9 @@ export function AssistantConversation(props: {
   readonly open: (ref: ScopedThreadRef) => void;
   readonly start: () => void;
   readonly edit: () => void;
+  readonly choose: (destination: Destination) => void;
+  readonly choices: readonly Destination[];
+  readonly computerLabels: Readonly<Record<EnvironmentId, string>>;
   readonly startDisabled: boolean;
 }) {
   const gt = useGT();
@@ -54,8 +58,16 @@ export function AssistantConversation(props: {
       turn: null,
       pending: props.pending,
     });
-  // Like the thread feed: the sent message moves to the top and its reply fills in below it.
+  const lastId = rows.at(-1)?.id;
+  // As in a thread, a new conversation's first message moves to the top and its reply fills in below.
   const anchorIndex = props.anchorId ? rows.findIndex((row) => row.id === props.anchorId) : -1;
+  const place = (d: Destination) =>
+    d.kind === "project" && d.project
+      ? d.project.title
+      : d.kind === "chat"
+        ? gt("Chat", { $context: "where an Assistant handoff starts, a separate chat" })
+        : gt("Scratch");
+  const computer = (d: Destination) => props.computerLabels[d.environmentId] ?? d.label;
   return (
     <LegendList
       key={props.listKey}
@@ -67,8 +79,8 @@ export function AssistantConversation(props: {
       {...(anchorIndex >= 0
         ? { anchoredEndSpace: { anchorIndex, anchorOffset: CHAT_LIST_ANCHOR_OFFSET } }
         : {})}
-      maintainScrollAtEnd={anchorIndex >= 0 ? FOLLOW_SENT : FOLLOW_END}
-      extraData={[styles.nativeTextStyle, props.startDisabled]}
+      maintainScrollAtEnd={FOLLOW_END}
+      extraData={[styles.nativeTextStyle, props.startDisabled, props.choices, props.computerLabels]}
       data={rows}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
@@ -78,6 +90,7 @@ export function AssistantConversation(props: {
         const proposal = pending?.proposal ?? null;
         const agent = proposal?.mode === "agent";
         const status = pending?.searching ? gt("Searching…") : gt("Thinking");
+        const target = proposal?.destination ?? null;
         return (
           <View className="gap-2 py-3">
             <View className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5">
@@ -143,22 +156,19 @@ export function AssistantConversation(props: {
                 />
               </Pressable>
             ) : null}
+            {turn && item.id === lastId ? (
+              // The Assistant signs its latest reply with its icon.
+              <View className="pt-1">
+                <AssistantAvatar size={20} />
+              </View>
+            ) : null}
             {pending && !proposal ? (
               <View
                 accessible
                 accessibilityLabel={status}
-                className="min-h-8 flex-row items-center gap-1.5"
+                className="min-h-8 flex-row items-center gap-2"
               >
-                {/* The thread's thinking row, with its icon tinted by class instead of a theme read. */}
-                <View className="h-6 w-6 shrink-0 items-center justify-center">
-                  <SymbolView
-                    name={pending.searching ? "magnifyingglass" : "brain"}
-                    size={14}
-                    weight="medium"
-                    type="monochrome"
-                    tintColorClassName="accent-icon-subtle"
-                  />
-                </View>
+                <AssistantAvatar size={22} working />
                 <ShimmeringWorkContent
                   icon="brain"
                   iconSubtleColor="transparent"
@@ -167,20 +177,62 @@ export function AssistantConversation(props: {
                 />
               </View>
             ) : null}
-            {proposal ? (
+            {proposal && target ? (
               <View className="gap-3 rounded-2xl border border-border bg-card p-3">
                 <View className="flex-row items-center gap-2">
-                  <SymbolView
-                    name={agent ? "robot" : "text.bubble"}
-                    size={17}
-                    tintColorClassName="accent-icon"
-                  />
+                  <AssistantAvatar size={22} />
                   <Text className="flex-1 text-sm font-t3-medium">
-                    {agent
-                      ? gt("Start this as an Agent task?")
-                      : gt("Start this as a separate chat?")}
+                    {agent ? gt("Hand this to an Agent?") : gt("Continue in a separate chat?")}
                   </Text>
                 </View>
+                <Menu
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Where to start: {place} on {computer}", {
+                    place: place(target),
+                    computer: computer(target),
+                  })}
+                  actions={props.choices.map((choice) => ({
+                    id: destinationKey(choice),
+                    title: place(choice),
+                    subtitle: computer(choice),
+                    state:
+                      destinationKey(choice) === destinationKey(target)
+                        ? ("on" as const)
+                        : ("off" as const),
+                  }))}
+                  onPressAction={({ nativeEvent }) => {
+                    const next = props.choices.find(
+                      (choice) => destinationKey(choice) === nativeEvent.event,
+                    );
+                    if (next) props.choose(next);
+                  }}
+                >
+                  <View className="min-h-10 flex-row items-center gap-1.5 rounded-xl bg-subtle px-3 py-2">
+                    <SymbolView
+                      name={target.kind === "chat" ? "text.bubble" : "folder"}
+                      size={14}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <Text className="shrink text-sm font-t3-medium" numberOfLines={1}>
+                      {place(target)}
+                    </Text>
+                    <SymbolView
+                      name="desktopcomputer"
+                      size={13}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <Text className="shrink text-sm text-foreground-muted" numberOfLines={1}>
+                      {computer(target)}
+                    </Text>
+                    <View className="flex-1" />
+                    <SymbolView
+                      name="chevron.down"
+                      size={12}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                  </View>
+                </Menu>
                 <View className="flex-row justify-end gap-2">
                   <ControlPill variant="pill" label={gt("Edit")} onPress={props.edit} />
                   <ControlPill

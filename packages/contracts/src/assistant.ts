@@ -14,6 +14,15 @@ const snippet = Schema.Struct({
 
 export const ASSISTANT_MAX_SOURCES = 5;
 export const ASSISTANT_MAX_HISTORY = 12;
+export const ASSISTANT_MAX_PROJECTS = 40;
+
+/** A project the person could hand work to, keyed by an id that only lives for one request. */
+const project = Schema.Struct({
+  id: Schema.String.check(Schema.isMaxLength(8)),
+  title: Schema.String.check(Schema.isMaxLength(200)),
+  computer: Schema.String.check(Schema.isMaxLength(80)),
+  recent: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(3)),
+});
 
 export const AssistantRequest = Schema.Struct({
   instanceId: ProviderInstanceId,
@@ -32,11 +41,14 @@ export const AssistantRequest = Schema.Struct({
       waitingFor: Schema.NullOr(Schema.Literals(["approval", "user_input"])),
     }),
   ).check(Schema.isMaxLength(ASSISTANT_MAX_SOURCES)),
+  /** Sent only to a server that sets `assistantProjects` in its config. */
+  projects: Schema.optionalKey(
+    Schema.Array(project).check(Schema.isMaxLength(ASSISTANT_MAX_PROJECTS)),
+  ),
 });
 export type AssistantRequest = typeof AssistantRequest.Type;
 
-// A proposal can never provide a command, a destination, or the next message.
-export const AssistantReply = Schema.Struct({
+const replyFields = {
   action: Schema.Literals([
     "answer",
     "chat",
@@ -49,8 +61,21 @@ export const AssistantReply = Schema.Struct({
   ]),
   answer: Schema.String.check(Schema.isMaxLength(32000)),
   subject: Schema.String.check(Schema.isMaxLength(80)),
+};
+
+// A proposal can never provide a command or the next message. It may suggest one of the
+// request's projects, which the person sees and confirms before any work starts there.
+export const AssistantReply = Schema.Struct({
+  ...replyFields,
+  project: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8))),
 });
 export type AssistantReply = typeof AssistantReply.Type;
+
+/** The structured output Claude returns: `project` is always present, empty for none. */
+export const AssistantModelReply = Schema.Struct({
+  ...replyFields,
+  project: Schema.String.check(Schema.isMaxLength(8)),
+});
 
 export class AssistantReplyError extends Schema.TaggedError<AssistantReplyError>()(
   "AssistantReplyError",

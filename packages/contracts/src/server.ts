@@ -708,6 +708,8 @@ export const ServerConfig = Schema.Struct({
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   assistantReplies: Schema.optionalKey(Schema.Boolean),
   assistantAttachments: Schema.optionalKey(Schema.Boolean),
+  /** The Assistant accepts a project list and may suggest one of them for a handoff. */
+  assistantProjects: Schema.optionalKey(Schema.Boolean),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and

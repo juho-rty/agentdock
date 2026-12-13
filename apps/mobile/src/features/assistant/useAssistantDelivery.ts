@@ -204,6 +204,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     history: AssistantRequest["history"],
     excerpts: readonly AssistantExcerpt[],
     attachments: readonly DraftComposerAttachment[],
+    projects: NonNullable<AssistantRequest["projects"]> = [],
   ) {
     return run(async () => {
       const { environmentId, instanceId, model } = host;
@@ -224,6 +225,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
             history,
             sources: modelSources(excerpts),
             ...(files.length ? { attachments: files } : {}),
+            ...(projects.length ? { projects } : {}),
           },
         });
         if (result._tag === "Success") return result.value;
@@ -251,7 +253,6 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     return run(async () => {
       if (
         !target ||
-        host.environmentId !== target.environmentId ||
         !ready ||
         target.kind === "assistant" ||
         (target.kind === "chat") !== (mode === "chat")
@@ -280,10 +281,16 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       const settings = target.project
         ? defaults.projectSettings.settings
         : resolveProjectSettings(config.settings, project.id, project).settings;
-      const model = assistantClaude(config, project.id, null, {
-        instanceId: host.instanceId,
-        model: host.model,
-      });
+      // On the Assistant's own computer the task keeps its Sonnet account; another computer
+      // uses its own Sonnet, the same account when it has one.
+      const selection = { instanceId: host.instanceId, model: host.model };
+      const local = environmentId === host.environmentId;
+      const model = assistantClaude(
+        config,
+        project.id,
+        local ? null : selection,
+        local ? selection : null,
+      );
       if (!model) return setError(noClaude);
       if (workspaceMode === "worktree" && !branch)
         return setError(gt("Choose a base branch in a new task to use a worktree."));

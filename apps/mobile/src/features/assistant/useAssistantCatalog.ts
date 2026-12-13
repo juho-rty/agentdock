@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useMemo } from "react";
 import {
+  ASSISTANT_MAX_PROJECTS,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   type EnvironmentId,
@@ -25,6 +26,15 @@ export interface Destination {
   readonly kind: "assistant" | "chat" | "scratch" | "project";
   readonly label: string;
   readonly project: EnvironmentProject | null;
+}
+
+/** A project the Assistant may suggest for a handoff, with what was last done in it. */
+export interface AssistantProjectChoice {
+  readonly destination: Destination;
+  readonly title: string;
+  readonly computer: string;
+  readonly recent: readonly string[];
+  readonly activeAt: string;
 }
 
 export function destinationKey(target: Destination) {
@@ -132,6 +142,34 @@ export function useAssistantCatalog(
     return result;
   }, [connected, writable, readable, projects, configs, scratchLabel]);
 
+  // Most recently active first, so the list the model sees leads with current work.
+  const projectChoices = useMemo(() => {
+    const threads = new Map<string, EnvironmentThreadShell[]>();
+    for (const shell of shells) {
+      if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
+      const key = scopedProjectKey(shell.environmentId, shell.projectId);
+      threads.set(key, [...(threads.get(key) ?? []), shell]);
+    }
+    const choices: AssistantProjectChoice[] = [];
+    for (const destination of destinations) {
+      const { project } = destination;
+      if (destination.kind !== "project" || !project) continue;
+      const latest = [...(threads.get(scopedProjectKey(project.environmentId, project.id)) ?? [])]
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 3);
+      choices.push({
+        destination,
+        title: project.title,
+        computer: labels[project.environmentId] ?? "",
+        recent: latest.map((shell) => shell.title),
+        activeAt: latest[0]?.updatedAt ?? "",
+      });
+    }
+    return choices
+      .sort((a, b) => b.activeAt.localeCompare(a.activeAt))
+      .slice(0, ASSISTANT_MAX_PROJECTS);
+  }, [destinations, shells, labels]);
+
   const catalog = useMemo(() => {
     const byKey = new Map<string, AssistantSource>();
     const titles = new Map(projects.map((p) => [scopedProjectKey(p.environmentId, p.id), p.title]));
@@ -178,6 +216,7 @@ export function useAssistantCatalog(
     computers,
     matches,
     destinations,
+    projectChoices,
     labels,
     readable,
     writable,

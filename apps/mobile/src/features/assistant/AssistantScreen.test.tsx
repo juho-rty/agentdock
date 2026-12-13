@@ -31,6 +31,7 @@ const ports = vi.hoisted(() => ({
   uploads: vi.fn(),
   uploadEnabled: true,
   project: { id: "app", title: "Acme", workspaceRoot: "/home/user/app", environmentId: "mac" },
+  lab: { id: "lab", title: "Atlas Lab", workspaceRoot: "/home/user/lab", environmentId: "pc" },
   chat: {
     id: "chats",
     title: "Chats",
@@ -134,6 +135,28 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("./AssistantAvatar", () => ({ AssistantAvatar: () => null }));
+vi.mock("../../components/LaunchIconTransition", () => ({ LaunchIconTarget: Box }));
+// The native menu, with each action as a button named by its title and subtitle.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    children: ReactNode;
+    actions: { id: string; title: string; subtitle?: string; state?: string }[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <div>
+      {props.children}
+      {props.actions.map((action) => (
+        <button
+          key={action.id}
+          aria-label={"Move to " + action.title + " on " + action.subtitle}
+          aria-pressed={action.state === "on"}
+          onClick={() => props.onPressAction({ nativeEvent: { event: action.id } })}
+        />
+      ))}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: Action }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/AppBar", async () => ({
@@ -223,6 +246,7 @@ vi.mock("../../state/server", () => ({
     configValueAtom: () => () => ({
       assistantReplies: ports.enabled,
       assistantAttachments: ports.uploadEnabled,
+      assistantProjects: true,
       settings: DEFAULT_SERVER_SETTINGS,
       providers: [
         {
@@ -290,7 +314,7 @@ vi.mock("../../state/projects", () => ({
     projectAtom:
       ({ projectId }: { projectId: string }) =>
       () =>
-        projectId === "app" ? ports.project : ports.chat,
+        projectId === "app" ? ports.project : projectId === "lab" ? ports.lab : ports.chat,
   },
   projectEnvironment: { openChat: ports.openChat, openScratch: {} },
 }));
@@ -302,7 +326,7 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/entities", async () => {
   const { serverEnvironment } = await import("../../state/server");
   return {
-    useProjects: () => [ports.project, ports.chat],
+    useProjects: () => [ports.project, ports.chat, ports.lab],
     useServerConfigs: () => {
       useSyncExternalStore(
         (listener) => {
@@ -485,9 +509,9 @@ vi.mock("../threads/use-new-task-project-defaults", () => ({
 import { AssistantScreen, AssistantWorkspaceScreen } from "./AssistantScreen";
 import { removeAssistantConversation } from "./assistantHistory";
 
-const response = (action: string, answer = "", subject = "") => ({
+const response = (action: string, answer = "", subject = "", project?: string) => ({
   _tag: "Success",
-  value: { action, answer, subject },
+  value: { action, answer, subject, ...(project ? { project } : {}) },
 });
 
 async function setup(contextual = false, restore = false) {
@@ -619,7 +643,13 @@ it("shows a sent message as a bubble at once and keeps exchanges in the Assistan
     expect(ports.reply).toHaveBeenCalledTimes(1);
     expect(ports.reply).toHaveBeenCalledWith({
       environmentId: "mac",
-      input: { ...ports.model, request: "How do I get started?", history: [], sources: [] },
+      input: {
+        ...ports.model,
+        request: "How do I get started?",
+        history: [],
+        sources: [],
+        projects: expect.any(Array),
+      },
     });
     // Sent: the composer is empty and the request waits in the conversation.
     expect(ports.draft.text).toBe("");
@@ -651,8 +681,8 @@ it("shows a sent message as a bubble at once and keeps exchanges in the Assistan
 });
 
 it.each([
-  ["agent", "Start task", "app", "Open Agent task", "Start this as an Agent task?"],
-  ["chat", "Start chat", "chats", "Open chat", "Start this as a separate chat?"],
+  ["agent", "Start task", "app", "Open Agent task", "Hand this to an Agent?"],
+  ["chat", "Start chat", "chats", "Open chat", "Continue in a separate chat?"],
 ])(
   "asks in the conversation before creating one %s thread and sends just the current request",
   async (action, start, project, link, question) => {
@@ -777,7 +807,7 @@ it("only searches after Send and rechecks source access before copying a result"
   expect(ports.terms).toEqual([]);
   await app.tap("Send");
   expect(ports.terms).toContain("atlas");
-  expect(app.container.textContent).toContain("Start this as an Agent task?");
+  expect(app.container.textContent).toContain("Hand this to an Agent?");
   ports.permissionForSource = false;
   await app.tap("Start task");
   expect(ports.attachment).not.toHaveBeenCalled();
@@ -877,6 +907,7 @@ it("sends a photo and document on submission, storing only their names with the 
       request: "Compare these",
       history: [],
       sources: [],
+      projects: expect.any(Array),
       attachments: [
         {
           type: "image",
@@ -933,7 +964,7 @@ it("copies original attachments into the outbox only on a confirmed handoff", as
   await app.tap("Photos");
   await app.tap("Send");
   expect(app.container.textContent).toContain("beach.jpg");
-  expect(app.container.textContent).not.toMatch(/t3-context|Claude|Laptop|Choose|Select/);
+  expect(app.container.textContent).not.toMatch(/t3-context|Claude|Choose|Select/);
   expect(ports.messages).toEqual([]);
   await app.tap("Edit");
   expect(ports.draft.attachments).toHaveLength(1);
@@ -946,4 +977,48 @@ it("copies original attachments into the outbox only on a confirmed handoff", as
   });
   expect(ports.messages[0]?.context?.records).toHaveLength(1);
   expect(ports.draft.attachments).toHaveLength(0);
+});
+
+it("hands work to the project Claude suggests on another computer, which the person can move", async () => {
+  using app = await setup();
+  ports.reply.mockImplementation(
+    async ({ input }: { input: { projects?: { id: string; title: string }[] } }) =>
+      response("agent", "", "", input.projects?.find((p) => p.title === "Atlas Lab")?.id),
+  );
+  app.type("Tidy up the lab notebook");
+  await app.tap("Send");
+  // Every connected computer's projects are listed, never the Chat or Scratch folders.
+  expect(ports.reply.mock.calls[0]?.[0].input.projects).toEqual([
+    { id: "p1", title: "Acme", computer: "Laptop", recent: [] },
+    { id: "p2", title: "Atlas Lab", computer: "PC", recent: [] },
+  ]);
+  expect(app.container.textContent).toContain("Hand this to an Agent?");
+  expect(app.container.textContent).toContain("Atlas LabPC");
+  const current = (label: string) =>
+    app.container.querySelector(`button[aria-label="${label}"]`)?.getAttribute("aria-pressed");
+  expect(current("Move to Atlas Lab on PC")).toBe("true");
+  await app.tap("Move to Acme on Laptop");
+  expect(app.container.textContent).toContain("AcmeLaptop");
+  await app.tap("Move to Atlas Lab on PC");
+  await app.tap("Start task");
+  expect(ports.messages).toHaveLength(1);
+  expect(ports.messages[0]).toMatchObject({
+    environmentId: "pc",
+    text: "Tidy up the lab notebook",
+    creation: { projectId: "lab", projectCwd: "/home/user/lab" },
+    modelSelection: ports.model,
+  });
+});
+
+it("ignores a suggested project the request did not list", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValue(response("agent", "", "", "p9"));
+  app.type("Fix Acme");
+  await app.tap("Send");
+  expect(app.container.textContent).toContain("AcmeLaptop");
+  ports.reply.mockResolvedValue(response("chat", "", "", "p2"));
+  await app.tap("Edit");
+  await app.tap("Send");
+  expect(app.container.textContent).toContain("Continue in a separate chat?");
+  expect(app.container.textContent).not.toContain("Atlas Lab");
 });

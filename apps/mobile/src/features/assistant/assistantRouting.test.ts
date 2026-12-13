@@ -79,7 +79,12 @@ describe("assistant routing", () => {
   );
   it("uses only an unambiguous project on the right machine", () => {
     expect(chooseAgentProject(projects, "Hydrogel 빌드해줘", [])).toBe(projects[2]);
-    expect(chooseAgentProject(projects, "AgentDock 수정해줘", [])).toBeNull();
+    // The same project on two computers: the preferred computer's copy, else the first listed.
+    expect(chooseAgentProject(projects, "AgentDock 수정해줘", [])).toBe(projects[0]);
+    expect(chooseAgentProject(projects, "AgentDock 수정해줘", [], pc)).toBe(projects[1]);
+    const nested = [...projects, { environmentId: pc, id: ProjectId.make("a"), title: "Agent" }];
+    expect(chooseAgentProject(nested, "AgentDock 수정해줘", [], pc)).toBe(projects[1]);
+    expect(chooseAgentProject(nested, "Agent 정리해줘", [])).toBe(nested[3]);
     expect(chooseAgentProject(projects, "이거 수정해줘", [pending])).toBe(projects[0]);
     expect(chooseAgentProject(projects, "진행해", [pending, archived])).toBeNull();
     expect(chooseAgentProject(projects, "수정해줘", [])).toBeNull();

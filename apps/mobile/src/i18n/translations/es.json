@@ -5312,11 +5312,16 @@
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Llamadas a herramientas en el chat",
   "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
-  "c990a83a1e5ec441": "¿Iniciar esto como tarea del agente?",
-  "20c98ca3ce8539d9": "¿Iniciar esto como un chat aparte?",
   "c2d572880c45b4d9": "No encontré ninguna conversación sobre «{topic}».",
   "679f09140a6158a0": "No encontré conversaciones recientes.",
   "5c7d898be47a5231": "No se pudieron leer tus conversaciones. Vuelve a intentarlo.",
   "f0e582a3ba4a858f": "Conectando con {computer}…",
-  "328eb3817533afdf": "{computer} está sin conexión. Vuelve a intentarlo cuando se reconecte."
+  "328eb3817533afdf": "{computer} está sin conexión. Vuelve a intentarlo cuando se reconecte.",
+  "a8611e6c46a8c32a": "Chat",
+  "265b4a53224e3c93": "¿Se lo paso a un agente?",
+  "e3d991661ecea424": "¿Seguimos en un chat aparte?",
+  "3d4cd3abd8364da5": "Dónde empezar: {place} en {computer}",
+  "6e353424a85393a0": "Buenos días",
+  "ddfa8dd7624e9e0a": "Buenas tardes",
+  "7027ce3428e93782": "Buenas noches"
 }

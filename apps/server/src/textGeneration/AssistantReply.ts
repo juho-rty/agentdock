@@ -3,7 +3,7 @@ import {
   type AssistantRequest,
   isProviderAvailable,
 } from "@t3tools/contracts";
-import { isAssistantSonnet } from "@t3tools/shared/assistantRouting";
+import { assistantProject, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import * as Effect from "effect/Effect";
 
 import { validAssistantUploads } from "./AssistantAttachments.ts";
@@ -64,7 +64,11 @@ export function makeAssistantReply(
       (!input.request.trim() && reply.action !== "answer")
     )
       return yield* new AssistantReplyError({ reason: "failed" });
-    return reply.action === "answer" ? { ...reply, subject: "" } : { ...reply, answer: "" };
+    // Only an agent proposal keeps a project, and only one the request listed.
+    const project = assistantProject(reply, input.projects);
+    const { project: _suggested, ...rest } = reply;
+    const settled = { ...rest, ...(project ? { project } : {}) };
+    return reply.action === "answer" ? { ...settled, subject: "" } : { ...settled, answer: "" };
   });
   return (input: AssistantRequest) => gate.execute(input.instanceId, run(input));
 }

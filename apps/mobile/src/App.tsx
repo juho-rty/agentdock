@@ -114,6 +114,8 @@ import { isMobileLiteBuild } from "./lib/liteMode";
 import { supportsAgentAwarenessPush } from "./features/agent-awareness/capabilities";
 import { installLocalThreadNotifications } from "./features/agent-awareness/localThreadNotifications";
 
+import { LaunchIconTransition, markLaunchSplashHidden } from "./components/LaunchIconTransition";
+
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
@@ -265,6 +267,7 @@ function SplashScreenCoordinator() {
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
+    markLaunchSplashHidden();
   }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
 
   return null;
@@ -342,6 +345,7 @@ function AppContent() {
               <GlobalVoiceInputControl>{navigationContent}</GlobalVoiceInputControl>
             )}
             <OverlayPortalHost />
+            <LaunchIconTransition />
           </SafeAreaProvider>
         </KeyboardProvider>
       </GestureHandlerRootView>

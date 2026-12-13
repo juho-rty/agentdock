@@ -1906,6 +1906,7 @@ export const layerWsRpc = (
             : { managedPolicy: serverSettings.managedPolicy }),
           assistantReplies: true,
           assistantAttachments: true,
+          assistantProjects: true,
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,

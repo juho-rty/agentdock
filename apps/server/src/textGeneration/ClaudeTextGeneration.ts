@@ -8,7 +8,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
-  AssistantReply,
+  AssistantModelReply,
   type AssistantRequest,
   type ClaudeSettings,
   TextGenerationError,
@@ -461,7 +461,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         modelSelection: { instanceId: input.instanceId, model: input.model },
         prompt: assistantPrompt(input),
         attachments: input.attachments,
-        outputSchema: AssistantReply,
+        outputSchema: AssistantModelReply,
       }),
   };
 });
