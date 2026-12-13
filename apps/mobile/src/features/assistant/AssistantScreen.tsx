@@ -167,7 +167,7 @@ function AssistantMain({
   readonly bottomInset: number;
 }) {
   const gt = useGT();
-  const { busy, active, pending, history, environmentId } = state;
+  const { active, pending, history, environmentId } = state;
   // Like the thread feed: a tap outside the composer lowers the keyboard, a scroll does not.
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   return (
@@ -205,6 +205,9 @@ function AssistantMain({
             choose={state.choose}
             choices={state.choices}
             computerLabels={state.computerLabels}
+            models={state.models}
+            model={state.model}
+            chooseModel={state.chooseModel}
             startDisabled={state.startDisabled}
           />
         ) : !history.ready ? (
@@ -268,7 +271,8 @@ function AssistantMain({
           canOperateThread={!state.sendDisabled}
           placeholder={gt("Ask Assistant")}
           bottomInset={bottomInset}
-          interactionLocked={busy || !history.ready}
+          // The next message can be written while the Assistant works; Send waits for its reply.
+          interactionLocked={!history.ready}
           hasCompactableConversation={false}
           queueCount={0}
           activeThreadBusy={false}

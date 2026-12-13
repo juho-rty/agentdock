@@ -3,7 +3,7 @@ import {
   type AssistantRequest,
   isProviderAvailable,
 } from "@t3tools/contracts";
-import { assistantProject, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
+import { assistantProject, isAssistantModel } from "@t3tools/shared/assistantRouting";
 import * as Effect from "effect/Effect";
 
 import { validAssistantUploads } from "./AssistantAttachments.ts";
@@ -18,7 +18,7 @@ export function makeAssistantReply(
 ) {
   const run = Effect.fn("AssistantReply.run")(function* (input: AssistantRequest) {
     const unavailable = new AssistantReplyError({ reason: "unavailable" });
-    if ((!input.request.trim() && !input.attachments?.length) || !isAssistantSonnet(input.model))
+    if ((!input.request.trim() && !input.attachments?.length) || !isAssistantModel(input.model))
       return yield* unavailable;
     if (input.attachments && !validAssistantUploads(input.attachments))
       return yield* new AssistantReplyError({ reason: "attachment" });

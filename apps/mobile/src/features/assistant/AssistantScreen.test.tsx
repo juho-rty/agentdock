@@ -48,7 +48,10 @@ const ports = vi.hoisted(() => ({
     },
     { environmentId: "pc", environmentLabel: "PC", isEnabled: true, connectionState: "connected" },
   ],
-  model: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
+  model: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+  // The project's default model, which a handoff starts on unless the person picks another.
+  taskModel: { instanceId: "codex", model: "fixture" },
+  opusServer: true,
   claudeSignedIn: true,
   reply: vi.fn(),
   openChat: vi.fn(),
@@ -139,26 +142,47 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./AssistantAvatar", () => ({ AssistantAvatar: () => null }));
 vi.mock("../../components/LaunchIconTransition", () => ({ LaunchIconTarget: Box }));
-// The native menu, with each action as a button named by its title and subtitle.
+// The native menu, with each action as a button named by its title and subtitle; a grouped
+// menu (the model menu) shows the actions of its groups.
+type TestMenuAction = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  state?: string;
+  subactions?: TestMenuAction[];
+};
 vi.mock("../../components/ui/Menu", () => ({
   Menu: (props: {
     children: ReactNode;
-    actions: { id: string; title: string; subtitle?: string; state?: string }[];
+    actions: TestMenuAction[];
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
   }) => (
     <div>
       {props.children}
-      {props.actions.map((action) => (
-        <button
-          key={action.id}
-          aria-label={"Move to " + action.title + " on " + action.subtitle}
-          aria-pressed={action.state === "on"}
-          onClick={() => props.onPressAction({ nativeEvent: { event: action.id } })}
-        />
-      ))}
+      {props.actions
+        .flatMap((action) => action.subactions ?? [action])
+        .map((action) => (
+          <button
+            key={action.id}
+            aria-label={
+              action.subtitle
+                ? "Move to " + action.title + " on " + action.subtitle
+                : "Use " + action.title
+            }
+            aria-pressed={action.state === "on"}
+            onClick={() => props.onPressAction({ nativeEvent: { event: action.id } })}
+          />
+        ))}
     </div>
   ),
 }));
+vi.mock("../../components/ui/LiquidMetal", () => ({
+  LiquidMetalButton: Action,
+  LiquidMetalSurface: Box,
+  useLiquidMetalFinish: () => "chrome",
+  liquidMetalForeground: () => "#000",
+}));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: Action }));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/AppBar", async () => ({
@@ -247,6 +271,7 @@ vi.mock("../../state/server", () => ({
     }),
     configValueAtom: () => () => ({
       assistantReplies: ports.enabled,
+      assistantOpus: ports.opusServer,
       assistantAttachments: ports.uploadEnabled,
       assistantProjects: true,
       settings: DEFAULT_SERVER_SETTINGS,
@@ -275,9 +300,16 @@ vi.mock("../../state/server", () => ({
           auth: { status: ports.claudeSignedIn ? "authenticated" : "unauthenticated" },
           models: [
             {
-              slug: "claude-sonnet-5-5",
-              name: "Claude Fixture",
+              slug: "claude-opus-5-5",
+              name: "Claude Opus Fixture",
               isDefault: true,
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "claude-sonnet-5-5",
+              name: "Claude Sonnet Fixture",
+              isDefault: false,
               isCustom: false,
               capabilities: null,
             },
@@ -328,7 +360,9 @@ vi.mock("../../state/session", () => ({
 }));
 vi.mock("../../state/entities", async () => {
   const { serverEnvironment } = await import("../../state/server");
+  const config = () => (serverEnvironment.configValueAtom as unknown as () => () => unknown)()();
   return {
+    useEnvironmentServerConfig: (id: string | null) => (id ? config() : null),
     useProjects: () => [ports.project, ports.chat, ports.lab],
     useServerConfigs: () => {
       useSyncExternalStore(
@@ -428,6 +462,7 @@ vi.mock("../threads/ThreadComposer", () => ({
       <>
         <input
           data-testid="assistant-input"
+          readOnly={props.interactionLocked}
           value={ports.draft.text}
           onChange={(event) => props.onChangeDraftMessage(event.target.value)}
         />
@@ -474,6 +509,7 @@ vi.mock("../../state/use-composer-drafts", () => ({
       ...(content.context ? { context: content.context } : {}),
     }),
   scheduleUnusedComposerAttachmentCleanup: ports.cleanup,
+  useStickyComposerModelSelection: () => null,
   removeComposerDraftAttachment: vi.fn(),
   useComposerDraft: () =>
     useSyncExternalStore(
@@ -538,6 +574,7 @@ async function setup(contextual = false, restore = false) {
   ports.cleanup.mockReset();
   ports.reply.mockReset().mockResolvedValue(response("answer", "Fixture answer"));
   ports.enabled = true;
+  ports.opusServer = true;
   ports.tabActive = true;
   ports.openChat.mockReset();
   ports.attachment.mockReset().mockResolvedValue({
@@ -712,9 +749,9 @@ it.each([
     expect(ports.messages[0]).toMatchObject({
       text: "Acme request",
       creation: { projectId: project },
-      modelSelection: ports.model,
+      modelSelection: ports.taskModel,
       attachments: [],
-      runtimeMode: "approval-required",
+      runtimeMode: "full-access",
     });
     expect(ports.attachment).not.toHaveBeenCalled();
     await app.tap(link);
@@ -1028,7 +1065,8 @@ it("hands work to the project Claude suggests on another computer, which the per
     environmentId: "pc",
     text: "Tidy up the lab notebook",
     creation: { projectId: "lab", projectCwd: "/home/user/lab" },
-    modelSelection: ports.model,
+    modelSelection: ports.taskModel,
+    runtimeMode: "full-access",
   });
 });
 
@@ -1043,4 +1081,62 @@ it("ignores a suggested project the request did not list", async () => {
   await app.tap("Send");
   expect(app.container.textContent).toContain("Continue in a separate chat?");
   expect(app.container.textContent).not.toContain("Atlas Lab");
+});
+
+it("answers with Opus, and with Sonnet only through a server that predates Opus", async () => {
+  using app = await setup();
+  app.type("Hello");
+  await app.tap("Send");
+  expect(ports.reply.mock.calls.at(-1)?.[0].input).toMatchObject({
+    instanceId: "claudeAgent",
+    model: "claude-opus-5-5",
+  });
+  ports.opusServer = false;
+  await app.refresh();
+  app.type("Again");
+  await app.tap("Send");
+  expect(ports.reply.mock.calls.at(-1)?.[0].input).toMatchObject({
+    instanceId: "claudeAgent",
+    model: "claude-sonnet-5-5",
+  });
+});
+
+it("lets the person write the next message while the Assistant answers", async () => {
+  using app = await setup();
+  let answer!: (value: unknown) => void;
+  ports.reply.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  app.type("First");
+  await app.tap("Send");
+  const field = () =>
+    app.container.querySelector<HTMLInputElement>('input[data-testid="assistant-input"]')!;
+  const send = () => app.container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
+  expect(field().readOnly).toBe(false);
+  app.type("Second");
+  expect(ports.draft.text).toBe("Second");
+  // Send waits for the reply; the draft stays.
+  expect(send().disabled).toBe(true);
+  await act(async () => answer(response("answer", "First answer")));
+  expect(ports.draft.text).toBe("Second");
+  await app.tap("Send");
+  expect(ports.reply.mock.calls.at(-1)?.[0].input.request).toBe("Second");
+});
+
+it("starts a handoff on the model the person picks, not the Assistant's, with full access", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValue(response("agent"));
+  app.type("Fix Acme");
+  await app.tap("Send");
+  const current = (label: string) =>
+    app.container.querySelector(`button[aria-label="${label}"]`)?.getAttribute("aria-pressed");
+  // The project's default model comes first.
+  expect(current("Use Fixture")).toBe("true");
+  expect(current("Use Claude Opus Fixture")).toBe("false");
+  await app.tap("Use Claude Sonnet Fixture");
+  expect(current("Use Claude Sonnet Fixture")).toBe("true");
+  await app.tap("Start task");
+  expect(ports.messages).toHaveLength(1);
+  expect(ports.messages[0]).toMatchObject({
+    modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
+    runtimeMode: "full-access",
+  });
 });

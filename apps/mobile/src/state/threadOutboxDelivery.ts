@@ -42,7 +42,6 @@ import { m } from "../i18n/messages";
 import { createDebugLogger } from "../lib/debugLog";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { assistantClaude } from "../lib/assistantClaude";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
 import { serializeComposerMessageForServer, uploadedComposerContext } from "../lib/composerContext";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
@@ -51,6 +50,7 @@ import {
   describeUnavailableModelSelection,
   isModelSelectionUnavailable,
 } from "../lib/modelOptions";
+import { handoffModelOptions, sameModel } from "../lib/assistantHandoff";
 import {
   retainAcknowledgedThreadMessage,
   forgetAcknowledgedThreadMessage,
@@ -227,9 +227,13 @@ function queuedModelError(
   projectId: ProjectId,
   selection: ModelSelection,
 ) {
-  if (message.assistant && !assistantClaude(config, projectId, null, selection)) {
+  // A handoff from the Assistant never starts on a model the person did not confirm.
+  if (
+    message.assistant &&
+    !handoffModelOptions(config, projectId).some((option) => sameModel(option.selection, selection))
+  ) {
     return m(
-      msg("Claude Sonnet is unavailable on this computer. Check its sign-in and model settings."),
+      msg("The model chosen for this task is unavailable on this computer. Choose another model."),
     );
   }
   if (!isModelSelectionUnavailable(config, selection, projectId)) return null;

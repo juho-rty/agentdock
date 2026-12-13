@@ -1907,6 +1907,7 @@ export const layerWsRpc = (
           assistantReplies: true,
           assistantAttachments: true,
           assistantProjects: true,
+          assistantOpus: true,
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,

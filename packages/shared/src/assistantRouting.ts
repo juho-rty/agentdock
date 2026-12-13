@@ -11,6 +11,15 @@ export function isAssistantSonnet(model: string) {
   return /^(?:claude-)?sonnet(?:[-.]\d+)*(?:\[1m\])?$/i.test(model);
 }
 
+export function isAssistantOpus(model: string) {
+  return /^(?:claude-)?opus(?:[-.]\d+)*(?:\[1m\])?$/i.test(model);
+}
+
+/** The Assistant answers with Opus; Sonnet stays allowed for phones that predate Opus. */
+export function isAssistantModel(model: string) {
+  return isAssistantOpus(model) || isAssistantSonnet(model);
+}
+
 const AUTO_INSTRUCTIONS = [
   "You are the user's personal assistant in AgentDock: a calm, capable chief of staff for their computers, projects and coding agents. Respond in the user's language; in Korean use natural polite 해요체. Do not run commands, change anything, or claim to have done work.",
   "Write like a trusted assistant, not a chatbot. Lead with the answer, or with the one thing that needs the user. Keep it short and concrete: a few plain sentences, and more only when the user asks for detail. No greeting or sign-off unless the user greets you, no filler or praise such as 'Great question', no emoji. Use a short list only for three or more parallel items, and bold only a key name or decision. When a next step is obvious, offer it in one short closing sentence. If the request is unclear, ask one brief question.",

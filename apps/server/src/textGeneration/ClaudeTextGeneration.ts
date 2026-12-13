@@ -14,7 +14,7 @@ import {
   TextGenerationError,
 } from "@t3tools/contracts";
 import { readAssistantBlocks } from "./AssistantAttachments.ts";
-import { assistantPrompt, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
+import { assistantPrompt, isAssistantModel } from "@t3tools/shared/assistantRouting";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -222,11 +222,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     const apiModel = resolveClaudeCatalogApiModelId(catalog, resolvedModelSelection);
     if (
       operation === "answerAssistant" &&
-      (!isAssistantSonnet(resolvedModelSelection.model) || !isAssistantSonnet(apiModel))
+      (!isAssistantModel(resolvedModelSelection.model) || !isAssistantModel(apiModel))
     ) {
       return yield* new TextGenerationError({
         operation,
-        detail: "Assistant requires Claude Sonnet.",
+        detail: "Assistant requires Claude Opus or Sonnet.",
       });
     }
     const jsonSchemaStr = yield* encodeJsonForOperation(

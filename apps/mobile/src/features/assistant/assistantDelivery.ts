@@ -5,8 +5,8 @@ import {
   MessageId,
   ThreadId,
   type ModelSelection,
+  type RuntimeMode,
 } from "@t3tools/contracts";
-import { isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import type { Destination } from "./useAssistantCatalog";
@@ -23,7 +23,8 @@ export function matchesDestination(target: Destination, project: EnvironmentProj
 }
 
 // The private assistant never has a project, thread id, or outbox message.
-// Every confirmed transfer starts a fresh thread, even for repeated requests.
+// Every confirmed transfer starts a fresh thread, even for repeated requests, on the model and
+// with the access the person confirmed.
 export function buildAssistantDelivery(input: {
   readonly metadata: TurnCommandMetadata;
   readonly text: string;
@@ -33,6 +34,7 @@ export function buildAssistantDelivery(input: {
   readonly target: Destination;
   readonly project: EnvironmentProject;
   readonly model: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
   readonly workspaceMode: "local" | "worktree";
   readonly branch: string | null;
   readonly startFromOrigin: boolean;
@@ -41,7 +43,6 @@ export function buildAssistantDelivery(input: {
   if (
     !input.text.trim() ||
     !matchesDestination(target, project) ||
-    !isAssistantSonnet(input.model.model) ||
     (mode === "chat") !== (project.isChat === true)
   )
     return null;
@@ -58,7 +59,7 @@ export function buildAssistantDelivery(input: {
     ...(input.context ? { context: input.context } : {}),
     createdAt: metadata.createdAt,
     modelSelection: input.model,
-    runtimeMode: "approval-required",
+    runtimeMode: input.runtimeMode,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     creation: {
       projectId: project.id,

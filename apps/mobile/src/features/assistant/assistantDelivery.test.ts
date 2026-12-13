@@ -29,18 +29,20 @@ const input: Parameters<typeof buildAssistantDelivery>[0] = {
   project,
   target: { kind: "project", environmentId, project, label: "App" },
   model,
+  runtimeMode: "full-access",
   workspaceMode: "worktree",
   branch: "main",
   startFromOrigin: true,
 };
 
-it("builds a sendable supervised project turn that survives the mobile outbox roundtrip", () => {
+it("builds a sendable full-access project turn that survives the mobile outbox roundtrip", () => {
   const message = buildAssistantDelivery(input)!;
   expect(isQueuedThreadCreationSendable(message)).toBe(true);
   expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message))).toEqual(message);
   expect(message).toMatchObject({
     threadId: "new",
-    runtimeMode: "approval-required",
+    modelSelection: model,
+    runtimeMode: "full-access",
     interactionMode: "default",
     creation: { projectId, workspaceMode: "worktree", branch: "main", startFromOrigin: true },
   });
@@ -81,13 +83,14 @@ it("uses a genuine Chat workspace with no branch or checkout and never confuses 
   ).toBeNull();
 });
 
-it("cannot target the private assistant or substitute another model for a new task", () => {
+it("cannot target the private assistant, and starts on the model and access the person chose", () => {
   expect(
     buildAssistantDelivery({ ...input, target: { ...input.target, kind: "assistant" } }),
   ).toBeNull();
+  const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-astra" };
   expect(
-    buildAssistantDelivery({ ...input, model: { ...input.model, model: "claude-opus-5-5" } }),
-  ).toBeNull();
+    buildAssistantDelivery({ ...input, model: codex, runtimeMode: "approval-required" }),
+  ).toMatchObject({ modelSelection: codex, runtimeMode: "approval-required" });
   expect(
     buildAssistantDelivery({ ...input, project: { ...project, archivedAt: createdAt } }),
   ).toBeNull();

@@ -120,14 +120,14 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     history: [],
     sources: [],
   };
-  const answer = { action: "answer", answer: "Private reply", subject: "" };
-  it.effect(
-    "answers via Sonnet outside the project with no tools, persistent session or request in argv",
-    () =>
+  const answer = { action: "answer", answer: "Private reply", subject: "", project: "" };
+  it.effect.each(["claude-opus-5-5", "claude-sonnet-5-5"])(
+    "answers via %s outside the project with no tools, persistent session or request in argv",
+    (model) =>
       withFakeClaudeEnv(
         {
           output: JSON.stringify({ structured_output: answer }),
-          argsMustContain: "--model claude-sonnet-5-5",
+          argsMustContain: `--model ${model}`,
           argsMustNotContain: assistantRequest.request,
           stdinMustContain: JSON.stringify({
             history: [],
@@ -139,7 +139,7 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         },
         (service) =>
           service
-            .answerAssistant(assistantRequest)
+            .answerAssistant({ ...assistantRequest, model })
             .pipe(Effect.map((reply) => expect(reply).toEqual(answer))),
       ),
   );
@@ -168,9 +168,9 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         (service) =>
           Effect.gen(function* () {
             const modelError = yield* Effect.flip(
-              service.answerAssistant({ ...assistantRequest, model: "opus" }),
+              service.answerAssistant({ ...assistantRequest, model: "haiku" }),
             );
-            expect(modelError.detail).toContain("Sonnet");
+            expect(modelError.detail).toContain("Opus or Sonnet");
             const schemaError = yield* Effect.flip(service.answerAssistant(assistantRequest));
             expect(schemaError.detail).toContain("invalid structured output");
           }),

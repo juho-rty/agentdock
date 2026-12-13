@@ -1,7 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionAnswered } from "../../state/session";
-import { type AssistantRequest, EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  type AssistantRequest,
+  EnvironmentId,
+  type ModelSelection,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { uuidv4 } from "../../lib/uuid";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
@@ -169,7 +174,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     : null;
   const hosts = destinations(data.destinations, "assistant").filter((d) => {
     const config = data.configs.get(d.environmentId);
-    return config?.assistantReplies && assistantClaude(config, null);
+    return config?.assistantReplies && assistantClaude(config);
   });
   // A build can pin a default computer. Never reroute its messages silently
   // when offline, or continue an existing conversation on a different account.
@@ -179,12 +184,8 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
   const environmentId =
     hostId ?? computer?.environmentId ?? data.destinations[0]?.environmentId ?? null;
   const config = environmentId ? (data.configs.get(environmentId) ?? null) : null;
-  const model = assistantClaude(
-    config,
-    null,
-    null,
-    active ? { instanceId: active.instanceId, model: active.model } : null,
-  );
+  // A conversation stays on its account; the model is the one the Assistant answers with now.
+  const model = assistantClaude(config, active?.instanceId ?? null);
   const allowed = useAtomValue(
     serverEnvironment.assistantReply.permissionAtom(computer?.environmentId ?? null),
   );
@@ -221,7 +222,8 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     draftKey,
     serverConfig: config,
     imagesOnly: true,
-    locked: busy || !history.ready,
+    // The next message can be written, with its files, while the Assistant works on this one.
+    locked: !history.ready,
   });
   // A thread opened from its menu may still be loading from the archive.
   const sendDisabled =
@@ -417,13 +419,21 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     });
   }
   async function start() {
-    if (!pending?.proposal || !host || targetMissing || delivery.busy || !delivery.ready) return;
+    if (
+      !pending?.proposal ||
+      !host ||
+      targetMissing ||
+      delivery.busy ||
+      !delivery.ready ||
+      !delivery.model
+    )
+      return;
     const { submission } = pending;
     const { mode, excerpts } = pending.proposal;
     const notes = excerpts.length
       ? transferNotes([], excerpts, { user: gt("You"), assistant: gt("Assistant") })
       : "";
-    const result = await delivery.transfer(host, mode, submission.draft, excerpts, notes);
+    const result = await delivery.transfer(mode, submission.draft, excerpts, notes);
     if (result) save(submission, excerpts, "", result);
   }
   function edit() {
@@ -498,7 +508,12 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     choose,
     choices: proposal ? options(proposal.mode) : [],
     computerLabels: data.labels,
-    startDisabled: !host || targetMissing || delivery.busy || !delivery.ready,
+    models: delivery.models,
+    model: delivery.model,
+    chooseModel: (selection: ModelSelection) => {
+      if (!delivery.busy) delivery.chooseModel(selection);
+    },
+    startDisabled: !host || targetMissing || delivery.busy || !delivery.ready || !delivery.model,
     draftKey,
     editorRef,
     collapseComposer,
@@ -521,7 +536,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
             ? gt("{computer} is offline. Try again when it reconnects.", {
                 computer: pinned.label,
               })
-            : gt("Connect a computer with the latest AgentDock and Claude Sonnet.")
+            : gt("Connect a computer with the latest AgentDock and Claude.")
           : null),
   };
 }

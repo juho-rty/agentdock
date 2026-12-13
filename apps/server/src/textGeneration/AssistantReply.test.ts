@@ -87,7 +87,27 @@ it.effect(
       ]) {
         expect((yield* Effect.flip(run({ ...input, ...change }))).reason).toBe("unavailable");
       }
+      // A model the account lists still has to be Opus or Sonnet.
+      const haiku = { ...model, slug: "claude-haiku-5-5" };
+      const other = handler({ models: [haiku] }, () => Effect.die("unexpected model call"));
+      expect((yield* Effect.flip(other({ ...input, model: haiku.slug }))).reason).toBe(
+        "unavailable",
+      );
     }),
+);
+
+it.effect("answers with Opus, and with Sonnet for a phone that predates Opus", () =>
+  Effect.gen(function* () {
+    const opus = { ...model, slug: "claude-opus-5-5" };
+    const models: string[] = [];
+    const run = handler({ models: [opus, model] }, (request) => {
+      models.push(request.model);
+      return Effect.succeed({ action: "answer", answer: "OK", subject: "" });
+    });
+    yield* run({ ...input, model: opus.slug });
+    yield* run(input);
+    expect(models).toEqual([opus.slug, model.slug]);
+  }),
 );
 
 it.effect(

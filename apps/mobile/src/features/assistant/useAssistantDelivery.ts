@@ -6,6 +6,7 @@ import {
   type EnvironmentId,
   type AssistantRequest,
   type ModelSelection,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Schema from "effect/Schema";
@@ -15,6 +16,12 @@ import { useNavigation } from "@react-navigation/native";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { serverConfigForCwd } from "../../lib/modelOptions";
 import { assistantClaude } from "../../lib/assistantClaude";
+import {
+  handoffModel,
+  handoffModelOptions,
+  handoffRuntimeMode,
+  sameModel,
+} from "../../lib/assistantHandoff";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
@@ -24,10 +31,14 @@ import {
   removePersistedComposerAttachmentFile,
 } from "../../lib/composerImages";
 import { withAssistantUploads } from "../../lib/attachmentUpload";
-import { attachmentContextRecord } from "../../state/use-composer-drafts";
+import {
+  attachmentContextRecord,
+  useStickyComposerModelSelection,
+} from "../../state/use-composer-drafts";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentProjects, projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
@@ -138,7 +149,10 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
   const lock = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const noClaude = gt(
-    "Claude Sonnet is unavailable on this computer. Check its sign-in and model settings.",
+    "Claude is unavailable on this computer. Check its sign-in and model settings.",
+  );
+  const noModel = gt(
+    "The model chosen for this task is unavailable on this computer. Choose another model.",
   );
   const unavailable = gt("Check the connection and permissions, then try again.");
   const invalidSource = gt("Could not read your conversations. Try again.");
@@ -153,6 +167,28 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       ? defaults.defaultWorkspaceMode
       : "local";
   const branch = target?.kind === "project" ? (checkout.data?.refName ?? null) : null;
+  // The model a handoff starts on is the person's to choose, never the Assistant's own.
+  const targetConfig = serverConfigForCwd(
+    useEnvironmentServerConfig(target?.environmentId ?? null),
+    projectRoot ?? null,
+  );
+  const sticky = useStickyComposerModelSelection();
+  const [picked, setPicked] = useState<ModelSelection | null>(null);
+  const targetProjectId = target?.project?.id ?? null;
+  const models =
+    target && target.kind !== "assistant" ? handoffModelOptions(targetConfig, targetProjectId) : [];
+  const handoff = handoffModel({
+    config: targetConfig,
+    projectId: targetProjectId,
+    options: models,
+    picked,
+    projectDefault: target?.project
+      ? defaults.projectSettings.settings.defaultModelSelection
+      : targetConfig
+        ? resolveProjectSettings(targetConfig.settings, null).settings.defaultModelSelection
+        : null,
+    sticky,
+  });
 
   async function run<T>(operation: () => Promise<T>) {
     if (lock.current || !focused()) return;
@@ -213,7 +249,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       const { environmentId, instanceId, model } = host;
       if (!valid(environmentId, excerpts)) return;
       const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
-      if (!config?.assistantReplies || !assistantClaude(config, null, null, { instanceId, model }))
+      if (!config?.assistantReplies || assistantClaude(config, instanceId)?.model !== model)
         return setError(noClaude);
       if (attachments.length && !config.assistantAttachments)
         return setError(gt("This server does not support file attachments."));
@@ -247,7 +283,6 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
   }
 
   function transfer(
-    host: Host,
     mode: "agent" | "chat",
     draft: Pick<QueuedThreadMessage, "text" | "attachments" | "context">,
     excerpts: readonly AssistantExcerpt[],
@@ -261,6 +296,8 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
         (target.kind === "chat") !== (mode === "chat")
       )
         return setError(unavailable);
+      const chosen = handoff;
+      if (!chosen) return setError(noModel);
       const { environmentId } = target;
       if (!valid(environmentId, excerpts)) return;
       if (notes && draft.attachments.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
@@ -284,17 +321,10 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       const settings = target.project
         ? defaults.projectSettings.settings
         : resolveProjectSettings(config.settings, project.id, project).settings;
-      // On the Assistant's own computer the task keeps its Sonnet account; another computer
-      // uses its own Sonnet, the same account when it has one.
-      const selection = { instanceId: host.instanceId, model: host.model };
-      const local = environmentId === host.environmentId;
-      const model = assistantClaude(
-        config,
-        project.id,
-        local ? null : selection,
-        local ? selection : null,
-      );
-      if (!model) return setError(noClaude);
+      const offered = (current: ServerConfig | null | undefined) =>
+        handoffModelOptions(current, project.id).some((o) => sameModel(o.selection, chosen));
+      const runtimeMode = handoffRuntimeMode(config, chosen);
+      if (!offered(config) || !runtimeMode) return setError(noModel);
       if (workspaceMode === "worktree" && !branch)
         return setError(gt("Choose a base branch in a new task to use a worktree."));
       const message = buildAssistantDelivery({
@@ -305,7 +335,8 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
         mode,
         target,
         project,
-        model,
+        model: chosen,
+        runtimeMode,
         workspaceMode,
         branch,
         startFromOrigin: settings.newWorktreesStartFromOrigin,
@@ -327,8 +358,8 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
           appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
           project.workspaceRoot,
         );
-        if (!assistantClaude(latest, project.id, null, model)) {
-          setError(noClaude);
+        if (!offered(latest)) {
+          setError(noModel);
           return false;
         }
         return true;
@@ -336,5 +367,19 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
       if (queued) return { environmentId, threadId: message.threadId, mode };
     });
   }
-  return { read, ask, transfer, ready, workspaceMode, branch, busy, error, setError, focused };
+  return {
+    read,
+    ask,
+    transfer,
+    ready,
+    workspaceMode,
+    branch,
+    busy,
+    error,
+    setError,
+    focused,
+    models,
+    model: handoff,
+    chooseModel: setPicked,
+  };
 }

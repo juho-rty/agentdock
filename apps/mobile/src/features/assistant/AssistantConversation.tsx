@@ -1,21 +1,29 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { useGT } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { ControlPill } from "../../components/ui/ControlPill";
+import {
+  LiquidMetalButton,
+  LiquidMetalSurface,
+  liquidMetalForeground,
+  useLiquidMetalFinish,
+  type LiquidMetalFinish,
+} from "../../components/ui/LiquidMetal";
 import { Menu } from "../../components/ui/Menu";
+import { sameModel } from "../../lib/assistantHandoff";
+import { groupByProvider, type ModelOption } from "../../lib/modelOptions";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
-import { AssistantAvatar } from "./AssistantAvatar";
 import type { AssistantTurn } from "./assistantHistory";
 import { destinationKey, type Destination } from "./useAssistantCatalog";
 import type { PendingTurn } from "./useAssistantConversation";
@@ -29,6 +37,8 @@ type Row = {
 
 // Like the thread feed: the end stays in view as rows arrive and measure.
 const FOLLOW_END = { animated: false, on: { dataChange: true, itemLayout: true, layout: true } };
+// How close to the end still counts as reading the latest message.
+const END_SLOP = 48;
 
 /** The Assistant's messages, shown like a thread: the request in a bubble, then the reply. */
 export function AssistantConversation(props: {
@@ -42,10 +52,14 @@ export function AssistantConversation(props: {
   readonly choose: (destination: Destination) => void;
   readonly choices: readonly Destination[];
   readonly computerLabels: Readonly<Record<EnvironmentId, string>>;
+  readonly models: readonly ModelOption[];
+  readonly model: ModelSelection | null;
+  readonly chooseModel: (selection: ModelSelection) => void;
   readonly startDisabled: boolean;
 }) {
   const gt = useGT();
   const styles = useMarkdownPreviewStyles();
+  const quiet = useLiquidMetalFinish(false);
   const listRef = useRef<LegendListRef | null>(null);
   const pendingId = props.pending?.id ?? null;
   const { anchorId } = props;
@@ -59,25 +73,36 @@ export function AssistantConversation(props: {
       !pendingId && seenPending && props.turns.at(-1)?.id === seenPending ? seenPending : null,
     );
   }
+  const revealed = useRef<string | null>(null);
+  // Kept from scrolling: whether the reader was at the end before a new message changed it.
+  const atEnd = useRef(true);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- brings a follow-up into view even when the reader had scrolled up to read; a new conversation's first message anchors itself
+  // At the end, the list follows a sent message by itself. A reader who had scrolled up jumps to
+  // it at once: an animated scroll aims at the unmeasured row while the keyboard lowers, so it
+  // overshoots the real end and springs back. A new conversation's first message anchors itself.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- brings a follow-up into view when the reader had scrolled up to read
   useEffect(() => {
-    if (!pendingId || pendingId === anchorId) return;
-    const frame = requestAnimationFrame(() => {
-      void listRef.current?.scrollToEnd({ animated: true });
-    });
-    return () => cancelAnimationFrame(frame);
+    if (!pendingId || pendingId === anchorId || atEnd.current) return;
+    atEnd.current = true;
+    void listRef.current?.scrollToEnd({ animated: false });
   }, [pendingId, anchorId]);
 
-  const revealRow = (index: number) => {
+  const revealRow = (id: string, index: number) => {
+    if (revealed.current === id) return;
+    revealed.current = id;
     requestAnimationFrame(() => {
-      void listRef.current?.scrollToIndex({
-        index,
-        viewPosition: 0,
-        viewOffset: CHAT_LIST_ANCHOR_OFFSET,
-        animated: true,
-      });
-      setReveal(null);
+      const list = listRef.current;
+      const done = () => setReveal((current) => (current === id ? null : current));
+      if (!list) return done();
+      // End following resumes only once the reply has scrolled into place.
+      void list
+        .scrollToIndex({
+          index,
+          viewPosition: 0,
+          viewOffset: CHAT_LIST_ANCHOR_OFFSET,
+          animated: true,
+        })
+        .finally(done);
     });
   };
   const rows: Row[] = props.turns.map((turn) => ({
@@ -93,7 +118,6 @@ export function AssistantConversation(props: {
       turn: null,
       pending: props.pending,
     });
-  const lastId = rows.at(-1)?.id;
   // As in a thread, a new conversation's first message moves to the top and its reply fills in below.
   const anchorIndex = anchorId ? rows.findIndex((row) => row.id === anchorId) : -1;
   const place = (d: Destination) =>
@@ -103,6 +127,12 @@ export function AssistantConversation(props: {
         ? gt("Chat", { $context: "where an Assistant handoff starts, a separate chat" })
         : gt("Scratch");
   const computer = (d: Destination) => props.computerLabels[d.environmentId] ?? d.label;
+  const modelOption =
+    props.models.find((option) => sameModel(option.selection, props.model)) ?? null;
+  const modelLabel = modelOption?.label ?? gt("Choose model");
+  const providerLabel = modelOption?.providerBadge?.showBadge
+    ? modelOption.providerBadge.displayName
+    : (modelOption?.providerLabel ?? null);
   return (
     <LegendList
       ref={listRef}
@@ -116,11 +146,19 @@ export function AssistantConversation(props: {
         ? { anchoredEndSpace: { anchorIndex, anchorOffset: CHAT_LIST_ANCHOR_OFFSET } }
         : {})}
       maintainScrollAtEnd={reveal ? false : FOLLOW_END}
+      onScroll={(event) => {
+        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+        atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - END_SLOP;
+      }}
+      scrollEventThrottle={32}
       extraData={[
         styles.nativeTextStyle,
         props.startDisabled,
         props.choices,
         props.computerLabels,
+        props.models,
+        props.model,
+        quiet,
         reveal,
       ]}
       data={rows}
@@ -136,7 +174,7 @@ export function AssistantConversation(props: {
         return (
           <View
             className="gap-2 py-3"
-            onLayout={item.id === reveal ? () => revealRow(index) : undefined}
+            onLayout={item.id === reveal ? () => revealRow(item.id, index) : undefined}
           >
             <View className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5">
               <Text selectable className="text-base text-user-bubble-foreground">
@@ -179,41 +217,23 @@ export function AssistantConversation(props: {
               </View>
             ) : null}
             {turn?.handoff ? (
-              <Pressable
+              <LiquidMetalButton
+                accessibilityRole="link"
+                style={{ alignSelf: "flex-start" }}
+                icon={turn.handoff.mode === "agent" ? "hammer" : "bubble.left.and.bubble.right"}
+                label={turn.handoff.mode === "agent" ? gt("Open Agent task") : gt("Open chat")}
+                trailingIcon="arrow.up.right"
                 onPress={() => {
                   if (turn.handoff) props.open(turn.handoff);
                 }}
-                accessibilityRole="link"
-                className="min-h-12 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-2"
-              >
-                <SymbolView
-                  name={turn.handoff.mode === "agent" ? "robot" : "text.bubble"}
-                  size={17}
-                  tintColorClassName="accent-icon"
-                />
-                <Text className="flex-1 text-sm font-t3-medium">
-                  {turn.handoff.mode === "agent" ? gt("Open Agent task") : gt("Open chat")}
-                </Text>
-                <SymbolView
-                  name="arrow.up.right"
-                  size={14}
-                  tintColorClassName="accent-icon-muted"
-                />
-              </Pressable>
-            ) : null}
-            {turn && item.id === lastId ? (
-              // The Assistant signs its latest reply with its icon.
-              <View className="pt-1">
-                <AssistantAvatar size={20} />
-              </View>
+              />
             ) : null}
             {pending && !proposal ? (
               <View
                 accessible
                 accessibilityLabel={status}
-                className="min-h-8 flex-row items-center gap-2"
+                className="min-h-8 flex-row items-center"
               >
-                <AssistantAvatar size={22} working />
                 <ShimmeringWorkContent
                   icon="brain"
                   iconSubtleColor="transparent"
@@ -223,10 +243,25 @@ export function AssistantConversation(props: {
               </View>
             ) : null}
             {proposal && target ? (
-              <View className="gap-3 rounded-2xl border border-border bg-card p-3">
-                <View className="flex-row items-center gap-2">
-                  <AssistantAvatar size={22} />
-                  <Text className="flex-1 text-sm font-t3-medium">
+              <View className="gap-2.5 rounded-[24px] border border-border bg-card p-3.5">
+                <View className="flex-row items-center gap-2.5 pb-0.5">
+                  <LiquidMetalSurface
+                    finish={quiet}
+                    radius={15}
+                    style={{
+                      width: 30,
+                      height: 30,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <SymbolView
+                      name={agent ? "hammer" : "bubble.left.and.bubble.right"}
+                      size={14}
+                      tintColor={liquidMetalForeground(quiet)}
+                    />
+                  </LiquidMetalSurface>
+                  <Text className="flex-1 font-t3-semibold" style={{ fontSize: 15 }}>
                     {agent ? gt("Hand this to an Agent?") : gt("Continue in a separate chat?")}
                   </Text>
                 </View>
@@ -253,35 +288,66 @@ export function AssistantConversation(props: {
                     if (next) props.choose(next);
                   }}
                 >
-                  <View className="min-h-10 flex-row items-center gap-1.5 rounded-xl bg-subtle px-3 py-2">
-                    <SymbolView
-                      name={target.kind === "chat" ? "text.bubble" : "folder"}
-                      size={14}
-                      tintColorClassName="accent-icon-muted"
-                    />
-                    <Text className="shrink text-sm font-t3-medium" numberOfLines={1}>
-                      {place(target)}
-                    </Text>
-                    <SymbolView
-                      name="desktopcomputer"
-                      size={13}
-                      tintColorClassName="accent-icon-muted"
-                    />
-                    <Text className="shrink text-sm text-foreground-muted" numberOfLines={1}>
-                      {computer(target)}
-                    </Text>
-                    <View className="flex-1" />
-                    <SymbolView
-                      name="chevron.down"
-                      size={12}
-                      tintColorClassName="accent-icon-muted"
-                    />
-                  </View>
+                  <MetalChoice
+                    finish={quiet}
+                    leading={
+                      <SymbolView
+                        name={target.kind === "chat" ? "text.bubble" : "folder"}
+                        size={14}
+                        tintColor={liquidMetalForeground(quiet)}
+                      />
+                    }
+                    label={place(target)}
+                    detail={computer(target)}
+                  />
                 </Menu>
-                <View className="flex-row justify-end gap-2">
-                  <ControlPill variant="pill" label={gt("Edit")} onPress={props.edit} />
-                  <ControlPill
-                    variant="primary"
+                <Menu
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Model for this task: {model}", { model: modelLabel })}
+                  actions={groupByProvider(props.models).map((group) => ({
+                    id: "provider:" + group.providerKey,
+                    title: group.providerLabel,
+                    displayInline: true,
+                    subactions: group.models.map((option) => ({
+                      id: option.key,
+                      title: option.label,
+                      state: sameModel(option.selection, props.model)
+                        ? ("on" as const)
+                        : ("off" as const),
+                    })),
+                  }))}
+                  onPressAction={({ nativeEvent }) => {
+                    const next = props.models.find((option) => option.key === nativeEvent.event);
+                    if (next) props.chooseModel(next.selection);
+                  }}
+                >
+                  <MetalChoice
+                    finish={quiet}
+                    leading={
+                      modelOption ? (
+                        <ProviderIcon
+                          provider={modelOption.providerDriver}
+                          iconUrl={modelOption.providerIconUrl}
+                          size={15}
+                        />
+                      ) : (
+                        <SymbolView
+                          name="cube"
+                          size={14}
+                          tintColor={liquidMetalForeground(quiet)}
+                        />
+                      )
+                    }
+                    label={modelLabel}
+                    detail={providerLabel}
+                  />
+                </Menu>
+                <View className="flex-row justify-end gap-2 pt-1">
+                  <LiquidMetalButton icon="pencil" label={gt("Edit")} onPress={props.edit} />
+                  <LiquidMetalButton
+                    prominent
+                    icon="play"
                     label={agent ? gt("Start task") : gt("Start chat")}
                     disabled={props.startDisabled}
                     onPress={props.start}
@@ -293,5 +359,52 @@ export function AssistantConversation(props: {
         );
       }}
     />
+  );
+}
+
+/** A menu trigger with a liquid metal face: what is chosen, and where it belongs. */
+function MetalChoice(props: {
+  readonly finish: LiquidMetalFinish;
+  readonly leading: ReactNode;
+  readonly label: string;
+  readonly detail: string | null;
+}) {
+  const color = liquidMetalForeground(props.finish);
+  return (
+    <LiquidMetalSurface
+      finish={props.finish}
+      radius={14}
+      style={{
+        minHeight: 44,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 12,
+      }}
+    >
+      {props.leading}
+      <Text
+        className="shrink font-t3-semibold text-sm"
+        style={{ color }}
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.4}
+      >
+        {props.label}
+      </Text>
+      {props.detail ? (
+        <Text
+          className="shrink text-sm"
+          style={{ color, opacity: 0.62 }}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.4}
+        >
+          {props.detail}
+        </Text>
+      ) : null}
+      <View className="flex-1" />
+      <View style={{ opacity: 0.6 }}>
+        <SymbolView name="chevron.down" size={12} tintColor={color} />
+      </View>
+    </LiquidMetalSurface>
   );
 }
