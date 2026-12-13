@@ -995,7 +995,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
       root.render(<AssistantWorkspaceScreen />);
     });
 
-    expect(container.textContent).not.toContain("Delegate work, check mail");
+    expect(container.textContent).not.toContain("Your briefing appears here");
     expect(container.textContent).not.toContain("LoadingIndicator");
 
     await act(async () => {

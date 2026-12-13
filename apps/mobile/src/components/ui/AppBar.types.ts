@@ -82,6 +82,11 @@ export interface AppBarProps {
   readonly subtitle?: string | null;
   readonly actions?: ReadonlyArray<AppBarAction>;
   /**
+   * iOS: a button at the start of the bar, after Back or the sidebar button. Android keeps that
+   * slot for navigation, so it becomes the first action.
+   */
+  readonly leadingAction?: AppBarAction;
+  /**
    * Pull-to-refresh is the gesture on both platforms. Android also lists this in the overflow
    * menu, or shows it as a button in a bottom sheet, where the sheet owns the pull.
    */

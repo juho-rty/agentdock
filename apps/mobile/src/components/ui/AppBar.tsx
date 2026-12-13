@@ -225,7 +225,7 @@ export function AppBar(props: AppBarProps) {
             onPress={props.onClose}
           />
         </Toolbar>
-      ) : rootBack || splitBack || sidebarToggle || compose ? (
+      ) : rootBack || splitBack || sidebarToggle || compose || props.leadingAction ? (
         <Toolbar placement="left">
           {rootBack ? (
             <ScreenHeaderButton
@@ -252,6 +252,13 @@ export function AppBar(props: AppBarProps) {
               icon="square.and.pencil"
               onPress={compose}
               separateBackground
+            />
+          ) : null}
+          {props.leadingAction ? (
+            <ScreenHeaderButton
+              {...props.leadingAction}
+              icon={iosIcon(props.leadingAction.icon)}
+              separateBackground={props.leadingAction.separateBackground ?? true}
             />
           ) : null}
         </Toolbar>

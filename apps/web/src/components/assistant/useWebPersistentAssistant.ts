@@ -25,6 +25,7 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
+import { latestAssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import {
   ASSISTANT_ROUTINE_PRESETS,
   buildAssistantRoutineUpsertInput,
@@ -271,8 +272,20 @@ export function useWebPersistentAssistant() {
     activeThreadRef ? childThreadApprovalsAtom(activeThreadRef) : EMPTY_CHILD_APPROVALS_ATOM,
   );
 
+  // A fresh conversation shows the main thread's latest briefing when it is already loaded.
+  const mainThreadRef =
+    environmentId && assistantThreads[0] && assistantThreads[0].id !== activeThreadId
+      ? scopeThreadRef(environmentId, assistantThreads[0].id)
+      : null;
+  const mainThreadDetail = useAtomValue(
+    mainThreadRef ? environmentThreadDetails.threadAtom(mainThreadRef) : EMPTY_THREAD_ATOM,
+  );
+
   const projection = threadDetail?.projection ?? null;
   const visibleTurnItems = projection?.visibleTurnItems ?? [];
+  const briefing =
+    latestAssistantBriefing(visibleTurnItems) ??
+    latestAssistantBriefing(mainThreadDetail?.projection?.visibleTurnItems ?? []);
   const subagents = projection?.subagents ?? [];
   const pendingApprovals = pendingRequests?.approvals ?? [];
   const pendingUserInputs = pendingRequests?.userInputs ?? [];
@@ -794,6 +807,7 @@ export function useWebPersistentAssistant() {
     },
     deleteConversation,
     visibleTurnItems,
+    briefing,
     tasks,
     taskByChildKey,
     pendingApprovals,

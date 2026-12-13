@@ -2,6 +2,7 @@ import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 import {
@@ -44,6 +45,12 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadComposer } from "../threads/ThreadComposer";
 import { AssistantApprovalCard, AssistantQuestionCard } from "./AssistantApprovalCard";
 import { AssistantAvatar } from "./AssistantAvatar";
+import {
+  AssistantBottomBar,
+  AssistantBriefingCard,
+  AssistantDisclaimer,
+  useAssistantGreeting,
+} from "./AssistantBriefingCard";
 import { AssistantFeed } from "./AssistantFeed";
 import { AssistantTasksView } from "./AssistantTasksView";
 import { usePersistentAssistant } from "./usePersistentAssistant";
@@ -56,6 +63,8 @@ const FEED_END_GAP = 12;
 const ESTIMATED_COMPOSER_PILL_HEIGHT = 56;
 /** Local SQLite thread cache reads finish well within this, avoiding a spinner flash. */
 const HYDRATION_SPINNER_DELAY_MS = 400;
+/** The Assistant's own tab bar and the gap above it, where no workspace tab bar sits beneath. */
+const BOTTOM_BAR_CLEARANCE = 52 + 10;
 
 export function AssistantWorkspaceScreen() {
   return <Assistant workspace />;
@@ -87,8 +96,16 @@ function Assistant({
   const restingTabClearance = workspace
     ? (tabs?.restingBottomClearance ?? tabs?.bottomClearance ?? 0)
     : 0;
-  const restingBottom = Math.max(10, insets.bottom, restingTabClearance);
-  const composerBottomInset = Math.max(composerInset, restingTabClearance - COMPOSER_BOTTOM_GUTTER);
+  // Like the reference phone layout, the Assistant brings its own tab bar where the workspace's
+  // isn't beneath it; it stays put under the keyboard, as a tab bar does.
+  const showBottomBar = restingTabClearance === 0;
+  const bottomBarOffset = Math.max(10, insets.bottom);
+  const bottomClearance = showBottomBar
+    ? bottomBarOffset + BOTTOM_BAR_CLEARANCE
+    : restingTabClearance;
+  const restingBottom = Math.max(10, insets.bottom, bottomClearance);
+  const composerBottomInset = Math.max(composerInset, bottomClearance - COMPOSER_BOTTOM_GUTTER);
+  const openComputers = () => void navigation.navigate("Connections");
 
   useHardwareBack(state.view !== "chat", () => {
     if (workspace && tabs && !tabs.isTabActive("assistant")) return false;
@@ -96,62 +113,85 @@ function Assistant({
     return true;
   });
 
-  const actions: AppBarAction[] = !isHistory
+  const openHistory: AppBarAction = {
+    icon: "line.3.horizontal",
+    accessibilityLabel: gt("Assistant conversations"),
+    onPress: () => {
+      state.collapseComposer();
+      state.setView("history");
+    },
+    disabled: !state.environmentId,
+  };
+  // One shared capsule on iOS, as the reference's pill of two buttons.
+  const pillActions: AppBarAction[] = [
+    {
+      icon: "square.grid.2x2",
+      accessibilityLabel: gt("Tasks and routines"),
+      selected: state.view === "tasks",
+      separateBackground: false,
+      onPress: () => {
+        state.collapseComposer();
+        state.setView(state.view === "tasks" ? "chat" : "tasks");
+      },
+      disabled: !state.environmentId,
+    },
+    {
+      icon: "square.and.pencil",
+      accessibilityLabel: gt("New conversation"),
+      separateBackground: false,
+      onPress: () => state.selectConversation(null),
+      disabled: !state.environmentId,
+    },
+  ];
+
+  const menus: AppBarMenu[] = isHistory
     ? [
         {
-          icon: "clock",
-          accessibilityLabel: gt("Assistant conversations"),
-          onPress: () => {
-            state.collapseComposer();
-            state.setView("history");
-          },
-          disabled: !state.environmentId,
-        },
-        {
-          icon: "square.and.pencil",
-          accessibilityLabel: gt("New conversation"),
-          onPress: () => state.selectConversation(null),
-          disabled: !state.environmentId,
-        },
-      ]
-    : [];
-
-  const menus: AppBarMenu[] =
-    !isHistory && state.hosts.length > 1
-      ? [
-          {
-            title: gt("Assistant computer"),
-            icon: "desktopcomputer",
-            items: state.hosts.map((host) => ({
+          title: gt("Assistant computer"),
+          icon: "laptopcomputer",
+          items: [
+            ...state.hosts.map((host) => ({
               id: host.environmentId,
               title: host.environmentLabel,
               selected: host.environmentId === state.environmentId,
               onPress: () => state.selectHost(host.environmentId),
             })),
-          },
-        ]
-      : [];
+            { id: "manage-computers", title: gt("Manage computers"), onPress: openComputers },
+          ],
+        },
+      ]
+    : [];
 
   const header = {
     title: isHistory ? gt("Conversations") : gt("Assistant"),
-    actions,
     ...(menus.length > 0 ? { menus } : {}),
   };
 
-  // The bar carries the Assistant's icon, where the launch icon lands when the app opens here.
+  const working = state.activeThreadBusy;
+  const attention = state.attentionCount > 0;
+  // The Assistant's face, centred in the bar, shows whether it is working.
   const titleContent = !isHistory ? (
-    <View className="flex-row items-center gap-2" accessible accessibilityRole="header">
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={working ? gt("Assistant is working") : gt("Assistant")}
+      onPress={() => state.setView("chat")}
+      className={cn(
+        "size-10 items-center justify-center rounded-full border bg-card",
+        working ? "border-primary" : "border-border/80",
+      )}
+    >
       <LaunchIconTarget kind="icon">
-        <AssistantAvatar size={26} />
+        <AssistantAvatar size={28} />
       </LaunchIconTarget>
-      <Text
-        className="font-t3-bold text-foreground"
-        style={{ fontSize: 19, letterSpacing: -0.4 }}
-        maxFontSizeMultiplier={1.4}
-      >
-        {gt("Assistant")}
-      </Text>
-    </View>
+      {working || attention ? (
+        <View
+          className={cn(
+            "absolute right-0 bottom-0 size-3 rounded-full border-2 border-card",
+            attention ? "bg-warning-foreground" : "bg-primary",
+          )}
+        />
+      ) : null}
+    </Pressable>
   ) : undefined;
 
   return (
@@ -159,8 +199,9 @@ function Assistant({
       {workspace ? (
         <AppBar
           {...header}
-          {...(titleContent ? { titleContent } : {})}
-          optionsVersion={[state.view, state.environmentId, state.hosts.length]}
+          {...(titleContent ? { titleContent, leadingAction: openHistory } : {})}
+          actions={isHistory ? [] : pillActions}
+          optionsVersion={[state.view, state.environmentId, state.hosts.length, working, attention]}
           {...(isHistory
             ? {
                 onBack: () => state.setView("chat"),
@@ -172,6 +213,7 @@ function Assistant({
       ) : (
         <SheetHeader
           {...header}
+          actions={isHistory ? [] : [openHistory, ...pillActions]}
           onClose={isHistory ? () => state.setView("chat") : () => navigation.goBack()}
         />
       )}
@@ -184,8 +226,6 @@ function Assistant({
             paddingBottom: isHistory ? restingBottom : 0,
           }}
         >
-          {!isHistory ? <AssistantModeBar state={state} /> : null}
-
           {state.error && !isHistory ? (
             <Pressable onPress={state.clearError} className="px-4 py-1.5">
               <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
@@ -222,88 +262,25 @@ function Assistant({
           )}
         </View>
       </ScreenContent>
-    </View>
-  );
-}
-
-/**
- * Duet-style top switcher between the ongoing Chat stream and the Tasks & Routines hub.
- * Displays a live amber dot when approvals wait, or a sky pulse badge while background tasks run.
- */
-function AssistantModeBar({ state }: { readonly state: Model }) {
-  const gt = useGT();
-  const badgeCount = state.attentionCount > 0 ? state.attentionCount : state.activeTaskCount;
-  const hasAttention = state.attentionCount > 0;
-
-  return (
-    <View className="flex-row items-center justify-between px-4 pb-2 pt-1">
-      <View className="flex-row rounded-full border border-border/80 bg-card p-0.5">
-        <ModePill
-          label={gt("Chat")}
-          active={state.view === "chat"}
-          onPress={() => state.setView("chat")}
-        />
-        <ModePill
-          label={gt("Tasks")}
-          active={state.view === "tasks"}
-          badgeCount={badgeCount}
-          attention={hasAttention}
-          onPress={() => {
-            state.collapseComposer();
-            state.setView("tasks");
-          }}
-        />
-      </View>
-      {state.selectedHost && state.hosts.length > 1 ? (
-        <View className="flex-row items-center gap-1 px-2">
-          <SymbolView name="desktopcomputer" size={11} tintColorClassName="accent-icon-muted" />
-          <Text numberOfLines={1} className="max-w-[120px] text-xs text-foreground-muted">
-            {state.selectedHost.environmentLabel}
-          </Text>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function ModePill(props: {
-  readonly label: string;
-  readonly active: boolean;
-  readonly badgeCount?: number;
-  readonly attention?: boolean;
-  readonly onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="tab"
-      accessibilityState={{ selected: props.active }}
-      onPress={props.onPress}
-      className={cn(
-        "flex-row items-center gap-1.5 rounded-full px-3.5 py-1.5",
-        props.active ? "bg-subtle" : "bg-transparent active:opacity-70",
-      )}
-    >
-      <Text
-        className={cn(
-          "text-xs font-t3-semibold",
-          props.active ? "text-foreground" : "text-foreground-muted",
-        )}
-      >
-        {props.label}
-      </Text>
-      {props.badgeCount !== undefined && props.badgeCount > 0 ? (
+      {showBottomBar ? (
         <View
-          className={cn(
-            "min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5",
-            props.attention ? "bg-warning-foreground" : "bg-primary",
-          )}
+          pointerEvents="box-none"
+          style={{ position: "absolute", left: 16, right: 16, bottom: bottomBarOffset }}
         >
-          <Text className="text-2xs font-t3-bold tabular-nums text-primary-foreground">
-            {props.badgeCount}
-          </Text>
+          <AssistantBottomBar
+            view={state.view}
+            ready={state.environmentId !== null}
+            onChat={() => state.setView("chat")}
+            onTasks={() => {
+              state.collapseComposer();
+              state.setView("tasks");
+            }}
+            onCompose={() => state.selectConversation(null)}
+            onComputers={openComputers}
+          />
         </View>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 
@@ -391,6 +368,43 @@ function AssistantChatPane({
     ) !== null;
   const activeApproval = state.pendingApprovals[0] ?? null;
   const activeQuestion = state.pendingUserInputs[0] ?? null;
+  // Read once per mount: the greeting follows the time of day the pane opened at.
+  const [now] = useState(() => new Date());
+  const greeting = useAssistantGreeting(state.briefing?.name ?? null, now);
+  const startBriefing: AssistantBriefing = state.briefing ?? {
+    name: null,
+    summary: gt(
+      "Your briefing appears here after the Assistant's morning check-in. Until then, start with one of these.",
+    ),
+    suggestions: [
+      {
+        kind: "task",
+        title: gt("Today's briefing"),
+        detail: gt(
+          "I'll check pending approvals, active threads and urgent mail, and lead with what needs you.",
+        ),
+        prompt: gt("Give me today's briefing: pending approvals, active threads, and urgent mail."),
+      },
+      {
+        kind: "research",
+        title: gt("Needs my attention"),
+        detail: gt(
+          "I'll look for approvals, questions and stuck tasks waiting on you across your computers.",
+        ),
+        prompt: gt("What needs my attention or decision right now?"),
+      },
+      {
+        kind: "mail",
+        title: gt("Recent mail"),
+        detail: gt(
+          "I'll summarize your recent important emails and point out anything that needs a reply.",
+        ),
+        prompt: gt(
+          "Summarize my recent important emails and highlight anything that needs a reply.",
+        ),
+      },
+    ],
+  };
 
   return (
     <View className="min-h-0 flex-1" onLayout={handlePaneLayout}>
@@ -432,6 +446,7 @@ function AssistantChatPane({
             freeze={freeze}
             sendingWithKeyboard={sendingWithKeyboard}
             onOpenThread={state.openThread}
+            onStartSuggestion={(suggestion) => state.sendPrompt(suggestion.prompt)}
             onRespondChildApproval={state.respondToChildApproval}
           />
         ) : state.isHydratingActiveThread ? (
@@ -457,42 +472,28 @@ function AssistantChatPane({
             ) : null}
           </Animated.View>
         ) : (
-          <Animated.View
-            className="flex-1 items-center justify-center gap-5 px-8"
-            style={emptyStateBottomStyle}
-          >
-            <View className="items-center gap-1.5">
-              <Text className="text-center text-2xl font-t3-semibold">{greeting(gt)}</Text>
-              <Text className="text-center text-sm text-foreground-muted">
-                {gt("Delegate work, check mail, or review active tasks.")}
-              </Text>
-            </View>
-            {state.about ? (
-              <View className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5">
-                <SymbolView name="text.bubble" size={13} tintColorClassName="accent-icon-muted" />
-                <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
-                  {state.about}
-                </Text>
-              </View>
-            ) : state.canSend ? (
-              <View className="flex-row flex-wrap justify-center gap-2">
-                <QuickChip
-                  icon="sun.max"
-                  label={gt("Today's briefing")}
-                  onPress={() => state.sendQuickPrompt("briefing")}
-                />
-                <QuickChip
-                  icon="checkmark.circle"
-                  label={gt("Needs my attention")}
-                  onPress={() => state.sendQuickPrompt("attention")}
-                />
-                <QuickChip
-                  icon="envelope"
-                  label={gt("Recent mail")}
-                  onPress={() => state.sendQuickPrompt("mail")}
-                />
-              </View>
-            ) : null}
+          <Animated.View className="flex-1" style={emptyStateBottomStyle}>
+            <NativeScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerClassName="gap-3 px-4 pt-2 pb-4"
+            >
+              {state.about ? (
+                <View className="max-w-full flex-row items-center gap-1.5 self-start rounded-full border border-border bg-card px-3.5 py-1.5">
+                  <SymbolView name="text.bubble" size={13} tintColorClassName="accent-icon-muted" />
+                  <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
+                    {state.about}
+                  </Text>
+                </View>
+              ) : null}
+              <AssistantBriefingCard
+                briefing={startBriefing}
+                greeting={greeting}
+                now={now}
+                disabled={!state.canSend}
+                onStart={(suggestion) => state.sendPrompt(suggestion.prompt)}
+              />
+              <AssistantDisclaimer />
+            </NativeScrollView>
           </Animated.View>
         )}
       </View>
@@ -571,31 +572,6 @@ function AssistantChatPane({
       ) : null}
     </View>
   );
-}
-
-function QuickChip(props: {
-  readonly icon: "sun.max" | "checkmark.circle" | "envelope";
-  readonly label: string;
-  readonly onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      onPress={props.onPress}
-      className="min-h-10 flex-row items-center gap-2 rounded-full border border-border/80 bg-card px-4 active:opacity-70"
-    >
-      <SymbolView name={props.icon} size={15} tintColorClassName="accent-icon-muted" />
-      <Text className="text-sm font-t3-medium text-foreground">{props.label}</Text>
-    </Pressable>
-  );
-}
-
-function greeting(gt: ReturnType<typeof useGT>) {
-  const hour = new Date().getHours();
-  if (hour >= 5 && hour < 12) return gt("Good morning", { $context: "Assistant greeting" });
-  if (hour >= 12 && hour < 18) return gt("Good afternoon", { $context: "Assistant greeting" });
-  return gt("Good evening", { $context: "Assistant greeting" });
 }
 
 function ConversationHistory({ state }: { readonly state: Model }) {

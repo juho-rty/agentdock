@@ -10,6 +10,11 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  splitAssistantBriefing,
+  type AssistantBriefing,
+  type AssistantBriefingSuggestion,
+} from "@t3tools/shared/assistantBriefing";
 import { routinePresetFromPrompt } from "@t3tools/shared/assistantRoutines";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
@@ -30,6 +35,7 @@ import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadHtmlRender } from "../threads/HtmlRenderWebView";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
+import { AssistantBriefingCard, AssistantDisclaimer } from "./AssistantBriefingCard";
 import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
 
 type FeedRow =
@@ -45,6 +51,7 @@ type FeedRow =
       readonly kind: "assistant";
       readonly id: string;
       readonly text: string;
+      readonly briefing: AssistantBriefing | null;
       readonly streaming: boolean;
     }
   | {
@@ -134,6 +141,7 @@ export function AssistantFeed(props: {
   readonly freeze: SharedValue<boolean>;
   readonly sendingWithKeyboard: boolean;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onStartSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
   readonly onRespondChildApproval: (
     ref: ScopedThreadRef,
     requestId: RuntimeRequestId,
@@ -230,12 +238,13 @@ export function AssistantFeed(props: {
 
       if (item.type === "assistant_message") {
         if (item.phase === "commentary") continue;
-        const text = item.text.trim();
-        if (!text) continue;
+        const { text, briefing } = splitAssistantBriefing(item.text.trim());
+        if (!text && !briefing) continue;
         result.push({
           kind: "assistant",
           id: item.id,
           text,
+          briefing,
           streaming: item.streaming === true,
         });
         continue;
@@ -282,6 +291,7 @@ export function AssistantFeed(props: {
             kind: "assistant",
             id: `${item.id}:sent`,
             text: sent.trim(),
+            briefing: null,
             streaming: false,
           });
         }
@@ -378,6 +388,11 @@ export function AssistantFeed(props: {
         estimatedItemSize={110}
         initialScrollAtEnd
         alignItemsAtEnd
+        ListFooterComponent={
+          <View className="pt-2 pb-1">
+            <AssistantDisclaimer />
+          </View>
+        }
         data={rows}
         extraData={[styles.nativeTextStyle, props.busy, props.childApprovals]}
         keyExtractor={(row) => row.id}
@@ -415,17 +430,25 @@ export function AssistantFeed(props: {
 
             case "assistant":
               return (
-                <View className="py-1.5">
-                  <SelectableMarkdownText
-                    markdown={item.text}
-                    writingDirection={markdownProseDirection(item.text)}
-                    textStyle={styles.nativeTextStyle}
-                    onLinkPress={(href) => {
-                      if (/^https?:\/\//i.test(href)) {
-                        void tryOpenExternalUrl(href, "markdown-link");
-                      }
-                    }}
-                  />
+                <View className="gap-3 py-1.5">
+                  {item.text ? (
+                    <SelectableMarkdownText
+                      markdown={item.text}
+                      writingDirection={markdownProseDirection(item.text)}
+                      textStyle={styles.nativeTextStyle}
+                      onLinkPress={(href) => {
+                        if (/^https?:\/\//i.test(href)) {
+                          void tryOpenExternalUrl(href, "markdown-link");
+                        }
+                      }}
+                    />
+                  ) : null}
+                  {item.briefing ? (
+                    <AssistantBriefingCard
+                      briefing={item.briefing}
+                      onStart={props.onStartSuggestion}
+                    />
+                  ) : null}
                 </View>
               );
 

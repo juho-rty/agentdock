@@ -19,6 +19,10 @@
       "types": "./src/assistantRouting.ts",
       "import": "./src/assistantRouting.ts"
     },
+    "./assistantBriefing": {
+      "types": "./src/assistantBriefing.ts",
+      "import": "./src/assistantBriefing.ts"
+    },
     "./assistantRoutines": {
       "types": "./src/assistantRoutines.ts",
       "import": "./src/assistantRoutines.ts"

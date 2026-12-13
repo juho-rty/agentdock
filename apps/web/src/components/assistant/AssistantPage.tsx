@@ -5,6 +5,7 @@ import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRu
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
+  ProjectId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
   RuntimeRequestId,
@@ -14,6 +15,7 @@ import type {
 
 type PendingApproval = PendingThreadRequests["approvals"][number];
 type PendingUserInput = PendingThreadRequests["userInputs"][number];
+import { splitAssistantBriefing, type AssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import {
   ASSISTANT_ROUTINE_PRESETS,
   formatRoutineScheduleSummary,
@@ -26,18 +28,14 @@ import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
-  ArrowRightIcon,
   ArrowUpIcon,
   BellIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
-  ChevronDownIcon,
   ChevronRightIcon,
-  ClockIcon,
-  HistoryIcon,
   LaptopIcon,
   MailIcon,
-  MessageSquareIcon,
+  MenuIcon,
   PlayIcon,
   PlusIcon,
   SendIcon,
@@ -49,6 +47,7 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -62,6 +61,8 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuRadioGroup,
@@ -72,8 +73,15 @@ import {
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import {
+  AssistantBottomBar,
+  AssistantBriefingCard,
+  AssistantDisclaimer,
+  AssistantRoundButton,
+  AssistantTopBar,
+  useAssistantGreeting,
+} from "./AssistantChrome";
 import {
   useWebPersistentAssistant,
   type AssistantSubagentSummary,
@@ -93,6 +101,7 @@ type FeedRow =
       readonly kind: "assistant";
       readonly id: string;
       readonly text: string;
+      readonly briefing: AssistantBriefing | null;
       readonly streaming: boolean;
       /** Directly after another assistant message, which would otherwise read as one block. */
       readonly followsAssistant: boolean;
@@ -840,14 +849,216 @@ function AssistantHostUnreachable(props: {
   );
 }
 
-export function AssistantPage() {
+type AssistantModel = ReturnType<typeof useWebPersistentAssistant>;
+
+function AssistantConversationMenu(props: {
+  readonly assistant: AssistantModel;
+  readonly ready: boolean;
+  readonly nowMinuteMs: number;
+  readonly onOpenComputers: () => void;
+}) {
   const gt = useGT();
   const messages = useMessages();
+  const { assistant } = props;
+  const hostLabel = assistant.selectedHost?.label ?? assistant.unreachableHost?.label ?? null;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <AssistantRoundButton aria-label={gt("Assistant conversations")}>
+            <MenuIcon />
+          </AssistantRoundButton>
+        }
+      />
+      <MenuPopup align="start" className="w-72">
+        {assistant.assistantThreads.slice(0, 15).map((thread, index) => {
+          const isSelected = thread.id === assistant.activeThreadId;
+          const rel = formatRelativeTime(thread.updatedAt, props.nowMinuteMs, messages);
+          return (
+            <div
+              key={thread.id}
+              className={cn(
+                "group flex items-center gap-1 rounded-md pr-1",
+                isSelected && "bg-accent/70",
+              )}
+            >
+              <MenuItem
+                className="min-w-0 flex-1"
+                onClick={() => assistant.selectConversation(thread.id)}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium text-foreground">
+                    {index === 0 ? gt("Main thread") : thread.title}
+                  </div>
+                  {index === 0 && thread.title ? (
+                    <div className="truncate text-2xs text-muted-foreground">{thread.title}</div>
+                  ) : null}
+                </div>
+                {rel ? (
+                  <span className="shrink-0 text-2xs text-muted-foreground">{rel.value}</span>
+                ) : null}
+              </MenuItem>
+              {/* Out of the tab order so opening the menu never focuses a destructive action. */}
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={gt("Delete conversation")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void assistant.deleteConversation(thread.id);
+                }}
+                className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+              >
+                <Trash2Icon className="size-3.5" />
+              </button>
+            </div>
+          );
+        })}
+        {assistant.assistantThreads.length > 0 ? <MenuSeparator /> : null}
+        <MenuItem disabled={!props.ready} onClick={() => assistant.selectConversation(null)}>
+          <PlusIcon className="size-3.5" />
+          <T>New side conversation</T>
+        </MenuItem>
+        <MenuSeparator />
+        {assistant.hosts.length > 1 || assistant.unreachableHost ? (
+          <MenuGroup>
+            <MenuGroupLabel>
+              <T>Assistant computer</T>
+            </MenuGroupLabel>
+            <MenuRadioGroup
+              value={
+                assistant.selectedHost?.environmentId ?? assistant.unreachableHost?.environmentId
+              }
+              onValueChange={(value) => assistant.selectHost(value as EnvironmentId)}
+            >
+              {assistant.hosts.map((host) => (
+                <MenuRadioItem key={host.environmentId} value={host.environmentId} closeOnClick>
+                  {host.label}
+                </MenuRadioItem>
+              ))}
+            </MenuRadioGroup>
+            {assistant.unreachableHost ? (
+              <MenuItem onClick={assistant.switchToThisComputer}>
+                <T>Use this computer's Assistant</T>
+              </MenuItem>
+            ) : null}
+          </MenuGroup>
+        ) : hostLabel ? (
+          <MenuGroup>
+            <MenuGroupLabel>
+              <T>Assistant computer</T>
+            </MenuGroupLabel>
+            <div className="flex items-center gap-2 px-2 py-1 text-xs text-foreground">
+              <LaptopIcon className="size-3.5 text-muted-foreground" />
+              <span className="truncate">{hostLabel}</span>
+            </div>
+          </MenuGroup>
+        ) : null}
+        <MenuItem onClick={props.onOpenComputers}>
+          <LaptopIcon className="size-3.5" />
+          <T>Manage computers</T>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+function AssistantComposer(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId | null;
+  readonly preserveScrollDuring: (resize: () => void) => void;
+  readonly draftText: string;
+  readonly placeholder: string;
+  readonly busy: boolean;
+  readonly onDraftChange: (text: string) => void;
+  readonly onSend: (text: string) => Promise<unknown>;
+  readonly onStop: () => void;
+}) {
+  const gt = useGT();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { draftText, preserveScrollDuring } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the textarea to its value, including when a send clears it
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea || textarea.value !== draftText) return;
+    preserveScrollDuring(() => {
+      textarea.style.height = "auto";
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+    });
+  }, [draftText, preserveScrollDuring]);
+  const speech = useTextFieldSpeech({
+    environmentId: props.environmentId,
+    projectId: props.projectId,
+    ownerKey: JSON.stringify(["assistant-composer", props.environmentId]),
+    text: props.draftText,
+    textareaRef,
+    onTextChange: props.onDraftChange,
+    offerSetup: true,
+  });
+  const submit = () =>
+    speech.submitAfterDictation((text) => {
+      void props.onSend(text).then(() => textareaRef.current?.focus());
+    });
+  const sendDisabled =
+    speech.preparing || (props.draftText.trim().length === 0 && !speech.blocksSubmission);
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+      className="flex flex-wrap items-end gap-2 rounded-4xl border border-border bg-card py-2 pr-2 pl-4 shadow-sm focus-within:border-ring"
+    >
+      <textarea
+        ref={textareaRef}
+        rows={1}
+        value={props.draftText}
+        aria-label={gt("Message Assistant")}
+        readOnly={speech.freezesEditor}
+        onChange={(event) => props.onDraftChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            if (!event.repeat) submit();
+          }
+        }}
+        placeholder={props.placeholder}
+        className="max-h-40 min-h-[24px] flex-1 resize-none self-center bg-transparent py-1 text-sm leading-6 text-foreground placeholder:text-muted-foreground outline-none"
+      />
+      <div className="flex shrink-0 items-center gap-1.5">
+        <TextFieldSpeechControls speech={speech} />
+        {props.busy ? (
+          <Button
+            type="button"
+            size="icon-sm-pill"
+            variant="outline"
+            aria-label={gt("Stop response")}
+            onClick={props.onStop}
+          >
+            <SquareIcon className="size-3.5 fill-current" />
+          </Button>
+        ) : null}
+        <Button
+          type="submit"
+          size="icon-sm-pill"
+          variant="default"
+          disabled={sendDisabled}
+          aria-label={gt("Send message")}
+        >
+          <ArrowUpIcon className="size-4" />
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function AssistantPage() {
+  const gt = useGT();
   const nowMinute = useNowMinute();
   const nowMinuteMs = Date.parse(`${nowMinute}:00.000Z`);
   const navigate = useNavigate();
   const assistant = useWebPersistentAssistant();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { attachScroll, attachContent, stickToBottom, preserveScrollDuring } = useStickToBottom();
 
   const openThread = (ref: ScopedThreadRef) => {
@@ -856,6 +1067,7 @@ export function AssistantPage() {
       params: { environmentId: ref.environmentId, threadId: ref.threadId },
     });
   };
+  const openComputers = () => void navigate({ to: "/settings/connections" });
 
   // Build Duet-style message stream from the persistent OrchestrationV2 thread projection.
   const rows: ReadonlyArray<FeedRow> = (() => {
@@ -909,12 +1121,13 @@ export function AssistantPage() {
 
       if (item.type === "assistant_message") {
         if (item.phase === "commentary") continue;
-        const text = item.text.trim();
-        if (!text) continue;
+        const { text, briefing } = splitAssistantBriefing(item.text.trim());
+        if (!text && !briefing) continue;
         out.push({
           kind: "assistant",
           id: item.id,
           text,
+          briefing,
           streaming: item.streaming === true,
           followsAssistant: out.at(-1)?.kind === "assistant",
         });
@@ -982,6 +1195,7 @@ export function AssistantPage() {
             kind: "assistant",
             id: `${item.id}:sent`,
             text: sent.trim(),
+            briefing: null,
             streaming: false,
             followsAssistant: out.at(-1)?.kind === "assistant",
           });
@@ -1017,47 +1231,56 @@ export function AssistantPage() {
     if (activeThreadKey !== null) stickToBottom();
   }, [activeThreadKey, stickToBottom]);
 
-  const draftText = assistant.draftText;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the textarea to its value, including when a send clears it
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea || textarea.value !== draftText) return;
-    preserveScrollDuring(() => {
-      textarea.style.height = "auto";
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
-    });
-  }, [draftText, preserveScrollDuring]);
-
-  const handleSend = async (overrideText?: string) => {
-    const text = overrideText ?? assistant.draftText;
+  const handleSend = async (text: string, fromDraft: boolean) => {
     if (!text.trim()) return;
     stickToBottom();
-    await assistant.sendText(text, overrideText === undefined);
-    textareaRef.current?.focus();
+    await assistant.sendText(text, fromDraft);
   };
 
-  const starterPrompts = [
-    {
-      label: gt("Check my recent emails"),
-      prompt: gt("Summarize my unread or important emails from today and flag anything urgent."),
-    },
-    {
-      label: gt("What's running across my computers?"),
-      prompt: gt(
-        "Check active threads and tasks across my computers and summarize anything needing attention.",
-      ),
-    },
-    {
-      label: gt("Delegate a coding task"),
-      prompt: gt("List my active projects so I can pick one for a background task."),
-    },
-    {
-      label: gt("Set up a morning briefing"),
-      prompt: gt(
-        "Give me a quick sample morning briefing right now from my recent emails and active work.",
-      ),
-    },
-  ];
+  const now = new Date(nowMinuteMs);
+  const greeting = useAssistantGreeting(assistant.briefing?.name ?? null, now);
+  const startBriefing: AssistantBriefing = assistant.briefing ?? {
+    name: null,
+    summary: gt(
+      "Your briefing appears here after the Assistant's morning check-in. Until then, start with one of these.",
+    ),
+    suggestions: [
+      {
+        kind: "mail",
+        title: gt("Check my recent emails"),
+        detail: gt("I'll summarize unread or important mail from today and flag anything urgent."),
+        prompt: gt("Summarize my unread or important emails from today and flag anything urgent."),
+      },
+      {
+        kind: "research",
+        title: gt("What's running across my computers?"),
+        detail: gt(
+          "I'll go through active threads and background tasks on every connected computer and tell you what needs you.",
+        ),
+        prompt: gt(
+          "Check active threads and tasks across my computers and summarize anything needing attention.",
+        ),
+      },
+      {
+        kind: "code",
+        title: gt("Delegate a coding task"),
+        detail: gt(
+          "I'll list your active projects so you can pick one, then start the work in the background.",
+        ),
+        prompt: gt("List my active projects so I can pick one for a background task."),
+      },
+      {
+        kind: "calendar",
+        title: gt("Set up a morning briefing"),
+        detail: gt(
+          "I'll put together a sample briefing now. Turn on the morning briefing in Tasks to get one every day.",
+        ),
+        prompt: gt(
+          "Give me a quick sample morning briefing right now from my recent emails and active work.",
+        ),
+      },
+    ],
+  };
 
   const tasksBadgeCount = assistant.attentionCount + assistant.activeTaskCount;
   const composerPlaceholder =
@@ -1071,173 +1294,25 @@ export function AssistantPage() {
 
   return (
     <SidebarInset className="flex min-h-0 flex-1 flex-col">
-      <WorkspacePageHeader
-        electron={isElectron}
-        className="justify-between border-b border-border/60"
-      >
-        <div className="flex min-w-0 items-center gap-3 [-webkit-app-region:no-drag]">
-          <div className="flex items-center gap-2">
-            <AgentDockMark className="size-4 text-foreground" />
-            <h1 className="text-sm font-semibold text-foreground">
-              <T>Assistant</T>
-            </h1>
-          </div>
-
-          <ToggleGroup
-            aria-label={gt("Assistant view")}
-            value={[assistant.view]}
-            onValueChange={(next) => {
-              const value = next[0];
-              if (value === "chat" || value === "tasks") assistant.setView(value);
-            }}
-          >
-            <Toggle value="chat">
-              <MessageSquareIcon className="size-3.5" />
-              <T>Chat</T>
-            </Toggle>
-            <Toggle value="tasks">
-              <ClockIcon className="size-3.5" />
-              <T>Tasks</T>
-              {tasksBadgeCount > 0 ? (
-                <span
-                  className={cn(
-                    "ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
-                    assistant.attentionCount > 0
-                      ? "bg-warning text-warning-foreground"
-                      : "bg-primary/15 text-primary",
-                  )}
-                >
-                  {tasksBadgeCount}
-                </span>
-              ) : null}
-            </Toggle>
-          </ToggleGroup>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-          {assistant.hosts.length > 1 || assistant.unreachableHost ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button size="xs" variant="ghost-muted">
-                    <LaptopIcon className="size-3.5" />
-                    <span className="max-w-32 truncate">
-                      {assistant.selectedHost?.label ??
-                        assistant.unreachableHost?.label ??
-                        gt("Unknown computer")}
-                    </span>
-                    <ChevronDownIcon className="size-3" />
-                  </Button>
-                }
-              />
-              <MenuPopup align="end">
-                <MenuRadioGroup
-                  value={
-                    assistant.selectedHost?.environmentId ??
-                    assistant.unreachableHost?.environmentId
-                  }
-                  onValueChange={(value) => assistant.selectHost(value as EnvironmentId)}
-                >
-                  {assistant.hosts.map((host) => (
-                    <MenuRadioItem key={host.environmentId} value={host.environmentId} closeOnClick>
-                      {host.label}
-                    </MenuRadioItem>
-                  ))}
-                </MenuRadioGroup>
-                {assistant.unreachableHost ? (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem onClick={assistant.switchToThisComputer}>
-                      <T>Use this computer's Assistant</T>
-                    </MenuItem>
-                  </>
-                ) : null}
-              </MenuPopup>
-            </Menu>
-          ) : assistant.selectedHost ? (
-            <span className="hidden items-center gap-1.5 px-2 text-xs text-muted-foreground sm:inline-flex">
-              <LaptopIcon className="size-3.5" />
-              <span className="max-w-32 truncate">{assistant.selectedHost.label}</span>
-            </span>
-          ) : null}
-
-          {assistant.assistantThreads.length > 0 ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button size="xs" variant="ghost" aria-label={gt("Assistant conversations")}>
-                    <HistoryIcon className="size-3.5" />
-                    <span className="hidden sm:inline">
-                      <T>History</T>
-                    </span>
-                  </Button>
-                }
-              />
-              <MenuPopup align="end" className="w-72">
-                {assistant.assistantThreads.slice(0, 15).map((thread, index) => {
-                  const isSelected = thread.id === assistant.activeThreadId;
-                  const rel = formatRelativeTime(thread.updatedAt, nowMinuteMs, messages);
-                  return (
-                    <div
-                      key={thread.id}
-                      className={cn(
-                        "group flex items-center gap-1 rounded-md pr-1",
-                        isSelected && "bg-accent/70",
-                      )}
-                    >
-                      <MenuItem
-                        className="min-w-0 flex-1"
-                        onClick={() => assistant.selectConversation(thread.id)}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-foreground">
-                            {index === 0 ? gt("Main thread") : thread.title}
-                          </div>
-                          {index === 0 && thread.title ? (
-                            <div className="truncate text-2xs text-muted-foreground">
-                              {thread.title}
-                            </div>
-                          ) : null}
-                        </div>
-                        {rel ? (
-                          <span className="shrink-0 text-2xs text-muted-foreground">
-                            {rel.value}
-                          </span>
-                        ) : null}
-                      </MenuItem>
-                      <button
-                        type="button"
-                        aria-label={gt("Delete conversation")}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void assistant.deleteConversation(thread.id);
-                        }}
-                        className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-                <MenuSeparator />
-                <MenuItem onClick={() => assistant.selectConversation(null)}>
-                  <PlusIcon className="size-3.5" />
-                  <T>New side conversation</T>
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          ) : null}
-
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!ready}
-            onClick={() => assistant.selectConversation(null)}
-          >
-            <PlusIcon className="size-3.5" />
-            <T>New</T>
-          </Button>
-        </div>
+      <WorkspacePageHeader electron={isElectron}>
+        <AssistantTopBar
+          menu={
+            <AssistantConversationMenu
+              assistant={assistant}
+              ready={ready}
+              nowMinuteMs={nowMinuteMs}
+              onOpenComputers={openComputers}
+            />
+          }
+          working={assistant.activeThreadBusy}
+          attention={assistant.attentionCount > 0}
+          tasksActive={assistant.view === "tasks"}
+          tasksBadge={tasksBadgeCount}
+          ready={ready}
+          onAvatarPress={() => assistant.setView("chat")}
+          onTasksPress={() => assistant.setView(assistant.view === "tasks" ? "chat" : "tasks")}
+          onNewConversation={() => assistant.selectConversation(null)}
+        />
       </WorkspacePageHeader>
 
       {assistant.unreachableHost ? (
@@ -1283,39 +1358,16 @@ export function AssistantPage() {
         <div className="flex min-h-0 flex-1 flex-col">
           <div
             ref={attachScroll}
-            className="flex-1 overflow-y-auto px-6 pt-6 pb-2 scrollbar-gutter-both"
+            className="flex-1 overflow-y-auto px-4 pt-4 pb-2 scrollbar-gutter-both sm:px-6 sm:pt-6"
           >
             <div ref={attachContent} className="mx-auto flex w-full max-w-3xl flex-col gap-5">
               {!showFeed ? (
-                <div className="flex flex-col items-center gap-6 py-16 text-center">
-                  <div className="flex size-12 items-center justify-center rounded-2xl border border-border/80 bg-card shadow-sm">
-                    <AgentDockMark className="size-6 text-foreground" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="text-lg font-semibold tracking-tight text-foreground">
-                      <T>Your chief of staff across computers</T>
-                    </h2>
-                    <p className="max-w-md text-sm text-muted-foreground">
-                      <T>
-                        Ask for email summaries, research, or coding work. Background tasks start
-                        automatically and stay synced with your phone.
-                      </T>
-                    </p>
-                  </div>
-                  <div className="grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
-                    {starterPrompts.map((starter) => (
-                      <button
-                        key={starter.label}
-                        type="button"
-                        onClick={() => void handleSend(starter.prompt)}
-                        className="group flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/60 px-3.5 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:border-border hover:bg-accent/50"
-                      >
-                        <span className="truncate">{starter.label}</span>
-                        <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <AssistantBriefingCard
+                  briefing={startBriefing}
+                  greeting={greeting}
+                  now={now}
+                  onStart={(suggestion) => void handleSend(suggestion.prompt, false)}
+                />
               ) : (
                 rows.map((row) => {
                   if (row.kind === "user") {
@@ -1349,17 +1401,26 @@ export function AssistantPage() {
                       <div
                         key={row.id}
                         className={cn(
-                          "min-w-0 text-sm leading-relaxed text-foreground",
+                          "flex min-w-0 flex-col gap-4 text-sm leading-relaxed text-foreground",
                           row.followsAssistant && "border-t border-border/60 pt-5",
                         )}
                       >
-                        <ChatMarkdown
-                          text={row.text}
-                          cwd={assistant.assistantProject?.workspaceRoot}
-                          threadRef={assistant.activeThreadRef ?? undefined}
-                          environmentId={assistant.environmentId ?? undefined}
-                          isStreaming={row.streaming}
-                        />
+                        {row.text ? (
+                          <ChatMarkdown
+                            text={row.text}
+                            cwd={assistant.assistantProject?.workspaceRoot}
+                            threadRef={assistant.activeThreadRef ?? undefined}
+                            environmentId={assistant.environmentId ?? undefined}
+                            isStreaming={row.streaming}
+                          />
+                        ) : null}
+                        {row.briefing ? (
+                          <AssistantBriefingCard
+                            briefing={row.briefing}
+                            now={now}
+                            onStart={(suggestion) => void handleSend(suggestion.prompt, false)}
+                          />
+                        ) : null}
                       </div>
                     );
                   }
@@ -1407,11 +1468,12 @@ export function AssistantPage() {
                   ) : null}
                 </div>
               ) : null}
+              <AssistantDisclaimer />
             </div>
           </div>
 
           {/* Inline approvals, questions, errors, and non-blocking composer */}
-          <div className="shrink-0 border-t border-border/60 bg-background/95 px-6 pt-3 pb-4">
+          <div className="shrink-0 bg-background px-4 pt-2 pb-3 sm:px-6 sm:pb-4">
             <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
               {assistant.error ? (
                 <div
@@ -1451,59 +1513,33 @@ export function AssistantPage() {
                 />
               ))}
 
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void handleSend();
-                }}
-                className="flex items-end gap-2 rounded-2xl border border-border bg-card px-3.5 py-2.5 shadow-sm focus-within:border-ring"
-              >
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={assistant.draftText}
-                  onChange={(event) => assistant.setDraftText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === "Enter" &&
-                      !event.shiftKey &&
-                      !event.nativeEvent.isComposing
-                    ) {
-                      event.preventDefault();
-                      void handleSend();
-                    }
-                  }}
+              {assistant.environmentId ? (
+                <AssistantComposer
+                  environmentId={assistant.environmentId}
+                  projectId={assistant.assistantProject?.id ?? null}
+                  preserveScrollDuring={preserveScrollDuring}
+                  draftText={assistant.draftText}
                   placeholder={composerPlaceholder}
-                  className="max-h-40 min-h-[24px] flex-1 resize-none bg-transparent text-sm leading-6 text-foreground placeholder:text-muted-foreground outline-none"
+                  busy={assistant.activeThreadBusy}
+                  onDraftChange={assistant.setDraftText}
+                  onSend={(text) => handleSend(text, true)}
+                  onStop={() => void assistant.stopActiveTurn()}
                 />
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {assistant.activeThreadBusy ? (
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="outline"
-                      aria-label={gt("Stop response")}
-                      onClick={() => void assistant.stopActiveTurn()}
-                    >
-                      <SquareIcon className="size-3.5 fill-current" />
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="submit"
-                    size="icon-sm"
-                    variant="default"
-                    disabled={!assistant.draftText.trim()}
-                    aria-label={gt("Send message")}
-                  >
-                    <ArrowUpIcon className="size-4" />
-                  </Button>
-                </div>
-              </form>
+              ) : null}
             </div>
           </div>
         </div>
       )}
+      <div className="shrink-0 px-4 pb-3 md:hidden">
+        <AssistantBottomBar
+          view={assistant.view}
+          ready={ready}
+          onChat={() => assistant.setView("chat")}
+          onTasks={() => assistant.setView("tasks")}
+          onCompose={() => assistant.selectConversation(null)}
+          onComputers={openComputers}
+        />
+      </div>
     </SidebarInset>
   );
 }

@@ -89,12 +89,15 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   const inBottomSheet = use(BottomSheetContext);
   const inline = search?.mode === "inline";
   const searching = searchState?.searching === true;
+  const baseActions = props.leadingAction
+    ? [props.leadingAction, ...(props.actions ?? [])]
+    : props.actions;
   const actions = props.refresh
     ? [
-        ...(props.actions ?? []),
+        ...(baseActions ?? []),
         { ...props.refresh, icon: "arrow.clockwise" as const, overflowOnly: !inBottomSheet },
       ]
-    : props.actions;
+    : baseActions;
   const openSearch = () => searchState?.open();
   const closeSearch = () => searchState?.close();
 

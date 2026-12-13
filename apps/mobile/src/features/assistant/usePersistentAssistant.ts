@@ -30,6 +30,7 @@ import {
   buildAssistantRoutineUpsertInput,
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
+import { latestAssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -308,6 +309,16 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       EMPTY_QUEUED)
     : EMPTY_QUEUED;
 
+  // A fresh conversation shows the main thread's latest briefing when it is already cached.
+  const mainThreadId = assistantThreads[0]?.id ?? null;
+  const mainThreadRef =
+    environmentId && mainThreadId && mainThreadId !== activeThreadId
+      ? scopeThreadRef(environmentId, mainThreadId)
+      : null;
+  const mainThreadDetail = useAtomValue(
+    mainThreadRef ? environmentThreadDetails.threadAtom(mainThreadRef) : EMPTY_THREAD_ATOM,
+  );
+
   const projection = threadDetail?.projection ?? null;
   const isHydratingActiveThread =
     activeThreadId !== null &&
@@ -316,6 +327,9 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     threadState?.status !== "deleted" &&
     (threadState ? Option.isNone(threadState.error) : true);
   const visibleTurnItems = projection?.visibleTurnItems ?? [];
+  const briefing =
+    latestAssistantBriefing(visibleTurnItems) ??
+    latestAssistantBriefing(mainThreadDetail?.projection?.visibleTurnItems ?? []);
   const subagents = projection?.subagents ?? [];
   const pendingApprovals = pendingRequests?.approvals ?? [];
   const pendingUserInputs = pendingRequests?.userInputs ?? [];
@@ -647,13 +661,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     return sendText("", true);
   }
 
-  function sendQuickPrompt(kind: "briefing" | "attention" | "mail") {
-    const prompt =
-      kind === "briefing"
-        ? gt("Give me today's briefing: pending approvals, active threads, and urgent mail.")
-        : kind === "attention"
-          ? gt("What needs my attention or decision right now?")
-          : gt("Summarize my recent important emails and highlight anything that needs a reply.");
+  function sendPrompt(prompt: string) {
     setView("chat");
     void sendText(prompt, false);
   }
@@ -899,6 +907,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     activeThreadBusy,
     isHydratingActiveThread,
     visibleTurnItems,
+    briefing,
     subagents,
     pendingApprovals,
     pendingUserInputs,
@@ -926,7 +935,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     openThread,
     selectConversation,
     sendFromComposer,
-    sendQuickPrompt,
+    sendPrompt,
     respondToApproval,
     respondToChildApproval,
     respondToUserInput,
