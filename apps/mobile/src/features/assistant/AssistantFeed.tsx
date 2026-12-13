@@ -1,4 +1,5 @@
-import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
+import type { LegendListRef } from "@legendapp/list/react-native";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
   EnvironmentId,
@@ -14,14 +15,15 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { useGT } from "gt-react-native";
-import { useMemo, useRef } from "react";
-import { Platform, View, useWindowDimensions } from "react-native";
+import { type ComponentPropsWithRef, type RefObject, useMemo, useState } from "react";
+import { type LayoutChangeEvent, Platform, View, useWindowDimensions } from "react-native";
+import Animated, { type SharedValue } from "react-native-reanimated";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
@@ -64,6 +66,15 @@ type FeedRow =
 
 const FOLLOW_END = { animated: false, on: { dataChange: true, itemLayout: true, layout: true } };
 
+// Register the feed scroll view with UIKit so header material & native scroll tracking work cleanly.
+function AssistantFeedScrollView(props: ComponentPropsWithRef<typeof Animated.ScrollView>) {
+  return (
+    <NativeScrollViewMarker style={{ flex: 1 }}>
+      <Animated.ScrollView {...props} />
+    </NativeScrollViewMarker>
+  );
+}
+
 function friendlyToolActivityLabel(toolName: string, gt: ReturnType<typeof useGT>): string {
   const lower = toolName.toLowerCase();
   if (lower.includes("gmail") || lower.includes("mail")) return gt("Checking your mail…");
@@ -105,9 +116,8 @@ function liveActivityLabel(
 
 /**
  * Duet-style live streaming conversation feed for the persistent Assistant thread.
- * Streams prose directly, embeds live inline Task Cards for delegated background work,
- * renders visual HTML summaries inline, and keeps low-level tool noise collapsed into a single
- * calm status line while working.
+ * Uses KeyboardAwareLegendList with UI-thread contentInset syncing so opening/closing the
+ * keyboard never resizes the list or causes scroll bounce.
  */
 export function AssistantFeed(props: {
   readonly environmentId: EnvironmentId;
@@ -118,6 +128,11 @@ export function AssistantFeed(props: {
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
   readonly busy: boolean;
   readonly listKey: string;
+  readonly listRef: RefObject<LegendListRef | null>;
+  readonly contentInsetEndAdjustment: SharedValue<number>;
+  readonly keyboardOffset: number;
+  readonly freeze: SharedValue<boolean>;
+  readonly sendingWithKeyboard: boolean;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onRespondChildApproval: (
     ref: ScopedThreadRef,
@@ -130,7 +145,27 @@ export function AssistantFeed(props: {
   const theme = useAppearancePreferences();
   const iconColor = theme.themeVariables["--color-icon-muted"] ?? "#8e8e93";
   const { width } = useWindowDimensions();
-  const listRef = useRef<LegendListRef | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+
+  const { listRef, contentInsetEndAdjustment } = props;
+  const attachList = (list: LegendListRef | null) => {
+    listRef.current = list;
+    const bottom = contentInsetEndAdjustment.get();
+    if (list && bottom > 0) list.reportContentInset({ bottom });
+  };
+
+  const handleViewportLayout = (event: LayoutChangeEvent) => {
+    const nextWidth = Math.round(event.nativeEvent.layout.width);
+    const nextHeight = Math.round(event.nativeEvent.layout.height);
+    setViewportSize((current) =>
+      Math.abs(current.width - nextWidth) <= 1 && Math.abs(current.height - nextHeight) <= 1
+        ? current
+        : { width: nextWidth, height: nextHeight },
+    );
+  };
 
   const rows = useMemo<FeedRow[]>(() => {
     const subagentById = new Map(props.subagents.map((s) => [s.id, s] as const));
@@ -313,114 +348,131 @@ export function AssistantFeed(props: {
     gt,
   ]);
 
-  const frameWidth = Math.max(240, width - 32);
+  const frameWidth = Math.max(240, (viewportSize.width > 0 ? viewportSize.width : width) - 32);
 
   return (
-    <LegendList
-      ref={listRef}
-      key={props.listKey}
-      renderScrollComponent={NativeScrollView}
-      className="flex-1"
-      contentContainerStyle={{ paddingBottom: 12 }}
-      estimatedItemSize={110}
-      initialScrollAtEnd
-      alignItemsAtEnd
-      maintainScrollAtEnd={FOLLOW_END}
-      keyboardShouldPersistTaps="handled"
-      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-      data={rows}
-      extraData={[styles.nativeTextStyle, props.busy, props.childApprovals]}
-      keyExtractor={(row) => row.id}
-      renderItem={({ item }) => {
-        switch (item.kind) {
-          case "user":
-            if (item.routineLabel) {
+    <View className="flex-1" onLayout={handleViewportLayout}>
+      {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- AssistantFeedScrollView is passed through the iOS-only spread below; the prop rejects undefined. */}
+      <KeyboardAwareLegendList
+        ref={attachList}
+        dataKey={props.listKey}
+        style={{ flex: 1 }}
+        applyWorkaroundForContentInsetHitTestBug
+        {...(Platform.OS === "ios" ? { ScrollViewComponent: AssistantFeedScrollView } : {})}
+        contentInsetAdjustmentBehavior="never"
+        scrollIndicatorInsets={{ top: 0, bottom: 0 }}
+        contentInsetEndAdjustment={contentInsetEndAdjustment}
+        keyboardOffset={props.keyboardOffset}
+        freeze={props.freeze}
+        maintainScrollAtEnd={FOLLOW_END}
+        maintainVisibleContentPosition
+        keyboardLiftBehavior={props.sendingWithKeyboard ? "persistent" : "whenAtEnd"}
+        keyboardShouldPersistTaps="always"
+        keyboardDismissMode="none"
+        scrollsChildToFocus={false}
+        scrollToOverflowEnabled
+        {...(viewportSize.height > 0 && viewportSize.width > 0
+          ? { estimatedListSize: viewportSize }
+          : {})}
+        contentContainerStyle={{ paddingTop: 8, paddingHorizontal: 16 }}
+        estimatedItemSize={110}
+        initialScrollAtEnd
+        alignItemsAtEnd
+        data={rows}
+        extraData={[styles.nativeTextStyle, props.busy, props.childApprovals]}
+        keyExtractor={(row) => row.id}
+        getItemType={(row) => row.kind}
+        renderItem={({ item }) => {
+          switch (item.kind) {
+            case "user":
+              if (item.routineLabel) {
+                return (
+                  <View className="items-center py-2">
+                    <View className="flex-row items-center gap-1.5 rounded-full border border-border/70 bg-card px-3 py-1">
+                      {item.routineIcon ? (
+                        <SymbolView
+                          name={item.routineIcon}
+                          size={12}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                      ) : null}
+                      <Text className="text-xs font-t3-medium text-foreground-muted">
+                        {item.routineLabel}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              }
               return (
-                <View className="items-center py-2">
-                  <View className="flex-row items-center gap-1.5 rounded-full border border-border/70 bg-card px-3 py-1">
-                    {item.routineIcon ? (
-                      <SymbolView
-                        name={item.routineIcon}
-                        size={12}
-                        tintColorClassName="accent-icon-muted"
-                      />
-                    ) : null}
-                    <Text className="text-xs font-t3-medium text-foreground-muted">
-                      {item.routineLabel}
+                <View className="py-2">
+                  <View className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5">
+                    <Text selectable className="text-base text-user-bubble-foreground">
+                      {item.text}
                     </Text>
                   </View>
                 </View>
               );
-            }
-            return (
-              <View className="py-2">
-                <View className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5">
-                  <Text selectable className="text-base text-user-bubble-foreground">
-                    {item.text}
-                  </Text>
+
+            case "assistant":
+              return (
+                <View className="py-1.5">
+                  <SelectableMarkdownText
+                    markdown={item.text}
+                    writingDirection={markdownProseDirection(item.text)}
+                    textStyle={styles.nativeTextStyle}
+                    onLinkPress={(href) => {
+                      if (/^https?:\/\//i.test(href)) {
+                        void tryOpenExternalUrl(href, "markdown-link");
+                      }
+                    }}
+                  />
                 </View>
-              </View>
-            );
+              );
 
-          case "assistant":
-            return (
-              <View className="py-1.5">
-                <SelectableMarkdownText
-                  markdown={item.text}
-                  writingDirection={markdownProseDirection(item.text)}
-                  textStyle={styles.nativeTextStyle}
-                  onLinkPress={(href) => {
-                    if (/^https?:\/\//i.test(href)) {
-                      void tryOpenExternalUrl(href, "markdown-link");
-                    }
-                  }}
-                />
-              </View>
-            );
+            case "task":
+              return (
+                <View className="py-1.5">
+                  <AssistantTaskCard
+                    environmentId={props.environmentId}
+                    subagent={item.subagent}
+                    childApproval={item.childApproval}
+                    onOpen={props.onOpenThread}
+                    onRespondChildApproval={props.onRespondChildApproval}
+                  />
+                </View>
+              );
 
-          case "task":
-            return (
-              <View className="py-1.5">
-                <AssistantTaskCard
-                  environmentId={props.environmentId}
-                  subagent={item.subagent}
-                  childApproval={item.childApproval}
-                  onOpen={props.onOpenThread}
-                  onRespondChildApproval={props.onRespondChildApproval}
-                />
-              </View>
-            );
+            case "html":
+              return (
+                <View className="py-1.5">
+                  <ThreadHtmlRender
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                    render={item.render}
+                    frameWidth={frameWidth}
+                    iconColor={iconColor}
+                  />
+                </View>
+              );
 
-          case "html":
-            return (
-              <View className="py-1.5">
-                <ThreadHtmlRender
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  render={item.render}
-                  frameWidth={frameWidth}
-                  iconColor={iconColor}
-                />
-              </View>
-            );
-
-          case "status":
-            return (
-              <View
-                accessible
-                accessibilityLabel={item.label}
-                className="min-h-8 flex-row items-center py-1"
-              >
-                <ShimmeringWorkContent
-                  icon="brain"
-                  iconSubtleColor="transparent"
-                  label={item.label}
-                  showIcon={false}
-                />
-              </View>
-            );
-        }
-      }}
-    />
+            case "status":
+              return (
+                <View
+                  accessible
+                  accessibilityLabel={item.label}
+                  className="min-h-8 flex-row items-center py-1"
+                >
+                  <ShimmeringWorkContent
+                    icon="brain"
+                    iconSubtleColor="transparent"
+                    label={item.label}
+                    showIcon={false}
+                  />
+                </View>
+              );
+          }
+        }}
+      />
+    </View>
   );
 }

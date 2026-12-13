@@ -434,6 +434,10 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     [allShells, initialSource],
   );
 
+  function blurComposer() {
+    editorRef.current?.blur();
+  }
+
   function collapseComposer() {
     editorRef.current?.blur();
     void KeyboardController.dismiss();
@@ -477,7 +481,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     if (!text && attachments.length === 0) return null;
 
     setError(null);
-    collapseComposer();
 
     // Conversational revision when an approval card is pending (just like Claude Duet).
     if (activeThreadRef && pendingApprovals.length > 0 && pendingUserInputs.length === 0 && text) {
@@ -499,7 +502,13 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       if (approval.supportsFeedback && pendingApprovals.length === 1) {
         if (fromComposer) clearComposerDraftContent(draftKey);
         const sent = await sendApprovalFeedback(approval, text, respond);
-        if (!sent) setError(gt("Could not send your revision. Try again."));
+        if (sent) {
+          requestAnimationFrame(() => {
+            void KeyboardController.dismiss();
+          });
+        } else {
+          setError(gt("Could not send your revision. Try again."));
+        }
         return null;
       }
       const declined = await declinePendingApprovals(pendingApprovals, respond);
@@ -808,6 +817,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     draftText: draft.text,
     setText: (value: string) => setComposerDraftText(draftKey, value),
     editorRef,
+    blurComposer,
     collapseComposer,
     attachmentActions,
     removeAttachment: (id: string) => removeComposerDraftAttachment(draftKey, id),

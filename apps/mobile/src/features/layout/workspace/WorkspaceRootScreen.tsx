@@ -129,21 +129,23 @@ function WorkspaceRootContent() {
     />
   );
   const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
-  const bottomClearance =
+  const clearanceForKeyboard = (kbHeight: number) =>
     layout.variant === "medium" && fullPage
-      ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight })
+      ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight: kbHeight })
       : isDuoDevice(deviceType)
         ? // The column's safe area holds the Duo's search toolbar, but not the sidebar's own tab bar.
-          Math.max(insets.bottom + (sidebarPicker ? 64 : 0), keyboardHeight) + 16
+          Math.max(insets.bottom + (sidebarPicker ? 64 : 0), kbHeight) + 16
         : compactTabs || deviceType === "pad"
-          ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight })
-          : Math.max(insets.bottom, keyboardHeight) +
+          ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight: kbHeight })
+          : Math.max(insets.bottom, kbHeight) +
             (systemTabBar || sidebarTabs || tab.searchMode !== "resting"
               ? sidebarPicker
                 ? 80
                 : 16
               : WORKSPACE_DOCK.height + WORKSPACE_DOCK.bottomGap + 16);
-  const context = { ...workspace, bottomClearance };
+  const bottomClearance = clearanceForKeyboard(keyboardHeight);
+  const restingBottomClearance = clearanceForKeyboard(0);
+  const context = { ...workspace, bottomClearance, restingBottomClearance };
 
   return (
     <WorkspaceTabsContext value={context}>

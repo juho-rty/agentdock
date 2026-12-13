@@ -1,10 +1,28 @@
-import { LegendList } from "@legendapp/list/react-native";
+import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useRef } from "react";
-import { Alert, Pressable, ScrollView, View } from "react-native";
-import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
+import { useRef, useState } from "react";
+import {
+  Alert,
+  type LayoutChangeEvent,
+  Pressable,
+  ScrollView,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import {
+  KeyboardController,
+  KeyboardStickyView,
+  useKeyboardState,
+  useReanimatedKeyboardAnimation,
+} from "react-native-keyboard-controller";
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { COMPOSER_BOTTOM_GUTTER, useComposerBottomInset } from "../../components/ComposerSurface";
@@ -30,6 +48,11 @@ import { usePersistentAssistant } from "./usePersistentAssistant";
 
 type Model = ReturnType<typeof usePersistentAssistant>;
 
+/** Breathing room between the last message row and the floating composer overlay. */
+const FEED_END_GAP = 12;
+/** Compact composer pill height before its first layout measurement arrives. */
+const ESTIMATED_COMPOSER_PILL_HEIGHT = 56;
+
 export function AssistantWorkspaceScreen() {
   return <Assistant workspace />;
 }
@@ -53,18 +76,15 @@ function Assistant({
   const bar = useBarOverlap();
   const insets = useSafeAreaInsets();
   const composerInset = useComposerBottomInset();
-  const keyboard = useKeyboardState((k) => k.isVisible);
   const state = usePersistentAssistant(workspace, source);
   const isHistory = state.view === "history";
-  const bottom = keyboard
-    ? 8
-    : Math.max(10, insets.bottom, workspace ? (tabs?.bottomClearance ?? 0) : 0);
-  const composerBottomInset = keyboard
-    ? 0
-    : Math.max(
-        composerInset,
-        (workspace ? (tabs?.bottomClearance ?? 0) : 0) - COMPOSER_BOTTOM_GUTTER,
-      );
+  // Resting tab-bar clearance stays constant while the keyboard animates so the composer and
+  // chat feed never double-shift or bounce when the keyboard opens or closes.
+  const restingTabClearance = workspace
+    ? (tabs?.restingBottomClearance ?? tabs?.bottomClearance ?? 0)
+    : 0;
+  const restingBottom = Math.max(10, insets.bottom, restingTabClearance);
+  const composerBottomInset = Math.max(composerInset, restingTabClearance - COMPOSER_BOTTOM_GUTTER);
 
   useHardwareBack(state.view !== "chat", () => {
     if (workspace && tabs && !tabs.isTabActive("assistant")) return false;
@@ -153,54 +173,50 @@ function Assistant({
       )}
 
       <ScreenContent surface={workspace ? "canvas" : "sheet"}>
-        <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">
-          <View
-            className="min-h-0 flex-1"
-            style={{
-              paddingTop: bar + 4,
-              paddingBottom: isHistory ? bottom : 0,
-            }}
-          >
-            {!isHistory ? <AssistantModeBar state={state} /> : null}
+        <View
+          className="min-h-0 flex-1"
+          style={{
+            paddingTop: bar + 4,
+            paddingBottom: isHistory ? restingBottom : 0,
+          }}
+        >
+          {!isHistory ? <AssistantModeBar state={state} /> : null}
 
-            {state.error && !isHistory ? (
-              <Pressable onPress={state.clearError} className="px-4 py-1.5">
-                <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-                  {state.error}
-                </Text>
-              </Pressable>
-            ) : state.statusNotice && !isHistory ? (
-              <Text className="px-4 py-1.5 text-sm text-foreground-muted">
-                {state.statusNotice}
+          {state.error && !isHistory ? (
+            <Pressable onPress={state.clearError} className="px-4 py-1.5">
+              <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+                {state.error}
               </Text>
-            ) : null}
+            </Pressable>
+          ) : state.statusNotice && !isHistory ? (
+            <Text className="px-4 py-1.5 text-sm text-foreground-muted">{state.statusNotice}</Text>
+          ) : null}
 
-            {isHistory ? (
-              <ConversationHistory state={state} />
-            ) : state.view === "tasks" ? (
-              <AssistantTasksView
-                environmentId={state.environmentId}
-                bottomInset={bottom}
-                canOperate={state.canOperate}
-                pendingApprovals={state.pendingApprovals}
-                respondingApprovalId={state.respondingApprovalId}
-                onRespondApproval={state.respondToApproval}
-                tasks={state.tasks}
-                onOpenThread={state.openThread}
-                onRespondChildApproval={state.respondToChildApproval}
-                onStopTask={(ref) => void state.stopTask(ref)}
-                routines={state.routines}
-                routineBusyId={state.routineBusyId}
-                onTogglePresetRoutine={(id, enabled) => void state.togglePresetRoutine(id, enabled)}
-                onToggleRoutine={(task, enabled) => void state.toggleRoutine(task, enabled)}
-                onRunRoutineNow={(task) => void state.runRoutineNow(task)}
-                onDeleteRoutine={(task) => void state.deleteRoutine(task)}
-              />
-            ) : (
-              <AssistantChatPane state={state} bottomInset={composerBottomInset} />
-            )}
-          </View>
-        </KeyboardAvoidingView>
+          {isHistory ? (
+            <ConversationHistory state={state} />
+          ) : state.view === "tasks" ? (
+            <AssistantTasksView
+              environmentId={state.environmentId}
+              bottomInset={restingBottom}
+              canOperate={state.canOperate}
+              pendingApprovals={state.pendingApprovals}
+              respondingApprovalId={state.respondingApprovalId}
+              onRespondApproval={state.respondToApproval}
+              tasks={state.tasks}
+              onOpenThread={state.openThread}
+              onRespondChildApproval={state.respondToChildApproval}
+              onStopTask={(ref) => void state.stopTask(ref)}
+              routines={state.routines}
+              routineBusyId={state.routineBusyId}
+              onTogglePresetRoutine={(id, enabled) => void state.togglePresetRoutine(id, enabled)}
+              onToggleRoutine={(task, enabled) => void state.toggleRoutine(task, enabled)}
+              onRunRoutineNow={(task) => void state.runRoutineNow(task)}
+              onDeleteRoutine={(task) => void state.deleteRoutine(task)}
+            />
+          ) : (
+            <AssistantChatPane state={state} bottomInset={composerBottomInset} />
+          )}
+        </View>
       </ScreenContent>
     </View>
   );
@@ -295,7 +311,69 @@ function AssistantChatPane({
   readonly bottomInset: number;
 }) {
   const gt = useGT();
+  const reduceMotion = useReducedMotion();
+  const windowHeight = useWindowDimensions().height;
+  const listRef = useRef<LegendListRef | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const [paneHeight, setPaneHeight] = useState<number>(windowHeight);
+  const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
+  const isKeyboardVisible = useKeyboardState((k) => k.isVisible);
+  if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
+
+  const estimatedOverlayHeight =
+    (state.environmentId
+      ? ESTIMATED_COMPOSER_PILL_HEIGHT + bottomInset + COMPOSER_BOTTOM_GUTTER
+      : 0) + FEED_END_GAP;
+  const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
+  const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
+  const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
+
+  const handlePaneLayout = (event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    if (next > 0) setPaneHeight((current) => (Math.abs(current - next) <= 1 ? current : next));
+  };
+
+  const handleOverlayLayout = (event: LayoutChangeEvent) => {
+    contentInsetEndAdjustment.set(event.nativeEvent.layout.height + FEED_END_GAP);
+  };
+
+  const emptyStateBottomStyle = useAnimatedStyle(() => ({
+    paddingBottom:
+      contentInsetEndAdjustment.value + Math.max(0, -keyboardTranslation.value - bottomInset),
+  }));
+
+  const approvalPanelStyle = useAnimatedStyle(() => {
+    const keyboardLift = Math.max(0, -keyboardTranslation.value - bottomInset);
+    const available = paneHeight - keyboardLift - bottomInset - ESTIMATED_COMPOSER_PILL_HEIGHT - 48;
+    return {
+      maxHeight: Math.max(120, Math.min(340, available)),
+    };
+  });
+
+  const handleSendFromComposer = async (action?: unknown, stillSendable?: () => boolean) => {
+    const keyboardWasOpen = KeyboardController.isVisible();
+    if (keyboardWasOpen) setSendingWithKeyboard(true);
+    const messageId = await state.sendFromComposer(action, stillSendable);
+    if (messageId === null) {
+      if (keyboardWasOpen) setSendingWithKeyboard(false);
+      return null;
+    }
+    if (keyboardWasOpen) {
+      // Wait one frame for the optimistic user message to commit before smoothly closing
+      // the keyboard and resting at the end without scroll bounce.
+      requestAnimationFrame(() => {
+        void KeyboardController.dismiss()
+          .then(() => scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }))
+          .catch(() => {
+            freeze.set(false);
+          });
+      });
+    } else {
+      state.blurComposer();
+    }
+    return messageId;
+  };
+
   const hasConversation =
     state.activeThreadId !== null &&
     (state.visibleTurnItems.length > 0 ||
@@ -305,9 +383,9 @@ function AssistantChatPane({
   const activeQuestion = state.pendingUserInputs[0] ?? null;
 
   return (
-    <>
+    <View className="min-h-0 flex-1" onLayout={handlePaneLayout}>
       <View
-        className="min-h-0 flex-1 px-4"
+        className="min-h-0 flex-1"
         onTouchStart={(event) => {
           touchStart.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
         }}
@@ -321,7 +399,7 @@ function AssistantChatPane({
           }
         }}
         onTouchEnd={() => {
-          if (touchStart.current) state.collapseComposer();
+          if (touchStart.current) state.blurComposer();
           touchStart.current = null;
         }}
         onTouchCancel={() => {
@@ -338,11 +416,19 @@ function AssistantChatPane({
             queuedMessages={state.activeQueuedMessages}
             busy={state.activeThreadBusy}
             listKey={`${state.environmentId}:${state.activeThreadId}`}
+            listRef={listRef}
+            contentInsetEndAdjustment={contentInsetEndAdjustment}
+            keyboardOffset={bottomInset}
+            freeze={freeze}
+            sendingWithKeyboard={sendingWithKeyboard}
             onOpenThread={state.openThread}
             onRespondChildApproval={state.respondToChildApproval}
           />
         ) : (
-          <View className="flex-1 items-center justify-center gap-5 px-4">
+          <Animated.View
+            className="flex-1 items-center justify-center gap-5 px-8"
+            style={emptyStateBottomStyle}
+          >
             <View className="items-center gap-1.5">
               <Text className="text-center text-2xl font-t3-semibold">{greeting(gt)}</Text>
               <Text className="text-center text-sm text-foreground-muted">
@@ -375,72 +461,81 @@ function AssistantChatPane({
                 />
               </View>
             ) : null}
-          </View>
+          </Animated.View>
         )}
       </View>
 
-      {activeApproval || activeQuestion ? (
-        <ScrollView
-          style={{ maxHeight: 340 }}
-          className="shrink-0 px-4 pb-2"
-          keyboardShouldPersistTaps="handled"
-          nestedScrollEnabled
-        >
-          <View className="gap-2">
-            {activeApproval ? (
-              <AssistantApprovalCard
-                canOperateThread={state.canOperate}
-                approval={activeApproval}
-                respondingApprovalId={state.respondingApprovalId}
-                onRespond={state.respondToApproval}
-              />
-            ) : null}
-            {activeQuestion ? (
-              <AssistantQuestionCard
-                canOperateThread={state.canOperate}
-                pendingUserInput={activeQuestion}
-                submitting={state.respondingUserInputId === activeQuestion.requestId}
-                onSubmit={state.respondToUserInput}
-                onDismiss={state.dismissUserInput}
-              />
-            ) : null}
-          </View>
-        </ScrollView>
-      ) : null}
-
       {state.environmentId ? (
-        <ThreadComposer
-          selectedThread={null}
-          draftKey={state.draftKey}
-          editorRef={state.editorRef}
-          environmentId={state.environmentId}
-          environmentLabel={null}
-          serverConfig={state.config}
-          connectionState="connected"
-          canOperateThread={state.canOperate}
-          placeholder={activeApproval ? gt("Reply to revise or decline…") : gt("Ask Assistant")}
-          bottomInset={bottomInset}
-          interactionLocked={!state.canOperate}
-          hasCompactableConversation={false}
-          queueCount={state.activeQueuedMessages.length}
-          activeThreadBusy={state.activeThreadBusy}
-          redirectsApproval={activeApproval !== null}
-          canStopThread={state.activeThreadBusy && state.activeThreadRef !== null}
-          projectCwd={null}
-          followUpBehavior={activeApproval !== null ? "steer" : "queue"}
-          canSteerActiveTurn={activeApproval !== null}
-          hidden={false}
-          canSwitchProvider={false}
-          onChangeDraftMessage={state.setText}
-          {...state.attachmentActions}
-          onRemoveDraftImage={state.removeAttachment}
-          onSendMessage={state.sendFromComposer}
-          onStopThread={() => void state.stopAssistant()}
-          onResumeQueue={null}
-          onShowUsageLimits={() => {}}
-        />
+        <KeyboardStickyView
+          pointerEvents="box-none"
+          style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0 }}
+          offset={{ closed: 0, opened: bottomInset }}
+        >
+          <View
+            pointerEvents="box-none"
+            style={{ position: "absolute", bottom: 0, left: 0, right: 0 }}
+            onLayout={handleOverlayLayout}
+          >
+            {activeApproval || activeQuestion ? (
+              <Animated.View style={approvalPanelStyle} className="px-4 pb-2">
+                <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+                  <View className="gap-2">
+                    {activeApproval ? (
+                      <AssistantApprovalCard
+                        canOperateThread={state.canOperate}
+                        approval={activeApproval}
+                        respondingApprovalId={state.respondingApprovalId}
+                        onRespond={state.respondToApproval}
+                      />
+                    ) : null}
+                    {activeQuestion ? (
+                      <AssistantQuestionCard
+                        canOperateThread={state.canOperate}
+                        pendingUserInput={activeQuestion}
+                        submitting={state.respondingUserInputId === activeQuestion.requestId}
+                        onSubmit={state.respondToUserInput}
+                        onDismiss={state.dismissUserInput}
+                      />
+                    ) : null}
+                  </View>
+                </ScrollView>
+              </Animated.View>
+            ) : null}
+
+            <ThreadComposer
+              selectedThread={null}
+              draftKey={state.draftKey}
+              editorRef={state.editorRef}
+              environmentId={state.environmentId}
+              environmentLabel={null}
+              serverConfig={state.config}
+              connectionState="connected"
+              canOperateThread={state.canOperate}
+              placeholder={activeApproval ? gt("Reply to revise or decline…") : gt("Ask Assistant")}
+              bottomInset={bottomInset}
+              interactionLocked={!state.canOperate}
+              hasCompactableConversation={false}
+              queueCount={state.activeQueuedMessages.length}
+              activeThreadBusy={state.activeThreadBusy}
+              redirectsApproval={activeApproval !== null}
+              canStopThread={state.activeThreadBusy && state.activeThreadRef !== null}
+              projectCwd={null}
+              followUpBehavior={activeApproval !== null ? "steer" : "queue"}
+              canSteerActiveTurn={activeApproval !== null}
+              hidden={false}
+              canSwitchProvider={false}
+              onChangeDraftMessage={state.setText}
+              {...state.attachmentActions}
+              onRemoveDraftImage={state.removeAttachment}
+              onSendMessage={handleSendFromComposer}
+              onStopThread={() => void state.stopAssistant()}
+              onResumeQueue={null}
+              onShowUsageLimits={() => {}}
+            />
+          </View>
+        </KeyboardStickyView>
       ) : null}
-    </>
+    </View>
   );
 }
 

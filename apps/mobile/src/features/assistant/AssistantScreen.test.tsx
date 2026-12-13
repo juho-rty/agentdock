@@ -74,6 +74,12 @@ const ports = vi.hoisted(() => ({
   queuedByKey: {} as Record<string, ReadonlyArray<QueuedThreadMessage>>,
   routines: [] as Array<ScheduledTask>,
   hasAssistantRoot: true,
+  keyboardVisible: false,
+  tabBottomClearance: 114,
+  tabRestingBottomClearance: 114,
+  lastComposerBottomInset: null as number | null,
+  lastStickyOffsetOpened: null as number | null,
+  lastFeedKeyboardOffset: null as number | null,
   uuid: 0,
   selectDetail: vi.fn(),
   enqueueOutbox: vi.fn(),
@@ -156,6 +162,47 @@ vi.mock("@legendapp/list/react-native", () => ({
     </div>
   ),
 }));
+vi.mock("@legendapp/list/keyboard", () => ({
+  KeyboardAwareLegendList: ({
+    data,
+    renderItem,
+    keyExtractor,
+    keyboardOffset,
+  }: {
+    data: unknown[];
+    renderItem: (input: { item: unknown }) => ReactNode;
+    keyExtractor: (item: unknown) => string;
+    keyboardOffset?: number;
+  }) => {
+    ports.lastFeedKeyboardOffset = keyboardOffset ?? null;
+    return (
+      <div>
+        {data.map((item) => (
+          <div key={keyExtractor(item)}>{renderItem({ item })}</div>
+        ))}
+      </div>
+    );
+  },
+  useKeyboardScrollToEnd: () => ({
+    freeze: { value: false, get: () => false, set: () => {} },
+    scrollMessageToEnd: vi.fn(async () => undefined),
+  }),
+}));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: Box, ScrollView: Box },
+  useSharedValue: (initial: unknown) => {
+    const ref = {
+      value: initial,
+      get: () => ref.value,
+      set: (next: unknown) => {
+        ref.value = next;
+      },
+    };
+    return ref;
+  },
+  useAnimatedStyle: (fn: () => unknown) => fn(),
+  useReducedMotion: () => false,
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: vi.fn() }),
 }));
@@ -183,7 +230,10 @@ vi.mock("@effect/atom-react", () => ({
     return null;
   },
 }));
-vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: Box }));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollView: Box,
+  NativeScrollViewMarker: Box,
+}));
 vi.mock("../../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
 }));
@@ -290,8 +340,31 @@ vi.mock("../../components/ComposerSurface", () => ({
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Box,
-  KeyboardController: { dismiss: async () => {} },
-  useKeyboardState: () => false,
+  KeyboardStickyView: ({
+    children,
+    offset,
+  }: {
+    children?: ReactNode;
+    offset?: { closed?: number; opened?: number };
+  }) => {
+    ports.lastStickyOffsetOpened = offset?.opened ?? null;
+    return <div>{children}</div>;
+  },
+  KeyboardController: {
+    dismiss: async () => {},
+    isVisible: () => ports.keyboardVisible,
+  },
+  useKeyboardState: (selector?: (state: { isVisible: boolean; height: number }) => unknown) => {
+    const state = {
+      isVisible: ports.keyboardVisible,
+      height: ports.keyboardVisible ? 336 : 0,
+    };
+    return selector ? selector(state) : state;
+  },
+  useReanimatedKeyboardAnimation: () => ({
+    height: { value: ports.keyboardVisible ? -336 : 0 },
+    progress: { value: ports.keyboardVisible ? 1 : 0 },
+  }),
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
@@ -311,31 +384,38 @@ vi.mock("../threads/PendingApprovalCard", () => ({
   ),
 }));
 vi.mock("../threads/ThreadComposer", () => ({
-  ThreadComposer: (props: ThreadComposerProps) => (
-    <div>
-      <input
-        aria-label="Assistant composer"
-        placeholder={props.placeholder}
-        value={ports.draft.text}
-        onChange={(event) => props.onChangeDraftMessage(event.target.value)}
-      />
-      <button
-        aria-label="Send"
-        disabled={props.interactionLocked}
-        onClick={() => void props.onSendMessage()}
-      >
-        Send
-      </button>
-      {props.canStopThread && props.onStopThread ? (
-        <button aria-label="Stop" onClick={props.onStopThread}>
-          Stop
+  ThreadComposer: (props: ThreadComposerProps) => {
+    ports.lastComposerBottomInset = props.bottomInset ?? null;
+    return (
+      <div>
+        <input
+          aria-label="Assistant composer"
+          placeholder={props.placeholder}
+          value={ports.draft.text}
+          onChange={(event) => props.onChangeDraftMessage(event.target.value)}
+        />
+        <button
+          aria-label="Send"
+          disabled={props.interactionLocked}
+          onClick={() => void props.onSendMessage()}
+        >
+          Send
         </button>
-      ) : null}
-    </div>
-  ),
+        {props.canStopThread && props.onStopThread ? (
+          <button aria-label="Stop" onClick={props.onStopThread}>
+            Stop
+          </button>
+        ) : null}
+      </div>
+    );
+  },
 }));
 vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({
-  useWorkspaceTabs: () => ({ isTabActive: () => true, bottomClearance: 80 }),
+  useWorkspaceTabs: () => ({
+    isTabActive: () => true,
+    bottomClearance: ports.tabBottomClearance,
+    restingBottomClearance: ports.tabRestingBottomClearance,
+  }),
 }));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => ports.selectDetail,
@@ -550,6 +630,12 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     ports.queuedByKey = {};
     ports.routines = [];
     ports.hasAssistantRoot = true;
+    ports.keyboardVisible = false;
+    ports.tabBottomClearance = 114;
+    ports.tabRestingBottomClearance = 114;
+    ports.lastComposerBottomInset = null;
+    ports.lastStickyOffsetOpened = null;
+    ports.lastFeedKeyboardOffset = null;
     ports.selectDetail.mockReset();
     ports.enqueueOutbox.mockReset().mockResolvedValue(undefined);
     ports.openAssistant.mockReset().mockResolvedValue({
@@ -761,5 +847,42 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(call.input.enabled).toBe(true);
     expect(call.input.threadMode).toBe("continue");
     expect(call.input.prompt).toContain(ASSISTANT_ROUTINE_PRESETS[0]!.marker);
+  });
+
+  it("keeps composer bottomInset and keyboardOffset constant when the keyboard opens", async () => {
+    ports.visibleTurnItems = [
+      {
+        visibility: "visible",
+        item: {
+          type: "assistant_message",
+          id: "item:a1",
+          text: "Ready to help.",
+          streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+    ];
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    const closedBottomInset = ports.lastComposerBottomInset;
+    const closedStickyOffset = ports.lastStickyOffsetOpened;
+    const closedFeedOffset = ports.lastFeedKeyboardOffset;
+    expect(closedBottomInset).toBe(108);
+    expect(closedStickyOffset).toBe(108);
+    expect(closedFeedOffset).toBe(108);
+
+    // Simulate keyboard opening: WorkspaceRootScreen's dynamic bottomClearance grows by keyboardHeight
+    // while restingBottomClearance stays at 114. Neither composer nor feed inset should jump.
+    ports.keyboardVisible = true;
+    ports.tabBottomClearance = 416;
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    expect(ports.lastComposerBottomInset).toBe(closedBottomInset);
+    expect(ports.lastStickyOffsetOpened).toBe(closedStickyOffset);
+    expect(ports.lastFeedKeyboardOffset).toBe(closedFeedOffset);
   });
 });
