@@ -1906,6 +1906,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:assistant-reply",
       tag: WS_METHODS.serverAssistantReply,
     }),
+    assistantSendMail: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-send-mail",
+      tag: WS_METHODS.serverAssistantSendMail,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

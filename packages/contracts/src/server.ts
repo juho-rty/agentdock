@@ -712,6 +712,8 @@ export const ServerConfig = Schema.Struct({
   assistantProjects: Schema.optionalKey(Schema.Boolean),
   /** The Assistant answers with Claude Opus as well as Sonnet. */
   assistantOpus: Schema.optionalKey(Schema.Boolean),
+  /** The Assistant reads the Gmail connected to this computer's Claude and sends reviewed mail. */
+  assistantMail: Schema.optionalKey(Schema.Boolean),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and

@@ -27,6 +27,18 @@ const Turn = Schema.Struct({
       mode: Schema.Literals(["agent", "chat"]),
     }),
   ),
+  /** An email the Assistant drafted, as the person last saw it, and whether they sent it. */
+  mail: Schema.optionalKey(
+    Schema.Struct({
+      to: Schema.Array(Schema.String),
+      cc: Schema.Array(Schema.String),
+      subject: Schema.String,
+      body: Schema.String,
+      sent: Schema.Boolean,
+      /** Where Gmail shows the sent email; empty when it did not say. */
+      url: Schema.String,
+    }),
+  ),
 });
 const Conversation = Schema.Struct({
   id: Schema.String,
@@ -44,14 +56,31 @@ function clip(text: string) {
   return text.slice(0, 4000).replace(/[\uD800-\uDBFF]$/u, "");
 }
 
+/** What the Assistant said in a turn, with any email it drafted so a follow-up can revise it. */
+function turnReply({ answer, mail }: AssistantTurn) {
+  if (!mail) return answer;
+  return [
+    answer,
+    `[Email draft, ${mail.sent ? "sent" : "not sent"}]`,
+    `To: ${mail.to.join(", ")}`,
+    ...(mail.cc.length ? [`Cc: ${mail.cc.join(", ")}`] : []),
+    `Subject: ${mail.subject}`,
+    "",
+    mail.body,
+  ].join("\n");
+}
+
 export function promptHistory(conversation: Conversation | null): AssistantRequest["history"] {
   if (!conversation) return [];
   return conversation.turns
     .slice(-ASSISTANT_MAX_HISTORY)
-    .flatMap((turn) => [
-      { role: "user" as const, text: clip(turn.request) },
-      ...(turn.answer ? [{ role: "assistant" as const, text: clip(turn.answer) }] : []),
-    ])
+    .flatMap((turn) => {
+      const reply = turnReply(turn);
+      return [
+        { role: "user" as const, text: clip(turn.request) },
+        ...(reply ? [{ role: "assistant" as const, text: clip(reply) }] : []),
+      ];
+    })
     .slice(-ASSISTANT_MAX_HISTORY);
 }
 

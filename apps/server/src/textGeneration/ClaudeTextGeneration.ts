@@ -8,12 +8,24 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
+  AssistantMailModelReply,
+  AssistantMailOfferModelReply,
   AssistantModelReply,
+  type AssistantReply,
   type AssistantRequest,
+  type AssistantSendMailRequest,
   type ClaudeSettings,
   TextGenerationError,
 } from "@t3tools/contracts";
 import { readAssistantBlocks } from "./AssistantAttachments.ts";
+import {
+  ClaudeMailQuery,
+  GMAIL_READ_DISALLOWED,
+  GMAIL_READ_TOOLS,
+  GMAIL_SEARCH_TOOL,
+  GMAIL_SERVER_URL,
+  sendGmail,
+} from "./ClaudeAssistantMail.ts";
 import { assistantPrompt, isAssistantModel } from "@t3tools/shared/assistantRouting";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
@@ -41,6 +53,7 @@ import {
   hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
 } from "../provider/Drivers/ClaudeHome.ts";
+import { resolveClaudeSdkExecutablePath } from "../provider/Drivers/ClaudeExecutable.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -72,6 +85,15 @@ const ClaudeOutputMessage = Schema.Struct({
   structured_output: Schema.optionalKey(Schema.Unknown),
 });
 const isClaudeOutputEnvelope = Schema.is(ClaudeOutputEnvelope);
+const decodeClaudeInit = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.Literal("system"),
+      subtype: Schema.Literal("init"),
+      tools: Schema.Array(Schema.String),
+    }),
+  ),
+);
 
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeClaudeOutput = Schema.decodeEffect(
@@ -110,7 +132,33 @@ type ClaudeGenerationRequest<S extends Schema.Top> = Omit<
   "operation"
 > & {
   readonly operation: TextGenerationOperations.Operation | "answerAssistant";
+  /** Opens the Gmail connected to Claude, read-only; fails with `assistantMail` without it. */
+  readonly gmail?: boolean;
 };
+
+/** "Name <name@example.com>" becomes the plain address Gmail takes. */
+function plainAddresses(addresses: ReadonlyArray<string>) {
+  return addresses
+    .map((address) => (/<([^<>]+)>\s*$/u.exec(address)?.[1] ?? address).trim())
+    .filter((address) => address.length > 0);
+}
+
+function mailReply(reply: typeof AssistantMailModelReply.Type): AssistantReply {
+  if (reply.action === "answer") return { action: "answer", answer: reply.answer, subject: "" };
+  const { to, cc, subject, body, thread } = reply.mail;
+  return {
+    action: "send",
+    answer: reply.answer,
+    subject: "",
+    mail: {
+      to: plainAddresses(to),
+      cc: plainAddresses(cc),
+      subject: subject.trim(),
+      body,
+      thread: thread.trim(),
+    },
+  };
+}
 
 export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(function* (
   claudeSettings: ClaudeSettings,
@@ -199,6 +247,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     modelSelection,
     investigate,
     attachments,
+    gmail = false,
   }: ClaudeGenerationRequest<S>): Effect.fn.Return<
     S["Type"],
     TextGenerationError,
@@ -277,6 +326,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
       ...(fastMode ? { fastMode: true } : {}),
       ...(typeof ultracode === "boolean" ? { ultracode } : {}),
+      ...(gmail ? { allowedMcpServers: [{ serverUrl: GMAIL_SERVER_URL }] } : {}),
     };
     const settingsJson = yield* encodeJsonForOperation(
       operation,
@@ -291,6 +341,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           )
         : yield* readImageBlocks(attachments);
     const streamJson = blocks.length > 0;
+    // Gmail runs stream their init message, which lists the tools that connected.
+    const streamOutput = streamJson || gmail;
     const stdin = streamJson
       ? `${yield* encodeJsonForOperation(
           operation,
@@ -310,8 +362,9 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         claudeSettings.binaryPath || "claude",
         [
           "-p",
-          ...(streamJson
-            ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+          ...(streamJson ? ["--input-format", "stream-json"] : []),
+          ...(streamOutput
+            ? ["--output-format", "stream-json", "--verbose"]
             : ["--output-format", "json"]),
           "--json-schema",
           jsonSchemaStr,
@@ -330,11 +383,22 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 CLAUDE_INVESTIGATION_DENIED,
               ]
             : ["--tools", ""]),
+          ...(gmail
+            ? [
+                "--allowedTools",
+                GMAIL_READ_TOOLS.join(","),
+                "--disallowedTools",
+                GMAIL_READ_DISALLOWED.join(","),
+              ]
+            : []),
           ...(investigate ? ["--setting-sources", "user"] : []),
+          // Without settings files no allow rule can reach past the read-only Gmail tools.
+          ...(gmail ? ["--setting-sources", ""] : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.
-          ...(managedMcpConfig ? [] : ["--strict-mcp-config"]),
+          // The flag also drops claude.ai connectors; Gmail runs isolate with allowedMcpServers.
+          ...(managedMcpConfig || gmail ? [] : ["--strict-mcp-config"]),
           "--permission-mode",
           "dontAsk",
         ],
@@ -372,8 +436,13 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       );
 
       // stream-json prints one message per line and ends with the result message.
+      const lines = streamOutput ? stdout.trim().split("\n") : [];
+      const init = gmail
+        ? lines.map((line) => Option.getOrUndefined(decodeClaudeInit(line))).find(Boolean)
+        : undefined;
       return {
-        stdout: streamJson ? (stdout.trim().split("\n").at(-1) ?? "") : stdout,
+        stdout: streamOutput ? (lines.at(-1) ?? "") : stdout,
+        gmailConnected: init === undefined || init.tools.includes(GMAIL_SEARCH_TOOL),
         stderr,
         exitCode,
       };
@@ -387,7 +456,14 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           !result.stderr.includes(NO_SESSION_PERSISTENCE_REJECTED),
         () => runClaudeCommand(false),
       ),
-      Effect.flatMap(({ stdout, stderr, exitCode }) => {
+      Effect.flatMap(({ stdout, gmailConnected, stderr, exitCode }) => {
+        if (!gmailConnected)
+          return Effect.fail(
+            new TextGenerationError({
+              operation: "assistantMail",
+              detail: "Gmail is not connected to Claude on this computer.",
+            }),
+          );
         if (exitCode === 0) return Effect.succeed(stdout);
         const stderrDetail = stderr.trim();
         const stdoutDetail = stdout.trim();
@@ -406,7 +482,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       }),
       Effect.scoped,
       Effect.timeoutOption(
-        operation === "answerAssistant" ? 120_000 : (investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
+        gmail
+          ? CLAUDE_TIMEOUT_MS
+          : operation === "answerAssistant"
+            ? 120_000
+            : (investigate?.timeoutMs ?? CLAUDE_TIMEOUT_MS),
       ),
       Effect.flatMap(
         Option.match({
@@ -450,18 +530,94 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     );
   });
 
+  const sendAssistantMail = Effect.fn("ClaudeTextGeneration.sendAssistantMail")(function* (
+    input: AssistantSendMailRequest,
+  ) {
+    const operation = "sendAssistantMail";
+    const cwd = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3code-claude-mail-" })
+      .pipe(
+        Effect.mapError((cause) =>
+          normalizeCliError("claude", operation, cause, "Failed to create mail directory"),
+        ),
+      );
+    const catalog = yield* routeModelCatalog(yield* scopedModelCatalog, cwd);
+    const model = resolveClaudeModelSlug(catalog, input.model);
+    const apiModel = resolveClaudeCatalogApiModelId(catalog, {
+      instanceId: input.instanceId,
+      model,
+    });
+    if (!isAssistantModel(model) || !isAssistantModel(apiModel))
+      return yield* new TextGenerationError({
+        operation,
+        detail: "Assistant requires Claude Opus or Sonnet.",
+      });
+    const executablePath = yield* resolveClaudeSdkExecutablePath(
+      claudeSettings.binaryPath || "claude",
+      claudeEnvironment,
+    );
+    const query = yield* ClaudeMailQuery;
+    const outcome = yield* Effect.tryPromise({
+      try: (signal) =>
+        sendGmail({
+          query,
+          mail: input.mail,
+          model: apiModel,
+          cwd,
+          executablePath,
+          environment: claudeEnvironment,
+          signal,
+        }),
+      catch: (cause) =>
+        new TextGenerationError({ operation, detail: "Claude could not send the email.", cause }),
+    }).pipe(
+      Effect.timeoutOption(CLAUDE_TIMEOUT_MS),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(new TextGenerationError({ operation, detail: "Sending timed out." })),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    switch (outcome.type) {
+      case "sent":
+        return { url: outcome.url };
+      case "disconnected":
+        return yield* new TextGenerationError({
+          operation: "assistantMail",
+          detail: "Gmail is not connected to Claude on this computer.",
+        });
+      case "failed":
+        return yield* new TextGenerationError({ operation, detail: outcome.detail });
+    }
+  });
+
   const run = <S extends Schema.Top>(request: ClaudeGenerationRequest<S>) =>
     Effect.scoped(runClaudeJson(request));
+  const answerAssistant = Effect.fn("ClaudeTextGeneration.answerAssistant")(function* (
+    input: AssistantRequest,
+  ) {
+    const request = {
+      operation: "answerAssistant",
+      cwd: "",
+      modelSelection: { instanceId: input.instanceId, model: input.model },
+      prompt: assistantPrompt(input),
+      attachments: input.attachments,
+    } as const;
+    if (input.mail === "read")
+      return mailReply(
+        yield* run({ ...request, gmail: true, outputSchema: AssistantMailModelReply }),
+      );
+    const reply: AssistantReply = yield* run({
+      ...request,
+      outputSchema: input.mail === "offer" ? AssistantMailOfferModelReply : AssistantModelReply,
+    });
+    return reply;
+  });
   return {
     ...TextGenerationOperations.fromRunner("ClaudeTextGeneration", run),
-    answerAssistant: (input: AssistantRequest) =>
-      run({
-        operation: "answerAssistant",
-        cwd: "",
-        modelSelection: { instanceId: input.instanceId, model: input.model },
-        prompt: assistantPrompt(input),
-        attachments: input.attachments,
-        outputSchema: AssistantModelReply,
-      }),
+    answerAssistant,
+    sendAssistantMail: (input: AssistantSendMailRequest) => Effect.scoped(sendAssistantMail(input)),
   };
 });

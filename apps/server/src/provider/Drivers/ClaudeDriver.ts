@@ -431,6 +431,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       orchestrationAdapter,
       textGeneration,
       answerAssistant: textGeneration.answerAssistant,
+      sendAssistantMail: textGeneration.sendAssistantMail,
       consumeResetCredit,
     } satisfies ProviderInstance;
   }),

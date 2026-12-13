@@ -1,4 +1,5 @@
 import {
+  type AssistantMail,
   AssistantReplyError,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   AuthOrchestrationOperateScope,
@@ -135,6 +136,10 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     reportFailure: false,
     reportDefect: false,
   });
+  const sendMail = useAtomCommand(serverEnvironment.assistantSendMail, {
+    reportFailure: false,
+    reportDefect: false,
+  });
   const openChat = useAtomCommand(projectEnvironment.openChat);
   const openScratch = useAtomCommand(projectEnvironment.openScratch);
   const preview = useAtomCommand(orchestrationEnvironment.threadPreview, { reportFailure: false });
@@ -157,6 +162,9 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
   const unavailable = gt("Check the connection and permissions, then try again.");
   const invalidSource = gt("Could not read your conversations. Try again.");
   const failed = gt("Could not send the message. Try again.");
+  const noGmail = gt(
+    "Gmail isn't connected to Claude on this computer. Connect it at claude.ai in Settings → Connectors, then try again.",
+  );
   // Git status is a live subscription that never stops waiting for updates; its first value, or
   // a failure, is what settles where the task starts.
   const checkoutSettled = !projectRoot || checkout.data !== null || checkout.failure !== null;
@@ -244,6 +252,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
     excerpts: readonly AssistantExcerpt[],
     attachments: readonly DraftComposerAttachment[],
     projects: NonNullable<AssistantRequest["projects"]> = [],
+    mail?: AssistantRequest["mail"],
   ) {
     return run(async () => {
       const { environmentId, instanceId, model } = host;
@@ -253,6 +262,8 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
         return setError(noClaude);
       if (attachments.length && !config.assistantAttachments)
         return setError(gt("This server does not support file attachments."));
+      // Only a server that reads Gmail is offered it.
+      const gmail = config.assistantMail ? mail : undefined;
       const send = async (files: NonNullable<AssistantRequest["attachments"]>) => {
         if (!valid(environmentId, excerpts)) return;
         const result = await reply({
@@ -265,12 +276,14 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
             sources: modelSources(excerpts),
             ...(files.length ? { attachments: files } : {}),
             ...(projects.length ? { projects } : {}),
+            ...(gmail ? { mail: gmail } : {}),
           },
         });
         if (result._tag === "Success") return result.value;
         const error = squashAtomCommandFailure(result);
         if (isAssistantReplyError(error)) {
           if (error.reason === "unavailable") return setError(noClaude);
+          if (error.reason === "mail") return setError(noGmail);
           if (error.reason === "attachment")
             return setError(
               gt("Could not read the attachments. Check the file type and size, then try again."),
@@ -279,6 +292,28 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
         return setError(failed);
       };
       return attachments.length ? withAssistantUploads(environmentId, attachments, send) : send([]);
+    });
+  }
+
+  /** Sends the email exactly as the person reviewed it; `key` lets a retry join a send in flight. */
+  function mail(host: Host, draft: AssistantMail, key: string) {
+    return run(async () => {
+      const { environmentId, instanceId, model } = host;
+      if (!valid(environmentId, [])) return;
+      const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+      if (!config?.assistantMail || assistantClaude(config, instanceId)?.model !== model)
+        return setError(noClaude);
+      const result = await sendMail({
+        environmentId,
+        input: { instanceId, model, key, mail: draft },
+      });
+      if (result._tag === "Success") return result.value;
+      const error = squashAtomCommandFailure(result);
+      if (isAssistantReplyError(error)) {
+        if (error.reason === "unavailable") return setError(noClaude);
+        if (error.reason === "mail") return setError(noGmail);
+      }
+      return setError(gt("Could not send the email. Try again."));
     });
   }
 
@@ -370,6 +405,7 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
   return {
     read,
     ask,
+    mail,
     transfer,
     ready,
     workspaceMode,

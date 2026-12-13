@@ -2,6 +2,8 @@
 import type {
   AssistantReply,
   AssistantRequest,
+  AssistantSendMailRequest,
+  AssistantSentMail,
   TextGenerationError,
   ProviderConsumeResetCreditOutcome,
   AcpRegistryListSessionsResult,
@@ -69,6 +71,10 @@ export interface ProviderInstance {
   readonly answerAssistant?: (
     input: AssistantRequest,
   ) => Effect.Effect<AssistantReply, TextGenerationError>;
+  /** Sends a reviewed email from the Gmail connected to this provider's account. */
+  readonly sendAssistantMail?: (
+    input: AssistantSendMailRequest,
+  ) => Effect.Effect<AssistantSentMail, TextGenerationError>;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {
     readonly listSessions: (input: {

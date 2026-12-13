@@ -54,6 +54,12 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("keeps sending mail from the computer's Gmail behind operate scope", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverAssistantSendMail)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("keeps triage, which seeds an agent that reads logs and the database, behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverPrepareTriage)).toBe(
       AuthOrchestrationOperateScope,

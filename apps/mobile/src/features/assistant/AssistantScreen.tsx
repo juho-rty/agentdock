@@ -2,7 +2,7 @@ import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -24,6 +24,7 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { LaunchIconTarget } from "../../components/LaunchIconTransition";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { AssistantConversation } from "./AssistantConversation";
+import { MailDraftSheet } from "./AssistantMail";
 import { removeAssistantConversation } from "./assistantHistory";
 import { useAssistantConversation } from "./useAssistantConversation";
 
@@ -114,8 +115,11 @@ function Assistant({
       ) : (
         <SheetHeader
           {...header}
-          // A task proposal waits for a choice; leaving drops it like a draft.
-          dismissDisabled={busy && !state.pending?.proposal}
+          // A proposal waits for a choice; leaving drops it like a draft. An email being sent
+          // holds the sheet until it settles.
+          dismissDisabled={
+            busy && !state.pending?.proposal && !(state.pending?.mail && !state.mailSending)
+          }
           onClose={main ? () => navigation.goBack() : () => show("main")}
         />
       )}
@@ -170,6 +174,9 @@ function AssistantMain({
   const { active, pending, history, environmentId } = state;
   // Like the thread feed: a tap outside the composer lowers the keyboard, a scroll does not.
   const touchStart = useRef<{ x: number; y: number } | null>(null);
+  // The draft being edited, by key: a later draft never opens the editor on its own.
+  const [editingMail, setEditingMail] = useState<string | null>(null);
+  const mail = pending?.mail ?? null;
   return (
     <>
       <View
@@ -209,6 +216,11 @@ function AssistantMain({
             model={state.model}
             chooseModel={state.chooseModel}
             startDisabled={state.startDisabled}
+            sendMail={() => void state.sendMail()}
+            cancelMail={state.cancelMail}
+            editMail={() => setEditingMail(mail?.key ?? null)}
+            mailSending={state.mailSending}
+            sendMailDisabled={state.sendMailDisabled}
           />
         ) : !history.ready ? (
           <View className="flex-1 justify-center">
@@ -290,6 +302,13 @@ function AssistantMain({
           onStopThread={() => {}}
           onResumeQueue={null}
           onShowUsageLimits={() => {}}
+        />
+      ) : null}
+      {mail && editingMail === mail.key ? (
+        <MailDraftSheet
+          draft={mail.draft}
+          onSave={state.reviseMail}
+          onClose={() => setEditingMail(null)}
         />
       ) : null}
     </>

@@ -2,8 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionAnswered } from "../../state/session";
 import {
+  type AssistantMailDraft,
   type AssistantRequest,
+  type AssistantSentMail,
   EnvironmentId,
+  isAssistantMailReady,
   type ModelSelection,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -54,6 +57,13 @@ export type Proposal = {
   readonly mode: Handoff;
   readonly excerpts: readonly AssistantExcerpt[];
   readonly destination: Destination;
+};
+/** An email Claude drafted, waiting for the person to send, edit or drop it. */
+export type MailProposal = {
+  readonly draft: AssistantMailDraft;
+  readonly excerpts: readonly AssistantExcerpt[];
+  /** New for each version of the draft, so a retried send of one version sends it once. */
+  readonly key: string;
 };
 
 /**
@@ -119,7 +129,10 @@ export type PendingTurn = {
   readonly id: string;
   readonly request: string;
   readonly searching: boolean;
+  /** Claude is reading the person's Gmail. */
+  readonly reading: boolean;
   readonly proposal: Proposal | null;
+  readonly mail: MailProposal | null;
 };
 type Pending = PendingTurn & { readonly submission: Submission };
 
@@ -272,7 +285,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     submission: Submission,
     excerpts: readonly AssistantExcerpt[],
     answer: string,
-    handoff?: AssistantTurn["handoff"],
+    extra: Pick<AssistantTurn, "handoff" | "mail"> = {},
   ) {
     if (!host) return restore(submission, unavailable);
     const refs = modelSources(excerpts);
@@ -285,7 +298,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
         threadId: source.id,
         label: refs[i]!.title,
       })),
-      ...(handoff ? { handoff } : {}),
+      ...extra,
     });
     scheduleUnusedComposerAttachmentCleanup(submission.draft.attachments);
     sentFiles.current = [];
@@ -322,10 +335,18 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
       request: submission.text,
       submission,
       searching: false,
+      reading: false,
       proposal: { mode, excerpts, destination },
+      mail: null,
     });
   }
-  async function ask(excerpts: readonly AssistantExcerpt[], submission: Submission) {
+  // Claude first answers without Gmail. When the request needs it, Claude says so and the
+  // request goes again with Gmail open, read-only, for an answer or a draft to review.
+  async function ask(
+    excerpts: readonly AssistantExcerpt[],
+    submission: Submission,
+    mail: "offer" | "read" = "offer",
+  ) {
     if (!host) return restore(submission, unavailable);
     // Only a server that reads the project list gets one.
     const choices = config?.assistantProjects ? data.projectChoices : [];
@@ -336,6 +357,7 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
       excerpts,
       submission.draft.attachments,
       listedProjects(choices),
+      mail,
     );
     if (!reply) return restore(submission, null);
     const index = reply.project?.startsWith("p") ? Number(reply.project.slice(1)) - 1 : -1;
@@ -343,6 +365,22 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
     if (reply.action === "answer" && reply.answer.trim()) {
       save(submission, excerpts, reply.answer.trim());
       return;
+    }
+    if (reply.action === "mail" || reply.action === "send") {
+      if (!delivery.focused()) return restore(submission, null);
+      if (reply.action === "mail" && mail === "offer" && config?.assistantMail) {
+        setPending((current) => current && { ...current, reading: true });
+        return ask(excerpts, submission, "read");
+      }
+      if (reply.action === "send" && reply.mail && mail === "read") {
+        const draft = reply.mail;
+        setPending(
+          (current) =>
+            current && { ...current, reading: false, mail: { draft, excerpts, key: uuidv4() } },
+        );
+        return;
+      }
+      return restore(submission, failed);
     }
     const intent = assistantIntent(reply, submission.request);
     if (!intent || (excerpts.length && intent.mode === "assistant"))
@@ -390,7 +428,9 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
       request: submission.text,
       submission,
       searching: !!recall,
+      reading: false,
       proposal: null,
+      mail: null,
     });
     if (recall) return setPlanning({ intent: recall, submission, suggested: null });
     if (!initialSource) return ask([], submission);
@@ -434,7 +474,37 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
       ? transferNotes([], excerpts, { user: gt("You"), assistant: gt("Assistant") })
       : "";
     const result = await delivery.transfer(mode, submission.draft, excerpts, notes);
-    if (result) save(submission, excerpts, "", result);
+    if (result) save(submission, excerpts, "", { handoff: result });
+  }
+  // The conversation keeps the email as the person last saw it, sent or not.
+  function settleMail(sent: AssistantSentMail | null) {
+    const mail = pending?.mail;
+    if (!pending || !mail) return;
+    const { to, cc, subject, body } = mail.draft;
+    const title = subject.trim() || gt("(no subject)");
+    save(
+      pending.submission,
+      mail.excerpts,
+      sent
+        ? gt("Sent “{subject}” to {to}.", { subject: title, to: [...to, ...cc].join(", ") })
+        : gt("Didn't send “{subject}”.", { subject: title }),
+      { mail: { to, cc, subject, body, sent: !!sent, url: sent?.url ?? "" } },
+    );
+  }
+  async function sendMail() {
+    const mail = pending?.mail;
+    if (!mail || !host || delivery.busy || !isAssistantMailReady(mail.draft)) return;
+    const sent = await delivery.mail(host, mail.draft, mail.key);
+    if (sent) settleMail(sent);
+  }
+  function cancelMail() {
+    if (pending?.mail && !delivery.busy) settleMail(null);
+  }
+  function reviseMail(draft: AssistantMailDraft) {
+    if (delivery.busy) return;
+    setPending((current) =>
+      current?.mail ? { ...current, mail: { ...current.mail, draft, key: uuidv4() } } : current,
+    );
   }
   function edit() {
     if (!pending?.proposal || delivery.busy) return;
@@ -496,7 +566,9 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
           id: pending.id,
           request: pending.request,
           searching: pending.searching,
+          reading: pending.reading,
           proposal: pending.proposal,
+          mail: pending.mail,
         }
       : null,
     about: initialSource ? (initialRow?.title ?? null) : null,
@@ -514,6 +586,12 @@ export function useAssistantConversation(workspace: boolean, initial?: ScopedThr
       if (!delivery.busy) delivery.chooseModel(selection);
     },
     startDisabled: !host || targetMissing || delivery.busy || !delivery.ready || !delivery.model,
+    sendMail,
+    cancelMail,
+    reviseMail,
+    mailSending: !!pending?.mail && delivery.busy,
+    sendMailDisabled:
+      !host || delivery.busy || !pending?.mail || !isAssistantMailReady(pending.mail.draft),
     draftKey,
     editorRef,
     collapseComposer,

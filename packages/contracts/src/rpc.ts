@@ -5,7 +5,13 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
-import { AssistantRequest, AssistantReply, AssistantReplyError } from "./assistant.ts";
+import {
+  AssistantRequest,
+  AssistantReply,
+  AssistantReplyError,
+  AssistantSendMailRequest,
+  AssistantSentMail,
+} from "./assistant.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   McpAppCallToolInput,
@@ -569,6 +575,7 @@ export const WS_METHODS = {
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverAssistantReply: "server.assistantReply",
+  serverAssistantSendMail: "server.assistantSendMail",
   serverGetHostResources: "server.getHostResources",
   serverGetProcessResourceHistory: "server.getProcessResourceHistory",
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
@@ -1025,6 +1032,12 @@ const WsServerGetProcessDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetProcessDia
 const WsServerAssistantReplyRpc = Rpc.make(WS_METHODS.serverAssistantReply, {
   payload: AssistantRequest,
   success: AssistantReply,
+  error: Schema.Union([AssistantReplyError, EnvironmentAuthorizationError]),
+});
+
+const WsServerAssistantSendMailRpc = Rpc.make(WS_METHODS.serverAssistantSendMail, {
+  payload: AssistantSendMailRequest,
+  success: AssistantSentMail,
   error: Schema.Union([AssistantReplyError, EnvironmentAuthorizationError]),
 });
 
@@ -2336,6 +2349,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerAssistantReplyRpc,
+  WsServerAssistantSendMailRpc,
   WsServerGetHostResourcesRpc,
   WsServerGetProcessResourceHistoryRpc,
   WsServerGetResourceTelemetryHistoryRpc,

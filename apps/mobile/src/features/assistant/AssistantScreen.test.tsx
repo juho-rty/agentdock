@@ -2,12 +2,14 @@ import { act, type ReactNode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import {
+  AssistantReplyError,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   ThreadId,
   ProviderInstanceId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { ThreadComposerProps } from "../threads/ThreadComposer";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
@@ -52,8 +54,10 @@ const ports = vi.hoisted(() => ({
   // The project's default model, which a handoff starts on unless the person picks another.
   taskModel: { instanceId: "codex", model: "fixture" },
   opusServer: true,
+  mailServer: true,
   claudeSignedIn: true,
   reply: vi.fn(),
+  sendMail: vi.fn(),
   openChat: vi.fn(),
   attachment: vi.fn(),
   enabled: true,
@@ -245,6 +249,11 @@ vi.mock("expo-sqlite/kv-store", () => ({
     }
   },
 }));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ title, children }: { title: string; children: ReactNode }) => (
+    <section aria-label={title}>{children}</section>
+  ),
+}));
 vi.mock("../../components/ui/SheetHeader", () => ({
   SheetHeader: ({
     title,
@@ -289,9 +298,11 @@ vi.mock("../../state/server", () => ({
     assistantReply: Object.assign(ports.reply, {
       permissionAtom: (id: string | null) => () => !!id && ports.permission,
     }),
+    assistantSendMail: ports.sendMail,
     configValueAtom: () => () => ({
       assistantReplies: ports.enabled,
       assistantOpus: ports.opusServer,
+      assistantMail: ports.mailServer,
       assistantAttachments: ports.uploadEnabled,
       assistantProjects: true,
       settings: DEFAULT_SERVER_SETTINGS,
@@ -593,8 +604,13 @@ async function setup(contextual = false, restore = false) {
   ports.open.mockReset();
   ports.cleanup.mockReset();
   ports.reply.mockReset().mockResolvedValue(response("answer", "Fixture answer"));
+  ports.sendMail.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: { url: "https://mail.google.com/mail/u/0/#sent/1" },
+  });
   ports.enabled = true;
   ports.opusServer = true;
+  ports.mailServer = true;
   ports.tabActive = true;
   ports.openChat.mockReset();
   ports.attachment.mockReset().mockResolvedValue({
@@ -682,8 +698,17 @@ async function setup(contextual = false, restore = false) {
       if (twice) button!.click();
     });
   }
+  function fill(testId: string, value: string) {
+    const field = container.querySelector('input[data-testid="' + testId + '"]')!;
+    expect(field, testId).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
   return {
     type,
+    fill,
     refresh,
     tap,
     container,
@@ -713,6 +738,8 @@ it("shows a sent message as a bubble at once and keeps exchanges in the Assistan
         history: [],
         sources: [],
         projects: expect.any(Array),
+        // Claude may ask to open Gmail; it is not open for this first answer.
+        mail: "offer",
       },
     });
     // Sent: the composer is empty and the request waits in the conversation.
@@ -987,6 +1014,7 @@ it("sends a photo and document on submission, storing only their names with the 
       history: [],
       sources: [],
       projects: expect.any(Array),
+      mail: "offer",
       attachments: [
         {
           type: "image",
@@ -1159,4 +1187,105 @@ it("starts a handoff on the model the person picks, not the Assistant's, with fu
     modelSelection: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
     runtimeMode: "full-access",
   });
+});
+
+const draftMail = {
+  to: ["alex@example.com"],
+  cc: [],
+  subject: "Friday",
+  body: "I'll be there on Friday.",
+  thread: "",
+};
+const drafted = (mail = draftMail) => ({
+  _tag: "Success",
+  value: { action: "send", answer: "Here is a draft.", subject: "", mail },
+});
+const inputs = (mock: typeof ports.reply) =>
+  mock.mock.calls.map(([call]) => (call as { input: Record<string, unknown> }).input);
+
+it("opens Gmail only when Claude asks, and sends exactly the draft the person reviewed", async () => {
+  using app = await setup();
+  let finish!: (value: unknown) => void;
+  ports.reply.mockResolvedValueOnce(response("mail")).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  app.type("Email Alex that I'll be there Friday");
+  await app.tap("Send");
+  expect(app.container.textContent).toContain("Checking your mail…");
+  await act(async () => finish(drafted()));
+  expect(inputs(ports.reply).map((input) => input.mail)).toEqual(["offer", "read"]);
+  expect(app.container.textContent).toContain("Send this email?");
+  expect(app.container.textContent).toContain("alex@example.com");
+  expect(app.container.textContent).toContain("I'll be there on Friday.");
+  expect(ports.sendMail).not.toHaveBeenCalled();
+  await app.tap("Send email");
+  expect(ports.sendMail).toHaveBeenCalledTimes(1);
+  expect(ports.sendMail.mock.calls[0]![0]).toEqual({
+    environmentId: "mac",
+    input: {
+      instanceId: "claudeAgent",
+      model: "claude-opus-5-5",
+      key: expect.stringMatching(/^unique-/),
+      mail: draftMail,
+    },
+  });
+  expect(app.container.textContent).toContain("Sent “Friday” to alex@example.com.");
+  expect(app.container.textContent).toContain("Open in Gmail");
+  expect(app.container.textContent).not.toContain("Send this email?");
+  expect([...ports.saved.values()].join()).toContain('"sent":true');
+});
+
+it("lets the person correct a draft or keep it unsent for a follow-up", async () => {
+  using app = await setup();
+  ports.reply.mockResolvedValueOnce(response("mail")).mockResolvedValueOnce(drafted());
+  app.type("Email Alex about Friday");
+  await app.tap("Send");
+  await app.tap("Edit");
+  app.fill("assistant-mail-to", "alex@example.com, nope");
+  await app.tap("Done");
+  expect(app.container.textContent).toContain("Check these addresses: nope");
+  app.fill("assistant-mail-to", "sam@example.com");
+  app.fill("assistant-mail-subject", "Friday plan");
+  await app.tap("Done");
+  expect(app.container.querySelector('section[aria-label="Edit email"]')).toBeNull();
+  expect(app.container.textContent).toContain("sam@example.com");
+  await app.tap("Don't send");
+  expect(ports.sendMail).not.toHaveBeenCalled();
+  expect(app.container.textContent).toContain("Didn't send “Friday plan”.");
+  // The kept draft is what the next message can revise.
+  app.type("Make it shorter");
+  await app.tap("Send");
+  const history = JSON.stringify(inputs(ports.reply).at(-1)?.history);
+  expect(history).toContain("[Email draft, not sent]");
+  expect(history).toContain("To: sam@example.com");
+  expect(history).toContain("Subject: Friday plan");
+});
+
+it("says when Gmail is not connected, and never offers it to a server without Gmail", async () => {
+  {
+    using app = await setup();
+    ports.reply.mockResolvedValueOnce(response("mail")).mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new AssistantReplyError({ reason: "mail" })),
+    });
+    app.type("Summarize my unread mail");
+    await app.tap("Send");
+    expect(app.container.textContent).toContain(
+      "Gmail isn't connected to Claude on this computer.",
+    );
+    expect(app.container.querySelector("input")?.value).toBe("Summarize my unread mail");
+  }
+  {
+    using app = await setup();
+    ports.mailServer = false;
+    await app.refresh();
+    ports.reply.mockResolvedValueOnce(response("mail"));
+    app.type("Summarize my unread mail");
+    await app.tap("Send");
+    expect(inputs(ports.reply)[0]).not.toHaveProperty("mail");
+    expect(ports.reply).toHaveBeenCalledTimes(1);
+    expect(app.container.textContent).toContain("Could not send the message");
+  }
 });

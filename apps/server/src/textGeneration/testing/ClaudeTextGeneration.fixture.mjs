@@ -25,7 +25,35 @@ if (argv.includes("--dangerously-skip-permissions")) {
 if (!argv.includes("--disable-slash-commands")) {
   fail("text generation must disable skills", 8);
 }
-if (!argv.includes("--strict-mcp-config")) {
+const flag = (name) => {
+  const index = argv.indexOf(name);
+  return index === -1 ? undefined : argv[index + 1];
+};
+if (process.env.T3_FAKE_CLAUDE_GMAIL === "1") {
+  const settings = JSON.parse(flag("--settings") ?? "{}");
+  if (
+    argv.includes("--strict-mcp-config") ||
+    flag("--setting-sources") !== "" ||
+    flag("--output-format") !== "stream-json" ||
+    JSON.stringify(settings.allowedMcpServers) !==
+      JSON.stringify([{ serverUrl: "https://gmailmcp.googleapis.com/*" }])
+  ) {
+    fail("Gmail runs must load only the Gmail connector and stream their init message", 13);
+  }
+  const allowed = (flag("--allowedTools") ?? "").split(",");
+  const disallowed = (flag("--disallowedTools") ?? "").split(",");
+  if (
+    allowed.some(
+      (tool) =>
+        !/^mcp__claude_ai_Gmail__(search_threads|get_thread|get_message|list_labels)$/.test(tool) ||
+        disallowed.includes(tool),
+    ) ||
+    !disallowed.includes("mcp__claude_ai_Gmail__send_message") ||
+    !disallowed.includes("mcp__claude_ai_Gmail__forward")
+  ) {
+    fail("Gmail runs must only read", 14);
+  }
+} else if (!argv.includes("--strict-mcp-config")) {
   fail("text generation must not load configured MCP servers", 9);
 }
 if (process.env.T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE === "1") {

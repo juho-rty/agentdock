@@ -66,6 +66,7 @@ function withFakeClaudeEnv<A, E, R>(
     stdinMustContain?: string;
     configDirMustBe?: string;
     cwdMustNotBe?: string;
+    gmail?: boolean;
     claudeConfig?: Partial<ClaudeSettings>;
   },
   effectFn: (
@@ -91,6 +92,7 @@ function withFakeClaudeEnv<A, E, R>(
       T3_FAKE_CLAUDE_STDIN_MUST_CONTAIN: input.stdinMustContain,
       T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: input.cwdMustNotBe,
       T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE: input.configDirMustBe,
+      T3_FAKE_CLAUDE_GMAIL: input.gmail ? "1" : undefined,
     };
     const environment: NodeJS.ProcessEnv = {
       ...Object.fromEntries(
@@ -142,6 +144,86 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
             .answerAssistant({ ...assistantRequest, model })
             .pipe(Effect.map((reply) => expect(reply).toEqual(answer))),
       ),
+  );
+  const gmailTools = ["search_threads", "get_thread", "get_message", "list_labels"].map(
+    (tool) => `mcp__claude_ai_Gmail__${tool}`,
+  );
+  const gmailOutput = (tools: ReadonlyArray<string>, structuredOutput: unknown) =>
+    [
+      JSON.stringify({ type: "system", subtype: "init", tools }),
+      JSON.stringify({ type: "result", structured_output: structuredOutput }),
+    ].join("\n");
+  it.effect("offers Gmail without opening it", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({
+          structured_output: { action: "mail", answer: "", subject: "", project: "" },
+        }),
+        argsMustNotContain: "gmailmcp",
+        stdinMustContain: "Use mail when the request needs the user's Gmail",
+        expectedTools: "",
+      },
+      (service) =>
+        service
+          .answerAssistant({ ...assistantRequest, mail: "offer" })
+          .pipe(Effect.map((reply) => expect(reply.action).toBe("mail"))),
+    ),
+  );
+  it.effect("reads Gmail with only its read tools and drafts mail to plain addresses", () =>
+    withFakeClaudeEnv(
+      {
+        output: gmailOutput([...gmailTools, "mcp__claude_ai_Gmail__send_message"], {
+          action: "send",
+          answer: "Here is a reply.",
+          mail: {
+            to: ["Alex Kim <alex@example.com>", " "],
+            cc: ["sam@example.com"],
+            subject: " Re: Friday ",
+            body: "See you at 3.",
+            thread: " 18c2f0 ",
+          },
+        }),
+        gmail: true,
+        stdinMustContain: "read-only access to their Gmail",
+        cwdMustNotBe: process.cwd(),
+        expectedTools: "",
+      },
+      (service) =>
+        service.answerAssistant({ ...assistantRequest, mail: "read" }).pipe(
+          Effect.map((reply) =>
+            expect(reply).toEqual({
+              action: "send",
+              answer: "Here is a reply.",
+              subject: "",
+              mail: {
+                to: ["alex@example.com"],
+                cc: ["sam@example.com"],
+                subject: "Re: Friday",
+                body: "See you at 3.",
+                thread: "18c2f0",
+              },
+            }),
+          ),
+        ),
+    ),
+  );
+  it.effect("says Gmail is not connected when its tools did not load", () =>
+    withFakeClaudeEnv(
+      {
+        output: gmailOutput([], {
+          action: "answer",
+          answer: "I cannot see your mail.",
+          mail: { to: [], cc: [], subject: "", body: "", thread: "" },
+        }),
+        gmail: true,
+        expectedTools: "",
+      },
+      (service) =>
+        service.answerAssistant({ ...assistantRequest, mail: "read" }).pipe(
+          Effect.flip,
+          Effect.map((error) => expect(error.operation).toBe("assistantMail")),
+        ),
+    ),
   );
   it.effect("refuses to retry a private question on a CLI that would persist the session", () =>
     withFakeClaudeEnv(

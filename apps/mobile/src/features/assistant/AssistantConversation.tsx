@@ -27,6 +27,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
+import { MailDraftCard, MailFields } from "./AssistantMail";
 import type { AssistantTurn } from "./assistantHistory";
 import { destinationKey, type Destination } from "./useAssistantCatalog";
 import type { PendingTurn } from "./useAssistantConversation";
@@ -59,6 +60,11 @@ export function AssistantConversation(props: {
   readonly model: ModelSelection | null;
   readonly chooseModel: (selection: ModelSelection) => void;
   readonly startDisabled: boolean;
+  readonly sendMail: () => void;
+  readonly cancelMail: () => void;
+  readonly editMail: () => void;
+  readonly mailSending: boolean;
+  readonly sendMailDisabled: boolean;
 }) {
   const gt = useGT();
   const styles = useMarkdownPreviewStyles();
@@ -178,6 +184,8 @@ export function AssistantConversation(props: {
         props.computerLabels,
         props.models,
         props.model,
+        props.mailSending,
+        props.sendMailDisabled,
         chrome.borderRadius,
         panel,
         reveal,
@@ -190,7 +198,12 @@ export function AssistantConversation(props: {
         const { turn, pending } = item;
         const proposal = pending?.proposal ?? null;
         const agent = proposal?.mode === "agent";
-        const status = pending?.searching ? gt("Searching…") : gt("Thinking");
+        const mail = pending?.mail ?? null;
+        const status = pending?.reading
+          ? gt("Checking your mail…")
+          : pending?.searching
+            ? gt("Searching…")
+            : gt("Thinking");
         const target = proposal?.destination ?? null;
         return (
           <View
@@ -237,6 +250,20 @@ export function AssistantConversation(props: {
                 ))}
               </View>
             ) : null}
+            {turn?.mail ? (
+              <View className="rounded-[20px] border border-border bg-card px-4 py-3">
+                <MailFields mail={turn.mail} />
+              </View>
+            ) : null}
+            {turn?.mail?.url ? (
+              <GlassLink
+                icon="envelope"
+                label={gt("Open in Gmail")}
+                onPress={() => {
+                  if (turn.mail?.url) void tryOpenExternalUrl(turn.mail.url, "assistant-mail");
+                }}
+              />
+            ) : null}
             {turn?.handoff ? (
               <GlassLink
                 icon={turn.handoff.mode === "agent" ? "hammer" : "bubble.left.and.bubble.right"}
@@ -246,7 +273,7 @@ export function AssistantConversation(props: {
                 }}
               />
             ) : null}
-            {pending && !proposal ? (
+            {pending && !proposal && !mail ? (
               <View
                 accessible
                 accessibilityLabel={status}
@@ -407,6 +434,16 @@ export function AssistantConversation(props: {
                   />
                 </View>
               </ComposerSurface>
+            ) : null}
+            {mail ? (
+              <MailDraftCard
+                draft={mail.draft}
+                sending={props.mailSending}
+                sendDisabled={props.sendMailDisabled}
+                send={props.sendMail}
+                cancel={props.cancelMail}
+                edit={props.editMail}
+              />
             ) : null}
           </View>
         );

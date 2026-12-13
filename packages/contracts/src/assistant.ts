@@ -45,39 +45,124 @@ export const AssistantRequest = Schema.Struct({
   projects: Schema.optionalKey(
     Schema.Array(project).check(Schema.isMaxLength(ASSISTANT_MAX_PROJECTS)),
   ),
+  /**
+   * Sent only to a server that sets `assistantMail`. `offer` lets Claude ask to open the
+   * person's Gmail (action `mail`); `read` answers with Gmail open, from what it finds or with
+   * a draft for the person to send (action `send`). Without it, neither action is returned.
+   */
+  mail: Schema.optionalKey(Schema.Literals(["offer", "read"])),
 });
 export type AssistantRequest = typeof AssistantRequest.Type;
 
-const replyFields = {
-  action: Schema.Literals([
-    "answer",
-    "chat",
-    "agent",
-    "search",
-    "recent",
-    "attention",
-    "agent_search",
-    "agent_recent",
-  ]),
+const ASSISTANT_MAX_RECIPIENTS = 20;
+const ASSISTANT_MAX_MAIL_SUBJECT = 300;
+const ASSISTANT_MAX_MAIL_BODY = 20000;
+/** A plain address, the form Gmail takes: no display name, spaces or separators. */
+export const ASSISTANT_MAIL_ADDRESS =
+  /^[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+\.[^\s@<>()[\]",;:]+$/u;
+const MailAddress = Schema.String.check(
+  Schema.isMaxLength(254),
+  Schema.isPattern(ASSISTANT_MAIL_ADDRESS),
+);
+
+const mailFields = {
+  to: Schema.Array(MailAddress).check(Schema.isMaxLength(ASSISTANT_MAX_RECIPIENTS)),
+  cc: Schema.Array(MailAddress).check(Schema.isMaxLength(ASSISTANT_MAX_RECIPIENTS)),
+  subject: Schema.String.check(Schema.isMaxLength(ASSISTANT_MAX_MAIL_SUBJECT)),
+  body: Schema.String.check(Schema.isMaxLength(ASSISTANT_MAX_MAIL_BODY)),
+  /** The Gmail thread a reply belongs to; empty for a new conversation. */
+  thread: Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^[\w-]*$/u)),
+};
+
+/** An email Claude drafted. The person reviews it, and completes it if needed, before sending. */
+export const AssistantMailDraft = Schema.Struct(mailFields);
+export type AssistantMailDraft = typeof AssistantMailDraft.Type;
+
+export function isAssistantMailReady(mail: AssistantMailDraft) {
+  return mail.to.length + mail.cc.length > 0 && mail.body.trim().length > 0;
+}
+
+/** An email ready to send from the person's Gmail. */
+export const AssistantMail = Schema.Struct(mailFields).check(
+  Schema.makeFilter(isAssistantMailReady),
+);
+export type AssistantMail = typeof AssistantMail.Type;
+
+const replyText = {
   answer: Schema.String.check(Schema.isMaxLength(32000)),
   subject: Schema.String.check(Schema.isMaxLength(80)),
 };
+const REPLY_ACTIONS = [
+  "answer",
+  "chat",
+  "agent",
+  "search",
+  "recent",
+  "attention",
+  "agent_search",
+  "agent_recent",
+] as const;
 
 // A proposal can never provide a command or the next message. It may suggest one of the
-// request's projects, which the person sees and confirms before any work starts there.
+// request's projects, which the person sees and confirms before any work starts there. A
+// drafted email (`send`) is sent only when the person sends it, exactly as they saw it.
 export const AssistantReply = Schema.Struct({
-  ...replyFields,
+  action: Schema.Literals([...REPLY_ACTIONS, "mail", "send"]),
+  ...replyText,
   project: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8))),
+  mail: Schema.optionalKey(AssistantMailDraft),
 });
 export type AssistantReply = typeof AssistantReply.Type;
 
 /** The structured output Claude returns: `project` is always present, empty for none. */
 export const AssistantModelReply = Schema.Struct({
-  ...replyFields,
+  action: Schema.Literals(REPLY_ACTIONS),
+  ...replyText,
   project: Schema.String.check(Schema.isMaxLength(8)),
 });
 
+/** The same, when Claude may first ask to open the person's Gmail. */
+export const AssistantMailOfferModelReply = Schema.Struct({
+  action: Schema.Literals([...REPLY_ACTIONS, "mail"]),
+  ...replyText,
+  project: Schema.String.check(Schema.isMaxLength(8)),
+});
+
+/** With Gmail open: an answer from it, or a draft. Every mail field is present, empty for none. */
+export const AssistantMailModelReply = Schema.Struct({
+  action: Schema.Literals(["answer", "send"]),
+  answer: replyText.answer,
+  mail: Schema.Struct({
+    to: Schema.Array(Schema.String.check(Schema.isMaxLength(254))).check(
+      Schema.isMaxLength(ASSISTANT_MAX_RECIPIENTS),
+    ),
+    cc: Schema.Array(Schema.String.check(Schema.isMaxLength(254))).check(
+      Schema.isMaxLength(ASSISTANT_MAX_RECIPIENTS),
+    ),
+    subject: Schema.String.check(Schema.isMaxLength(ASSISTANT_MAX_MAIL_SUBJECT)),
+    body: Schema.String.check(Schema.isMaxLength(ASSISTANT_MAX_MAIL_BODY)),
+    thread: Schema.String.check(Schema.isMaxLength(128)),
+  }),
+});
+
+/** Sends a reviewed email from the Gmail connected to this computer's Claude. */
+export const AssistantSendMailRequest = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  /** One per draft: a retry with the same key and email joins that send instead of sending again. */
+  key: Schema.String.check(Schema.isMinLength(8), Schema.isMaxLength(64)),
+  mail: AssistantMail,
+});
+export type AssistantSendMailRequest = typeof AssistantSendMailRequest.Type;
+
+/** Where Gmail shows the sent email; empty when it did not say. */
+export const AssistantSentMail = Schema.Struct({
+  url: Schema.String.check(Schema.isMaxLength(2048)),
+});
+export type AssistantSentMail = typeof AssistantSentMail.Type;
+
+// `mail` means Gmail is not connected to Claude on that computer.
 export class AssistantReplyError extends Schema.TaggedError<AssistantReplyError>()(
   "AssistantReplyError",
-  { reason: Schema.Literals(["unavailable", "failed", "attachment"]) },
+  { reason: Schema.Literals(["unavailable", "failed", "attachment", "mail"]) },
 ) {}
