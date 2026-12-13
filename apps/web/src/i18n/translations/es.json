@@ -3006,6 +3006,7 @@
   "b87e86e18e1d1e28": "Add a follow-up while Assistant works…",
   "fc475f70e4186997": "Ask Assistant anything…",
   "10bcd0978e1afead": "Assistant view",
+  "7ce38218e4cc9ddb": "Equipo desconocido",
   "583018609bac2698": "Assistant conversations",
   "7c459dbdad843528": "Main thread",
   "66505188d1a5c1f2": "Delete conversation",
@@ -3038,6 +3039,43 @@
   "d0a229b48392266b": "Proactive routines",
   "9e03518a16367309": "Turn on recurring check-ins, or ask Assistant in chat to schedule any custom routine.",
   "3fe420ed9b5bdb75": "Ejecutar ahora",
+  "35937fa081786a98": "El equipo de tu Assistant no está conectado aquí",
+  "d7987a2d9c920c5c": [
+    "Conectando con ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "…"
+  ],
+  "a4dae4f21f50f52f": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " no puede ejecutar el Assistant ahora"
+  ],
+  "76aaecfc2e7aec50": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " está sin conexión"
+  ],
+  "8d52afacde350140": "Añade el equipo que ejecuta tu Assistant en Ajustes → Entornos para abrir su conversación aquí.",
+  "7abbd94206796374": [
+    "Tu Assistant se ejecuta en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Su conversación y su memoria aparecerán aquí cuando este equipo pueda alcanzarlo; mientras tanto no se envía nada a otro lugar."
+  ],
+  "55b326d499183378": "Usar el Assistant de este equipo",
   "623416c4536e2f21": "Assistant",
   "fb976abe5b22bbe6": "Tasks",
   "1634284963571239": "History",

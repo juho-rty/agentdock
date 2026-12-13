@@ -35,6 +35,7 @@ import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { newMessageId, newThreadId } from "../../lib/utils";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import {
@@ -54,6 +55,7 @@ import {
   useEnvironmentThread,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { resolveAssistantHost } from "./assistantHost.logic";
 
 export type AssistantViewTab = "chat" | "tasks";
 
@@ -160,7 +162,7 @@ export function useWebPersistentAssistant() {
   const gt = useGT();
   const messages = useMessages();
   const [view, setView] = useState<AssistantViewTab>("chat");
-  const [pickedHostId, setPickedHostId] = useState<EnvironmentId | null>(null);
+  const preferredHostId = useClientSettings((settings) => settings.assistantHostEnvironmentId);
   // undefined = default to the ongoing main Assistant thread; null = fresh side conversation.
   const [selectedThreadId, setSelectedThreadId] = useState<ThreadId | null | undefined>(undefined);
   const [draftText, setDraftText] = useState("");
@@ -190,13 +192,27 @@ export function useWebPersistentAssistant() {
     return Boolean(config?.assistantWorkspaceRoot && selectAssistantClaudeModel(config, providers));
   });
 
-  const selectedHost =
-    (pickedHostId ? hosts.find((env) => env.environmentId === pickedHostId) : undefined) ??
-    (primaryEnvironmentId
-      ? hosts.find((env) => env.environmentId === primaryEnvironmentId)
-      : undefined) ??
-    hosts[0] ??
-    null;
+  const hostResolution = resolveAssistantHost({
+    preferredHostId,
+    hosts,
+    primaryEnvironmentId,
+    environments: environments.map((env) => ({
+      environmentId: env.environmentId,
+      label: env.label,
+      enabled: env.entry.enabled,
+      phase: env.connection.phase,
+    })),
+  });
+  const selectedHost = hostResolution.kind === "ready" ? hostResolution.host : null;
+  const unreachableHost = hostResolution.kind === "unreachable" ? hostResolution : null;
+
+  function chooseHost(id: EnvironmentId | null) {
+    void updateClientSettings({
+      assistantHostEnvironmentId: id === primaryEnvironmentId ? null : id,
+    });
+    setSelectedThreadId(undefined);
+    setError(null);
+  }
 
   const environmentId = selectedHost?.environmentId ?? null;
   const serverConfig = environmentId ? (configs.get(environmentId) ?? null) : null;
@@ -761,11 +777,9 @@ export function useWebPersistentAssistant() {
     setView,
     hosts,
     selectedHost,
-    selectHost: (id: EnvironmentId) => {
-      setPickedHostId(id);
-      setSelectedThreadId(undefined);
-      setError(null);
-    },
+    unreachableHost,
+    selectHost: (id: EnvironmentId) => chooseHost(id),
+    switchToThisComputer: () => chooseHost(null),
     environmentId,
     assistantProject,
     assistantModel,

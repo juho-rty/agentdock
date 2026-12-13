@@ -3004,6 +3004,7 @@
   "b87e86e18e1d1e28": "Add a follow-up while Assistant works…",
   "fc475f70e4186997": "Ask Assistant anything…",
   "10bcd0978e1afead": "Assistant view",
+  "7ce38218e4cc9ddb": "不明なコンピューター",
   "583018609bac2698": "Assistant conversations",
   "7c459dbdad843528": "Main thread",
   "66505188d1a5c1f2": "Delete conversation",
@@ -3036,6 +3037,42 @@
   "d0a229b48392266b": "Proactive routines",
   "9e03518a16367309": "Turn on recurring check-ins, or ask Assistant in chat to schedule any custom routine.",
   "3fe420ed9b5bdb75": "今すぐ実行",
+  "35937fa081786a98": "Assistant のコンピューターにここから接続されていません",
+  "d7987a2d9c920c5c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " に接続中…"
+  ],
+  "a4dae4f21f50f52f": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " では現在 Assistant を実行できません"
+  ],
+  "76aaecfc2e7aec50": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " はオフラインです"
+  ],
+  "8d52afacde350140": "Assistant を実行しているコンピューターを「設定 → 環境」で追加すると、その会話をここで開けます。",
+  "7abbd94206796374": [
+    "Assistant は ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " で動作しています。このコンピューターから接続できるようになると会話とメモリーがここに表示されます。それまでほかの場所には何も送信されません。"
+  ],
+  "55b326d499183378": "このコンピューターの Assistant を使う",
   "623416c4536e2f21": "Assistant",
   "fb976abe5b22bbe6": "Tasks",
   "1634284963571239": "History",

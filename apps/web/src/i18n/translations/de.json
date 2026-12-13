@@ -3007,6 +3007,7 @@
   "b87e86e18e1d1e28": "Add a follow-up while Assistant works…",
   "fc475f70e4186997": "Ask Assistant anything…",
   "10bcd0978e1afead": "Assistant view",
+  "7ce38218e4cc9ddb": "Unbekannter Computer",
   "583018609bac2698": "Assistant conversations",
   "7c459dbdad843528": "Main thread",
   "66505188d1a5c1f2": "Delete conversation",
@@ -3039,6 +3040,43 @@
   "d0a229b48392266b": "Proactive routines",
   "9e03518a16367309": "Turn on recurring check-ins, or ask Assistant in chat to schedule any custom routine.",
   "3fe420ed9b5bdb75": "Jetzt ausführen",
+  "35937fa081786a98": "Der Computer deines Assistant ist hier nicht verbunden",
+  "d7987a2d9c920c5c": [
+    "Verbindung zu ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " wird hergestellt…"
+  ],
+  "a4dae4f21f50f52f": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kann den Assistant gerade nicht ausführen"
+  ],
+  "76aaecfc2e7aec50": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ist offline"
+  ],
+  "8d52afacde350140": "Füge den Computer, auf dem dein Assistant läuft, unter Einstellungen → Umgebungen hinzu, um seine Unterhaltung hier zu öffnen.",
+  "7abbd94206796374": [
+    "Dein Assistant läuft auf ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Unterhaltung und Erinnerungen erscheinen hier, sobald dieser Computer ihn erreicht. Bis dahin wird nichts woanders hin gesendet."
+  ],
+  "55b326d499183378": "Assistant dieses Computers verwenden",
   "623416c4536e2f21": "Assistant",
   "fb976abe5b22bbe6": "Tasks",
   "1634284963571239": "History",

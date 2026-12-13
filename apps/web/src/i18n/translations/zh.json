@@ -3010,6 +3010,7 @@
   "b87e86e18e1d1e28": "Add a follow-up while Assistant works…",
   "fc475f70e4186997": "Ask Assistant anything…",
   "10bcd0978e1afead": "Assistant view",
+  "7ce38218e4cc9ddb": "未知电脑",
   "583018609bac2698": "Assistant conversations",
   "7c459dbdad843528": "Main thread",
   "66505188d1a5c1f2": "Delete conversation",
@@ -3042,6 +3043,43 @@
   "d0a229b48392266b": "Proactive routines",
   "9e03518a16367309": "Turn on recurring check-ins, or ask Assistant in chat to schedule any custom routine.",
   "3fe420ed9b5bdb75": "立即运行",
+  "35937fa081786a98": "此处未连接到你的 Assistant 所在电脑",
+  "d7987a2d9c920c5c": [
+    "正在连接 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "…"
+  ],
+  "a4dae4f21f50f52f": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 当前无法运行 Assistant"
+  ],
+  "76aaecfc2e7aec50": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 已离线"
+  ],
+  "8d52afacde350140": "在“设置 → 环境”中添加运行 Assistant 的电脑，即可在这里打开它的对话。",
+  "7abbd94206796374": [
+    "你的 Assistant 运行在 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 上。此电脑连上它后，对话和记忆会显示在这里；在此期间不会发送到其他地方。"
+  ],
+  "55b326d499183378": "使用此电脑的 Assistant",
   "623416c4536e2f21": "Assistant",
   "fb976abe5b22bbe6": "Tasks",
   "1634284963571239": "History",

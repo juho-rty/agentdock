@@ -3006,6 +3006,7 @@
   "b87e86e18e1d1e28": "Add a follow-up while Assistant works…",
   "fc475f70e4186997": "Ask Assistant anything…",
   "10bcd0978e1afead": "Assistant view",
+  "7ce38218e4cc9ddb": "Ordinateur inconnu",
   "583018609bac2698": "Assistant conversations",
   "7c459dbdad843528": "Main thread",
   "66505188d1a5c1f2": "Delete conversation",
@@ -3038,6 +3039,43 @@
   "d0a229b48392266b": "Proactive routines",
   "9e03518a16367309": "Turn on recurring check-ins, or ask Assistant in chat to schedule any custom routine.",
   "3fe420ed9b5bdb75": "Exécuter maintenant",
+  "35937fa081786a98": "L'ordinateur de votre Assistant n'est pas connecté ici",
+  "d7987a2d9c920c5c": [
+    "Connexion à ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "…"
+  ],
+  "a4dae4f21f50f52f": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ne peut pas exécuter l'Assistant pour le moment"
+  ],
+  "76aaecfc2e7aec50": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " est hors ligne"
+  ],
+  "8d52afacde350140": "Ajoutez l'ordinateur qui exécute votre Assistant dans Réglages → Environnements pour ouvrir sa conversation ici.",
+  "7abbd94206796374": [
+    "Votre Assistant s'exécute sur ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ". Sa conversation et sa mémoire s'afficheront ici dès que cet ordinateur pourra le joindre ; rien n'est envoyé ailleurs entre-temps."
+  ],
+  "55b326d499183378": "Utiliser l'Assistant de cet ordinateur",
   "623416c4536e2f21": "Assistant",
   "fb976abe5b22bbe6": "Tasks",
   "1634284963571239": "History",

@@ -790,6 +790,58 @@ function TasksAndRoutinesView(props: {
   );
 }
 
+function AssistantHostUnreachable(props: {
+  readonly host: {
+    readonly label: string | null;
+    readonly reason: "missing" | "connecting" | "offline" | "unavailable";
+  };
+  readonly onUseThisComputer: () => void;
+}) {
+  const label = props.host.label;
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+      {props.host.reason === "connecting" ? (
+        <Spinner size="lg" tone="muted" />
+      ) : (
+        <AgentDockMark className="size-10 text-muted-foreground/60" />
+      )}
+      <h2 className="text-base font-semibold text-foreground">
+        {label === null ? (
+          <T>Your Assistant's computer isn't connected here</T>
+        ) : props.host.reason === "connecting" ? (
+          <T>
+            Connecting to <Var>{label}</Var>…
+          </T>
+        ) : props.host.reason === "unavailable" ? (
+          <T>
+            <Var>{label}</Var> can't run the Assistant right now
+          </T>
+        ) : (
+          <T>
+            <Var>{label}</Var> is offline
+          </T>
+        )}
+      </h2>
+      <p className="max-w-md text-sm text-muted-foreground">
+        {label === null ? (
+          <T>
+            Add the computer that runs your Assistant in Settings → Environments to open its
+            conversation here.
+          </T>
+        ) : (
+          <T>
+            Your Assistant runs on <Var>{label}</Var>. Its conversation and memory appear here once
+            this computer reaches it, and nothing is sent anywhere else meanwhile.
+          </T>
+        )}
+      </p>
+      <Button size="sm" variant="outline" onClick={props.onUseThisComputer}>
+        <T>Use this computer's Assistant</T>
+      </Button>
+    </div>
+  );
+}
+
 export function AssistantPage() {
   const gt = useGT();
   const messages = useMessages();
@@ -1066,20 +1118,27 @@ export function AssistantPage() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-          {assistant.hosts.length > 1 && assistant.selectedHost ? (
+          {assistant.hosts.length > 1 || assistant.unreachableHost ? (
             <Menu>
               <MenuTrigger
                 render={
                   <Button size="xs" variant="ghost-muted">
                     <LaptopIcon className="size-3.5" />
-                    <span className="max-w-32 truncate">{assistant.selectedHost.label}</span>
+                    <span className="max-w-32 truncate">
+                      {assistant.selectedHost?.label ??
+                        assistant.unreachableHost?.label ??
+                        gt("Unknown computer")}
+                    </span>
                     <ChevronDownIcon className="size-3" />
                   </Button>
                 }
               />
               <MenuPopup align="end">
                 <MenuRadioGroup
-                  value={assistant.selectedHost.environmentId}
+                  value={
+                    assistant.selectedHost?.environmentId ??
+                    assistant.unreachableHost?.environmentId
+                  }
                   onValueChange={(value) => assistant.selectHost(value as EnvironmentId)}
                 >
                   {assistant.hosts.map((host) => (
@@ -1088,6 +1147,14 @@ export function AssistantPage() {
                     </MenuRadioItem>
                   ))}
                 </MenuRadioGroup>
+                {assistant.unreachableHost ? (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem onClick={assistant.switchToThisComputer}>
+                      <T>Use this computer's Assistant</T>
+                    </MenuItem>
+                  </>
+                ) : null}
               </MenuPopup>
             </Menu>
           ) : assistant.selectedHost ? (
@@ -1176,7 +1243,12 @@ export function AssistantPage() {
         </div>
       </WorkspacePageHeader>
 
-      {!ready ? (
+      {assistant.unreachableHost ? (
+        <AssistantHostUnreachable
+          host={assistant.unreachableHost}
+          onUseThisComputer={assistant.switchToThisComputer}
+        />
+      ) : !ready ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <AgentDockMark className="size-10 text-muted-foreground/60" />
           <h2 className="text-base font-semibold text-foreground">
