@@ -99,6 +99,7 @@ vi.mock("react-native", () => ({
 }));
 
 import { loadPreferences, savePreferencesPatch } from "../persistence/imperative";
+import { NAVIGATION_TAB_ORDER_REVISION } from "../persistence/mobile-preferences";
 
 describe("mobile connection storage", () => {
   beforeEach(() => {
@@ -109,10 +110,15 @@ describe("mobile connection storage", () => {
   it("persists tab order locally and retains it when another preference changes", async () => {
     const navigationTabOrder = ["usage", "threads", "pullRequests"];
     const hiddenNavigationTabs = ["issues", "home"];
-    await savePreferencesPatch({ navigationTabOrder, hiddenNavigationTabs });
+    await savePreferencesPatch({
+      navigationTabOrder,
+      navigationTabOrderRevision: NAVIGATION_TAB_ORDER_REVISION,
+      hiddenNavigationTabs,
+    });
     await savePreferencesPatch({ baseFontSize: 19 });
     await expect(loadPreferences()).resolves.toEqual({
       navigationTabOrder,
+      navigationTabOrderRevision: NAVIGATION_TAB_ORDER_REVISION,
       hiddenNavigationTabs,
       baseFontSize: 19,
     });
@@ -122,6 +128,7 @@ describe("mobile connection storage", () => {
     mocks.setPreferencesJson(
       JSON.stringify({
         navigationTabOrder: ["usage", null, 4, "threads"],
+        navigationTabOrderRevision: NAVIGATION_TAB_ORDER_REVISION,
         hiddenNavigationTabs: ["home", null],
         baseFontSize: 18,
       }),
@@ -129,6 +136,7 @@ describe("mobile connection storage", () => {
     );
     await expect(loadPreferences()).resolves.toEqual({
       navigationTabOrder: ["usage", "threads"],
+      navigationTabOrderRevision: NAVIGATION_TAB_ORDER_REVISION,
       hiddenNavigationTabs: ["home"],
       baseFontSize: 18,
     });
