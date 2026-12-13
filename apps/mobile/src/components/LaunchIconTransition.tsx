@@ -1,10 +1,10 @@
-import { Image } from "expo-image";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Animated,
   Appearance,
   Easing,
+  Image,
   Platform,
   StyleSheet,
   useAnimatedValue,
@@ -32,21 +32,41 @@ type Landing = {
 };
 
 const targets = new Map<ViewInstance, Landing["kind"]>();
-let splashHidden = false;
-const splashListeners = new Set<() => void>();
+
+/** A launch milestone that happens once. */
+function milestone(reached: boolean) {
+  const listeners = new Set<() => void>();
+  return {
+    get: () => reached,
+    reach: () => {
+      if (reached) return;
+      reached = true;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+const splashHidden = milestone(false);
+// Without the overlay there is no icon to wait for.
+const iconShown = milestone(skipped());
 
 /** Lets the icon leave the center once the native splash, which it covers exactly, is gone. */
 export function markLaunchSplashHidden() {
-  if (splashHidden) return;
-  splashHidden = true;
-  for (const listener of splashListeners) listener();
+  splashHidden.reach();
 }
 
-function subscribeSplash(listener: () => void) {
-  splashListeners.add(listener);
-  return () => {
-    splashListeners.delete(listener);
-  };
+/**
+ * True once the overlay's icon has its image. Hiding the native splash before then shows the
+ * plain background without the icon for a few frames.
+ */
+export function useLaunchIconReady() {
+  return useSyncExternalStore(iconShown.subscribe, iconShown.get);
 }
 
 /** Where the launch icon lands: the brand mark or the Assistant's icon in the first screen's bar. */
@@ -114,7 +134,7 @@ function skipped() {
 export function LaunchIconTransition() {
   const [finished, setFinished] = useState(skipped);
   const [landing, setLanding] = useState<Landing | null>(null);
-  const hidden = useSyncExternalStore(subscribeSplash, () => splashHidden);
+  const hidden = useSyncExternalStore(splashHidden.subscribe, splashHidden.get);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const flight = useAnimatedValue(0, { useNativeDriver: true });
@@ -221,6 +241,9 @@ export function LaunchIconTransition() {
         <Image
           source={AGENTDOCK_ROUNDED_ICON_SOURCE}
           accessibilityIgnoresInvertColors
+          onLoad={iconShown.reach}
+          // A missing icon must not hold the splash; the background still matches it.
+          onError={iconShown.reach}
           style={{ width: SPLASH_ICON_SIZE, height: SPLASH_ICON_SIZE }}
         />
       </Animated.View>

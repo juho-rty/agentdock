@@ -114,7 +114,11 @@ import { isMobileLiteBuild } from "./lib/liteMode";
 import { supportsAgentAwarenessPush } from "./features/agent-awareness/capabilities";
 import { installLocalThreadNotifications } from "./features/agent-awareness/localThreadNotifications";
 
-import { LaunchIconTransition, markLaunchSplashHidden } from "./components/LaunchIconTransition";
+import {
+  LaunchIconTransition,
+  markLaunchSplashHidden,
+  useLaunchIconReady,
+} from "./components/LaunchIconTransition";
 
 import "../global.css";
 
@@ -244,6 +248,7 @@ function SplashScreenCoordinator() {
   const { isReady } = useAppearancePreferences();
   const shellCachesRead = useAtomValue(shellCachesReadAtom);
   const homeRowsPending = useLaunchSplashHomeRowsPending();
+  const iconReady = useLaunchIconReady();
   const [waitEnded, setWaitEnded] = useState(false);
   const hidden = useRef(false);
 
@@ -263,12 +268,13 @@ function SplashScreenCoordinator() {
       homeRowsPending: homeRowsPending || launchSplashHomeRowsPending(),
       waitEnded,
     });
-    if (!canHide || hidden.current) return;
+    // The launch icon takes over from the native splash, so it must be drawn first.
+    if (!canHide || hidden.current || (!iconReady && !waitEnded)) return;
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
     markLaunchSplashHidden();
-  }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
+  }, [isReady, shellCachesRead, homeRowsPending, waitEnded, iconReady]);
 
   return null;
 }

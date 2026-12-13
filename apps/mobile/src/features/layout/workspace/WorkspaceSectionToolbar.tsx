@@ -15,6 +15,8 @@ import { useCompactWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWor
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
+// The Assistant is AgentDock's own helper, so its tab carries the AgentDock mark.
+const ASSISTANT_ICON = require("../../../../assets/icons/agentdock-mark.png");
 
 export function WorkspaceTabToolbarButtons() {
   const gt = useGT();
@@ -42,7 +44,9 @@ export function WorkspaceTabToolbarButtons() {
               ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
               : tab === "issues"
                 ? { type: "image", source: ISSUE_ICON, tinted: true }
-                : NAVIGATION_TAB_ICONS[tab]
+                : tab === "assistant"
+                  ? { type: "image", source: ASSISTANT_ICON, tinted: true }
+                  : NAVIGATION_TAB_ICONS[tab]
           }
           tintColor={selected === tab ? selectedTint : undefined}
           onPress={() => selectTab(tab)}
