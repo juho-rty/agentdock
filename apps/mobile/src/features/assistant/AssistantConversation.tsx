@@ -1,8 +1,9 @@
-import { LegendList } from "@legendapp/list/react-native";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { useGT } from "gt-react-native";
+import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -45,6 +46,40 @@ export function AssistantConversation(props: {
 }) {
   const gt = useGT();
   const styles = useMarkdownPreviewStyles();
+  const listRef = useRef<LegendListRef | null>(null);
+  const pendingId = props.pending?.id ?? null;
+  const { anchorId } = props;
+  // A reply arrives whole rather than streaming in, so following the end would open it at its
+  // last lines. Once it lands, its request moves to the top and the reply reads from the start.
+  const [reveal, setReveal] = useState<string | null>(null);
+  const [seenPending, setSeenPending] = useState(pendingId);
+  if (seenPending !== pendingId) {
+    setSeenPending(pendingId);
+    setReveal(
+      !pendingId && seenPending && props.turns.at(-1)?.id === seenPending ? seenPending : null,
+    );
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- brings a follow-up into view even when the reader had scrolled up to read; a new conversation's first message anchors itself
+  useEffect(() => {
+    if (!pendingId || pendingId === anchorId) return;
+    const frame = requestAnimationFrame(() => {
+      void listRef.current?.scrollToEnd({ animated: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingId, anchorId]);
+
+  const revealRow = (index: number) => {
+    requestAnimationFrame(() => {
+      void listRef.current?.scrollToIndex({
+        index,
+        viewPosition: 0,
+        viewOffset: CHAT_LIST_ANCHOR_OFFSET,
+        animated: true,
+      });
+      setReveal(null);
+    });
+  };
   const rows: Row[] = props.turns.map((turn) => ({
     id: turn.id,
     request: turn.request,
@@ -60,7 +95,7 @@ export function AssistantConversation(props: {
     });
   const lastId = rows.at(-1)?.id;
   // As in a thread, a new conversation's first message moves to the top and its reply fills in below.
-  const anchorIndex = props.anchorId ? rows.findIndex((row) => row.id === props.anchorId) : -1;
+  const anchorIndex = anchorId ? rows.findIndex((row) => row.id === anchorId) : -1;
   const place = (d: Destination) =>
     d.kind === "project" && d.project
       ? d.project.title
@@ -70,6 +105,7 @@ export function AssistantConversation(props: {
   const computer = (d: Destination) => props.computerLabels[d.environmentId] ?? d.label;
   return (
     <LegendList
+      ref={listRef}
       key={props.listKey}
       renderScrollComponent={NativeScrollView}
       className="flex-1"
@@ -79,20 +115,29 @@ export function AssistantConversation(props: {
       {...(anchorIndex >= 0
         ? { anchoredEndSpace: { anchorIndex, anchorOffset: CHAT_LIST_ANCHOR_OFFSET } }
         : {})}
-      maintainScrollAtEnd={FOLLOW_END}
-      extraData={[styles.nativeTextStyle, props.startDisabled, props.choices, props.computerLabels]}
+      maintainScrollAtEnd={reveal ? false : FOLLOW_END}
+      extraData={[
+        styles.nativeTextStyle,
+        props.startDisabled,
+        props.choices,
+        props.computerLabels,
+        reveal,
+      ]}
       data={rows}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       keyExtractor={(row) => row.id}
-      renderItem={({ item }) => {
+      renderItem={({ item, index }) => {
         const { turn, pending } = item;
         const proposal = pending?.proposal ?? null;
         const agent = proposal?.mode === "agent";
         const status = pending?.searching ? gt("Searching…") : gt("Thinking");
         const target = proposal?.destination ?? null;
         return (
-          <View className="gap-2 py-3">
+          <View
+            className="gap-2 py-3"
+            onLayout={item.id === reveal ? () => revealRow(index) : undefined}
+          >
             <View className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5">
               <Text selectable className="text-base text-user-bubble-foreground">
                 {item.request}

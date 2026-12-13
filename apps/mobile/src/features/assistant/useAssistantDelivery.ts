@@ -143,8 +143,11 @@ export function useAssistantDelivery(workspace: boolean, target: Destination | n
   const unavailable = gt("Check the connection and permissions, then try again.");
   const invalidSource = gt("Could not read your conversations. Try again.");
   const failed = gt("Could not send the message. Try again.");
+  // Git status is a live subscription that never stops waiting for updates; its first value, or
+  // a failure, is what settles where the task starts.
+  const checkoutSettled = !projectRoot || checkout.data !== null || checkout.failure !== null;
   const ready =
-    target?.kind !== "project" || (defaults.defaultWorkspaceModeSettled && !checkout.isPending);
+    target?.kind !== "project" || (defaults.defaultWorkspaceModeSettled && checkoutSettled);
   const workspaceMode =
     target?.kind === "project" && checkout.data?.isRepo !== false
       ? defaults.defaultWorkspaceMode
