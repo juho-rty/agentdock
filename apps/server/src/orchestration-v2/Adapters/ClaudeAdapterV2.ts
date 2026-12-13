@@ -2515,7 +2515,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
-  readonly assistantMode?: boolean;
+  readonly assistantFirewall?: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
@@ -2527,7 +2527,7 @@ export function claudeMcpQueryOverrides(input: {
   }
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
-    : input.assistantMode === true
+    : input.assistantFirewall === true
       ? CLAUDE_ASSISTANT_T3_MCP_ALLOWED_TOOLS
       : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   return {
@@ -3425,14 +3425,22 @@ const CLAUDE_BYPASS_FULLY_AVAILABLE: ClaudeBypassAvailability = {
   autoDisabled: false,
 };
 
+/**
+ * An Assistant thread below Full access runs behind the approval firewall: reads and orchestration
+ * run on their own, external writes and shell commands pause for approval. At Full access it runs
+ * like any other Full access thread.
+ */
+export function isClaudeAssistantFirewalled(
+  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+): boolean {
+  return runtimePolicy.assistantMode === true && runtimePolicy.runtimeMode !== "full-access";
+}
+
 export function claudeRuntimeQueryPolicyForRuntimePolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   availability: ClaudeBypassAvailability = CLAUDE_BYPASS_FULLY_AVAILABLE,
 ): ClaudeRuntimeQueryPolicy {
-  // Assistant threads always run under default permission mode with our permission firewall so
-  // read/orchestration tools run seamlessly while external writes & shell commands pause for
-  // explicit human approval (even when the thread's runtimeMode ceiling allows full-access delegates).
-  if (runtimePolicy.assistantMode === true) {
+  if (isClaudeAssistantFirewalled(runtimePolicy)) {
     return {
       permissionMode: "default",
       installPermissionCallback: true,
@@ -12889,7 +12897,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpSession,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
-            assistantMode: turnInput.runtimePolicy.assistantMode === true,
+            assistantFirewall: isClaudeAssistantFirewalled(turnInput.runtimePolicy),
             ...(queryPolicy.allowedTools === undefined
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),

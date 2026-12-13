@@ -677,6 +677,35 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
   });
 
+  it("runs an Assistant thread behind the approval firewall only below Full access", () => {
+    const assistantPolicy = (runtimeMode: "full-access" | "approval-required") =>
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode,
+        interactionMode: "default",
+        cwd: "/assistant",
+        assistantMode: true,
+      });
+
+    assert.deepEqual(
+      ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(assistantPolicy("full-access")),
+      {
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        installPermissionCallback: false,
+      },
+    );
+    assert.isFalse(ClaudeAdapterV2.isClaudeAssistantFirewalled(assistantPolicy("full-access")));
+    assert.deepEqual(
+      ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+        assistantPolicy("approval-required"),
+      ),
+      { permissionMode: "default", installPermissionCallback: true },
+    );
+    assert.isTrue(
+      ClaudeAdapterV2.isClaudeAssistantFirewalled(assistantPolicy("approval-required")),
+    );
+  });
+
   it("keeps approval checks when Full access must fall back to an allowed Claude mode", () => {
     const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
       runtimeMode: "full-access",
