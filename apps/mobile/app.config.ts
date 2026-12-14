@@ -17,6 +17,11 @@ const isIosPersonalTeamBuild =
 const isIosTestFlightBuild =
   (repoEnv.AGENTDOCK_IOS_TESTFLIGHT ?? process.env.AGENTDOCK_IOS_TESTFLIGHT) === "1";
 const isLiteBuild = (repoEnv.AGENTDOCK_MOBILE_FULL ?? process.env.AGENTDOCK_MOBILE_FULL) !== "1";
+// The owner's computer alerts the closed app through Apple. TestFlight builds carry the push
+// entitlement; AGENTDOCK_IOS_PUSH=1 adds it to a dev build for testing.
+const isIosApnsPushBuild =
+  isIosPersonalTeamBuild &&
+  (isIosTestFlightBuild || (repoEnv.AGENTDOCK_IOS_PUSH ?? process.env.AGENTDOCK_IOS_PUSH) === "1");
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -224,6 +229,15 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   },
 ];
 
+const notificationsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
+  "expo-notifications",
+  {
+    icon: variant.assets.androidNotificationIcon,
+    color: variant.assets.androidNotificationColor,
+    mode: APP_VARIANT === "development" ? "development" : "production",
+  },
+];
+
 const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   "expo-sharing",
   {
@@ -404,19 +418,8 @@ const config: ExpoConfig = {
     "expo-secure-store",
     "expo-sqlite",
     ...(isIosPersonalTeamBuild
-      ? [sharingPlugin]
-      : [
-          "./plugins/withShareExtensionDisplayName.cjs",
-          sharingPlugin,
-          [
-            "expo-notifications",
-            {
-              icon: variant.assets.androidNotificationIcon,
-              color: variant.assets.androidNotificationColor,
-              mode: APP_VARIANT === "development" ? "development" : "production",
-            },
-          ] as NonNullable<ExpoConfig["plugins"]>[number],
-        ]),
+      ? [sharingPlugin, ...(isIosApnsPushBuild ? [notificationsPlugin] : [])]
+      : ["./plugins/withShareExtensionDisplayName.cjs", sharingPlugin, notificationsPlugin]),
     ...(isLiteBuild
       ? []
       : [
@@ -534,7 +537,14 @@ const config: ExpoConfig = {
     // MainActivity mods run in reverse order; extend the tablet-orientation override.
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
-    ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
+    ...(isIosPersonalTeamBuild
+      ? [
+          [
+            "./plugins/withoutIosPersonalTeamCapabilities.cjs",
+            { keepPush: isIosApnsPushBuild },
+          ] as NonNullable<ExpoConfig["plugins"]>[number],
+        ]
+      : []),
   ],
   extra: {
     appVariant: APP_VARIANT,
@@ -544,6 +554,7 @@ const config: ExpoConfig = {
     ),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     iosTestFlightBuild: isIosTestFlightBuild,
+    iosApnsPush: isIosApnsPushBuild,
     otaManifestUrl:
       repoEnv.AGENTDOCK_OTA_MANIFEST_URL ??
       process.env.AGENTDOCK_OTA_MANIFEST_URL ??

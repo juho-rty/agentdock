@@ -24,6 +24,7 @@ import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { workspaceConnections } from "../../state/workspace";
+import { isAlertedThroughApns } from "./apnsRegistration";
 
 type AttentionStatus = "approval" | "input" | "request" | "failed" | "limited";
 
@@ -142,6 +143,8 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
     kind: ThreadNotificationKind,
   ) => {
     if (!notificationsEnabled(registry)) return;
+    // That computer alerts through Apple, open app or not; a second alert would double up.
+    if (isAlertedThroughApns(environmentId)) return;
     const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
     if (hidden.has(threadKey({ environmentId, threadId: state.thread.id }))) return;
     const deepLink = threadDeepLink(environmentId, state.thread.id);

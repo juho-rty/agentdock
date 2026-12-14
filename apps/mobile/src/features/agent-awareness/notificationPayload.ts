@@ -18,6 +18,10 @@ function dataFromNotificationResponse(response: unknown): Record<string, unknown
   return typeof data === "object" && data !== null ? (data as Record<string, unknown>) : null;
 }
 
+/**
+ * One delivered notification. A thread reuses its identifier so a newer alert replaces the
+ * older one, so the delivery date tells a later alert from the same one reported twice.
+ */
 function identifierFromNotificationResponse(response: unknown): string | null {
   if (typeof response !== "object" || response === null) {
     return null;
@@ -31,7 +35,9 @@ function identifierFromNotificationResponse(response: unknown): string | null {
     return null;
   }
   const identifier = (request as { readonly identifier?: unknown }).identifier;
-  return typeof identifier === "string" ? identifier : null;
+  if (typeof identifier !== "string") return null;
+  const date = (notification as { readonly date?: unknown }).date;
+  return typeof date === "number" ? `${identifier}@${date}` : identifier;
 }
 
 function encodeThreadDeepLink(input: {

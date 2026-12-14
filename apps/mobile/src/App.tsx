@@ -113,6 +113,7 @@ import { installMobileLinkedDevicePairing } from "./connection/linked-device-pai
 import { isMobileLiteBuild } from "./lib/liteMode";
 import { supportsAgentAwarenessPush } from "./features/agent-awareness/capabilities";
 import { installLocalThreadNotifications } from "./features/agent-awareness/localThreadNotifications";
+import { installApnsRegistration } from "./features/agent-awareness/apnsRegistration";
 
 import {
   LaunchIconTransition,
@@ -229,10 +230,11 @@ const appServiceDisposers = [
   installMobileLinkedDevicePairing(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
-  // Without AgentDock Connect push, the phone raises its own alerts from the live thread list.
+  // Without AgentDock Connect push, the phone raises its own alerts from the live thread list,
+  // except for computers that alert it through Apple.
   ...(hasCloudPublicConfig() && supportsAgentAwarenessPush()
     ? []
-    : [installLocalThreadNotifications(appAtomRegistry)]),
+    : [installLocalThreadNotifications(appAtomRegistry), installApnsRegistration(appAtomRegistry)]),
   installAppShortcuts(linkToAppPath),
   ...(isMobileLiteBuild()
     ? []

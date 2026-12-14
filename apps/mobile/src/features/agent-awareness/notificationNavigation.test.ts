@@ -158,22 +158,20 @@ describe("routeAgentNotificationResponseOnce", () => {
   it("does not navigate twice when the initial and listener responses refer to one notification", () => {
     const handledResponseIds = new Set<string>();
     const navigations: Array<string> = [];
-    const response = responseWithData({
-      environmentId: "env",
-      threadId: "thread",
+    // A thread reuses its identifier, so only the delivery date tells alerts apart.
+    const delivered = (date: number) => ({
+      notification: {
+        ...responseWithData({ environmentId: "env", threadId: "thread" }).notification,
+        date,
+      },
     });
+    const navigate = (deepLink: string) => navigations.push(deepLink);
 
-    routeAgentNotificationResponseOnce({
-      handledResponseIds,
-      response,
-      navigate: (deepLink) => navigations.push(deepLink),
-    });
-    routeAgentNotificationResponseOnce({
-      handledResponseIds,
-      response,
-      navigate: (deepLink) => navigations.push(deepLink),
-    });
-
+    routeAgentNotificationResponseOnce({ handledResponseIds, response: delivered(1), navigate });
+    routeAgentNotificationResponseOnce({ handledResponseIds, response: delivered(1), navigate });
     expect(navigations).toEqual(["/threads/env/thread"]);
+
+    routeAgentNotificationResponseOnce({ handledResponseIds, response: delivered(2), navigate });
+    expect(navigations).toEqual(["/threads/env/thread", "/threads/env/thread"]);
   });
 });

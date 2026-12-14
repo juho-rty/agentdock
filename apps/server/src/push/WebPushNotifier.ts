@@ -1,7 +1,7 @@
 /**
- * Sends a Web Push to every subscribed browser when a thread needs approval or input,
- * finishes or fails. Orchestration never waits on it: events are queued and each
- * delivery runs in its own fiber with its failures logged.
+ * Sends a Web Push to every subscribed browser, and an APNs alert to every registered iPhone,
+ * when a thread needs approval or input, finishes or fails. Orchestration never waits on it:
+ * events are queued and each delivery runs in its own fiber with its failures logged.
  */
 import {
   isListedThreadLineage,
@@ -29,6 +29,7 @@ import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.t
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as ApnsRegistrations from "../persistence/ApnsRegistrations.ts";
 import * as WebPushSubscriptions from "../persistence/WebPushSubscriptions.ts";
 import {
   eventThreadId,
@@ -38,6 +39,8 @@ import {
   waitingApprovalId,
 } from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
+import { apnsAlert, parseApnsLabels } from "./apns.ts";
+import * as ApnsClient from "./ApnsClient.ts";
 import { getOrCreateVapidKeyPair } from "./vapidKeys.ts";
 import {
   buildWebPushRequest,
@@ -88,6 +91,13 @@ const PEER_CALL_LIMITS: PeerMcpClient.PeerCallLimits = {
 // and it stays as it is so the subscriptions phones already hold keep working.
 const VAPID_SUBJECT = "https://agentdock-phone.juho-agentdock.workers.dev";
 
+interface Announcement {
+  readonly kind: WebPushAlertKind;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+}
+
 /** A topic may hold 32 URL-safe characters; thread ids can be longer or carry others. */
 function pushTopic(threadId: string): string {
   let hash = 0xcbf29ce484222325n;
@@ -110,6 +120,8 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const secrets = yield* ServerSecretStore.ServerSecretStore;
     const subscriptions = yield* WebPushSubscriptions.WebPushSubscriptionsRepository;
+    const registrations = yield* ApnsRegistrations.ApnsRegistrationsRepository;
+    const apns = yield* ApnsClient.ApnsClient;
     const threads = yield* ThreadManagement.ThreadManagementService;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const peerLinks = yield* PeerLinks.PeerLinks;
@@ -209,6 +221,98 @@ export const layer = Layer.effectDiscard(
       );
     });
 
+    const sendApns = Effect.fnUntraced(function* (
+      registration: ApnsRegistrations.ApnsRegistrationRow,
+      announcement: Announcement,
+      expiresAtSeconds: number,
+    ) {
+      const verdict = yield* apns.send({
+        deviceToken: registration.deviceToken,
+        topic: registration.topic,
+        environment: registration.environment,
+        alert: apnsAlert({ ...announcement, labels: parseApnsLabels(registration.labelsJson) }),
+        expiresAtSeconds,
+      });
+      if (verdict.kind === "token-gone") {
+        // The app was removed or its token replaced; Apple will refuse this token from now on.
+        yield* registrations.remove(registration.deviceToken);
+        yield* Effect.logInfo("APNs device token no longer valid; removed", {
+          reason: verdict.reason,
+        });
+      } else if (verdict.kind !== "delivered") {
+        yield* Effect.logWarning("APNs rejected a push", {
+          topic: registration.topic,
+          environment: registration.environment,
+          reason: verdict.kind === "rejected" ? verdict.reason : "ExpiredProviderToken",
+        });
+      }
+    });
+
+    /** No message text: the lock screen shows the alert and a reply may hold secrets. */
+    const deliverApns = Effect.fn("WebPushNotifier.deliverApns")(function* (
+      announcement: Announcement,
+    ) {
+      if (!apns.configured) return;
+      const now = yield* DateTime.now;
+      const rows = yield* registrations.listDeliverable(DateTime.formatIso(now));
+      if (rows.length === 0) return;
+      const expiresAtSeconds = Math.floor(DateTime.toEpochMillis(now) / 1000) + PUSH_TTL_SECONDS;
+      yield* Effect.forEach(
+        rows,
+        (registration) =>
+          sendApns(registration, announcement, expiresAtSeconds).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logWarning("APNs delivery failed", {
+                    topic: registration.topic,
+                    cause: Cause.pretty(cause),
+                  }),
+            ),
+          ),
+        { concurrency: 4, discard: true },
+      );
+    });
+
+    /** Whether any browser or phone would receive an alert now. */
+    const hasRecipients = Effect.gen(function* () {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      if ((yield* subscriptions.listDeliverable(now)).length > 0) return true;
+      return apns.configured && (yield* registrations.listDeliverable(now)).length > 0;
+    });
+
+    /**
+     * Starts every delivery and returns at once, so a slow push service holds nothing up. Each
+     * channel logs its own failure, so one failing never cancels the other.
+     */
+    const deliverAll = (announcement: Announcement, lastMessage: Effect.Effect<string | null>) => {
+      const logFailure = (channel: string) =>
+        Effect.catchCause((cause: Cause.Cause<unknown>) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning(`${channel} announcement failed`, {
+                environmentId: announcement.environmentId,
+                threadId: announcement.threadId,
+                cause: Cause.pretty(cause),
+              }),
+        );
+      return Effect.all(
+        [
+          lastMessage.pipe(
+            Effect.flatMap((text) =>
+              deliver(
+                announcement.threadId,
+                webPushMessage({ ...announcement, lastMessage: text }),
+              ),
+            ),
+            logFailure("web push"),
+          ),
+          deliverApns(announcement).pipe(logFailure("APNs")),
+        ],
+        { concurrency: "unbounded", discard: true },
+      ).pipe(Effect.forkIn(scope), Effect.asVoid);
+    };
+
     /** The agent's latest reply on the thread; thinking is not a reply. */
     const readLastMessage = (threadId: ThreadId) =>
       sql<{ readonly text: string | null }>`
@@ -224,35 +328,14 @@ export const layer = Layer.effectDiscard(
         Effect.orElseSucceed(() => null),
       );
 
-    /** Starts a delivery and returns at once, so a slow push service holds nothing up. */
     const announce = (
       environmentId: EnvironmentId,
       thread: AgentAwarenessThread,
       kind: WebPushAlertKind,
     ) =>
-      readLastMessage(thread.id).pipe(
-        Effect.flatMap((lastMessage) =>
-          deliver(
-            thread.id,
-            webPushMessage({
-              kind,
-              environmentId,
-              threadId: thread.id,
-              threadTitle: thread.title,
-              lastMessage,
-            }),
-          ),
-        ),
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : Effect.logWarning("web push announcement failed", {
-                threadId: thread.id,
-                cause: Cause.pretty(cause),
-              }),
-        ),
-        Effect.forkIn(scope),
-        Effect.asVoid,
+      deliverAll(
+        { kind, environmentId, threadId: thread.id, threadTitle: thread.title },
+        readLastMessage(thread.id),
       );
 
     const observe = (environmentId: EnvironmentId, thread: AgentAwarenessThread) => {
@@ -473,35 +556,17 @@ export const layer = Layer.effectDiscard(
       const { alerts, recheckAt } = stepPeerAlerts(memory, threads, now, COMPLETION_CONFIRM_MS);
       peerMemories.set(environmentId, memory);
       for (const alert of alerts) {
-        const threadId = alert.threadId as ThreadId;
         // The push names the peer and its thread, so the phone opens it there.
-        yield* (
+        yield* deliverAll(
+          {
+            kind: alert.kind,
+            environmentId,
+            threadId: alert.threadId as ThreadId,
+            threadTitle: alert.threadTitle,
+          },
           alert.kind === "completed"
             ? readPeerLastMessage(environmentId, alert.threadId)
-            : Effect.succeed<string | null>(null)
-        ).pipe(
-          Effect.flatMap((lastMessage) =>
-            deliver(
-              threadId,
-              webPushMessage({
-                kind: alert.kind,
-                environmentId,
-                threadId,
-                threadTitle: alert.threadTitle,
-                lastMessage,
-              }),
-            ),
-          ),
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.void
-              : Effect.logWarning("web push announcement failed", {
-                  environmentId,
-                  threadId,
-                  cause: Cause.pretty(cause),
-                }),
-          ),
-          Effect.forkIn(scope),
+            : Effect.succeed(null),
         );
       }
       return recheckAt;
@@ -515,9 +580,7 @@ export const layer = Layer.effectDiscard(
       });
       if (!(yield* peerLinks.enabled)) return yield* forget.pipe(Effect.as(null));
       // Nobody would hear it; the next subscriber starts from a fresh look instead of old news.
-      const now = yield* DateTime.now;
-      const rows = yield* subscriptions.listDeliverable(DateTime.formatIso(now));
-      if (rows.length === 0) return yield* forget.pipe(Effect.as(null));
+      if (!(yield* hasRecipients)) return yield* forget.pipe(Effect.as(null));
       const links = yield* peerLinks.list;
       const linked = new Set(links.map((link) => link.environmentId));
       for (const environmentId of peerMemories.keys()) {

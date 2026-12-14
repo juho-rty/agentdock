@@ -1074,6 +1074,35 @@ export const WebPushSubscriptionInput = Schema.Struct({
 });
 export type WebPushSubscriptionInput = typeof WebPushSubscriptionInput.Type;
 
+const ApnsDeviceToken = Schema.String.check(Schema.isPattern(/^[0-9a-fA-F]{64,200}$/));
+const ApnsAlertLabel = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
+
+/** An iPhone app asking for alerts through Apple while it is closed. */
+export const ApnsRegistrationInput = Schema.Struct({
+  /** The hex token from the app's `getDevicePushTokenAsync`. */
+  deviceToken: ApnsDeviceToken,
+  /** The app's bundle ID. */
+  topic: Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^[A-Za-z0-9.-]+$/)),
+  /** Which Apple servers the token belongs to: TestFlight and App Store builds use production. */
+  environment: Schema.Literals(["production", "sandbox"]),
+  /** The alert titles in the phone's language; the thread's name is the body. */
+  labels: Schema.Struct({
+    approval: ApnsAlertLabel,
+    input: ApnsAlertLabel,
+    completed: ApnsAlertLabel,
+    failed: ApnsAlertLabel,
+  }),
+});
+export type ApnsRegistrationInput = typeof ApnsRegistrationInput.Type;
+
+export const ApnsRegistrationResult = Schema.Struct({
+  /** False when this server has no APNs key; the phone keeps its own alerts then. */
+  delivering: Schema.Boolean,
+  /** Environments whose alerts reach the phone through this server: itself and its links. */
+  environmentIds: Schema.Array(EnvironmentId),
+});
+export type ApnsRegistrationResult = typeof ApnsRegistrationResult.Type;
+
 /** Push notifications for a browser that stays subscribed while its page is closed. */
 class EnvironmentWebPushHttpApi extends HttpApiGroup.make("webPush")
   .add(
@@ -1095,6 +1124,22 @@ class EnvironmentWebPushHttpApi extends HttpApiGroup.make("webPush")
     HttpApiEndpoint.post("unsubscribe", "/api/push/unsubscribe", {
       headers: OptionalBearerHeaders,
       payload: Schema.Struct({ endpoint: Schema.String.check(Schema.isMaxLength(2048)) }),
+      success: HttpApiSchema.NoContent,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("apnsRegister", "/api/push/apns/register", {
+      headers: OptionalBearerHeaders,
+      payload: ApnsRegistrationInput,
+      success: ApnsRegistrationResult,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("apnsUnregister", "/api/push/apns/unregister", {
+      headers: OptionalBearerHeaders,
+      payload: Schema.Struct({ deviceToken: ApnsDeviceToken }),
       success: HttpApiSchema.NoContent,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),

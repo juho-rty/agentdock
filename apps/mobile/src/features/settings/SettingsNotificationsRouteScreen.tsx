@@ -25,6 +25,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { supportsDirectApnsPush } from "../agent-awareness/apnsRegistration";
 import { supportsAgentAwarenessPush } from "../agent-awareness/capabilities";
 import {
   openAndroidLiveUpdateSettings,
@@ -170,9 +171,16 @@ function LocalSettingsNotificationsRouteScreen() {
           <SettingsSwitchRow
             icon="bell.badge"
             label={gt("Thread notifications")}
-            subtitle={gt(
-              "When a thread on any computer finishes, fails, or needs an answer or approval. Arrives while the app is open or just closed.",
-            )}
+            subtitle={
+              // Alerts then also reach the closed app, from a computer holding the APNs key.
+              supportsDirectApnsPush()
+                ? gt(
+                    "When a thread on any computer finishes, fails, or needs an answer or approval.",
+                  )
+                : gt(
+                    "When a thread on any computer finishes, fails, or needs an answer or approval. Arrives while the app is open or just closed.",
+                  )
+            }
             disabled={notificationStatus === "checking" || notificationStatus === "unsupported"}
             value={wanted && notificationStatus === "enabled"}
             onValueChange={(enabled) => void handleChange(enabled)}

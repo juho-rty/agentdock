@@ -164,6 +164,8 @@ import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
 import * as HeldHooksWaker from "./relay/HeldHooksWaker.ts";
 import * as WebPushHttp from "./push/http.ts";
+import * as ApnsClient from "./push/ApnsClient.ts";
+import * as ApnsRegistrations from "./persistence/ApnsRegistrations.ts";
 import * as DevicePairingHttp from "./peer/devicePairingHttp.ts";
 import * as WebPushNotifier from "./push/WebPushNotifier.ts";
 import * as WebPushSubscriptions from "./persistence/WebPushSubscriptions.ts";
@@ -690,6 +692,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   // Also announces for threads on linked environments, which the phone does not subscribe to.
   WebPushNotifier.layer.pipe(
     Layer.provide(WebPushSubscriptions.layer),
+    Layer.provide(ApnsRegistrations.layer),
+    Layer.provide(ApnsClient.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
   ),
   layerThreadSettlementWorker,
@@ -849,7 +853,13 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
       Layer.provide(speechHttpApiLayer),
-      Layer.provide(WebPushHttp.layer.pipe(Layer.provide(WebPushSubscriptions.layer))),
+      Layer.provide(
+        WebPushHttp.layer.pipe(
+          Layer.provide(WebPushSubscriptions.layer),
+          Layer.provide(ApnsRegistrations.layer),
+          Layer.provide(ApnsClient.layer),
+        ),
+      ),
       Layer.provide(DevicePairingHttp.layer.pipe(Layer.provide(FetchHttpClient.layer))),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),

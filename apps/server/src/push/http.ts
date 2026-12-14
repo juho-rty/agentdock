@@ -10,7 +10,12 @@ import {
   requireEnvironmentScope,
 } from "../auth/http.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ApnsRegistrations from "../persistence/ApnsRegistrations.ts";
 import * as WebPushSubscriptions from "../persistence/WebPushSubscriptions.ts";
+import { encodeApnsLabels } from "./apns.ts";
+import * as ApnsClient from "./ApnsClient.ts";
 import { getOrCreateVapidKeyPair } from "./vapidKeys.ts";
 import { isAllowedPushEndpoint, isValidSubscriptionKeys } from "./webPush.ts";
 
@@ -23,6 +28,23 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const secrets = yield* ServerSecretStore.ServerSecretStore;
     const subscriptions = yield* WebPushSubscriptions.WebPushSubscriptionsRepository;
+    const registrations = yield* ApnsRegistrations.ApnsRegistrationsRepository;
+    const apns = yield* ApnsClient.ApnsClient;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const peerLinks = yield* PeerLinks.PeerLinks;
+
+    // WebPushNotifier also announces what reachable linked environments report, so the phone
+    // can leave those to this server too.
+    const announcedEnvironmentIds = Effect.gen(function* () {
+      const self = yield* serverEnvironment.getEnvironmentId;
+      if (!(yield* peerLinks.enabled)) return [self];
+      const links = yield* peerLinks.list.pipe(Effect.orElseSucceed(() => []));
+      return [
+        self,
+        ...links.filter((link) => link.status === "reachable").map((link) => link.environmentId),
+      ];
+    });
+
     return handlers
       .handle(
         "vapidPublicKey",
@@ -62,6 +84,40 @@ export const layer = HttpApiBuilder.group(
           yield* requireEnvironmentScope(SCOPE);
           yield* subscriptions
             .remove(args.payload.endpoint)
+            .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+        }),
+      )
+      .handle(
+        "apnsRegister",
+        Effect.fn("environment.webPush.apnsRegister")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          const session = yield* requireEnvironmentScope(SCOPE);
+          if (!apns.configured) return { delivering: false, environmentIds: [] };
+          const { deviceToken, topic, environment, labels } = args.payload;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* encodeApnsLabels(labels).pipe(
+            Effect.flatMap((labelsJson) =>
+              registrations.upsert({
+                deviceToken: deviceToken.toLowerCase(),
+                topic,
+                environment,
+                sessionId: session.sessionId,
+                labelsJson,
+                now,
+              }),
+            ),
+            Effect.catch((error) => failEnvironmentInternal("internal_error", error)),
+          );
+          return { delivering: true, environmentIds: yield* announcedEnvironmentIds };
+        }),
+      )
+      .handle(
+        "apnsUnregister",
+        Effect.fn("environment.webPush.apnsUnregister")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(SCOPE);
+          yield* registrations
+            .remove(args.payload.deviceToken.toLowerCase())
             .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
         }),
       );
