@@ -1,7 +1,7 @@
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
+import { ImageOffIcon, TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -91,6 +91,8 @@ const CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME = cn(
 export const MarkdownLinkContext = createContext(false);
 /** The thread's workspace mutation id, so a host image the agent rewrites gets a fresh URL. */
 export const WorkspaceMutationIdContext = createContext<string | null | undefined>(undefined);
+/** An image that cannot show becomes a one-line chip instead of an empty frame. */
+export const CompactMediaFallbackContext = createContext(false);
 
 function expandableMarkdownImageProps(
   onImageExpand: ((preview: ExpandedImagePreview) => void) | undefined,
@@ -125,16 +127,18 @@ function ChatMarkdownMediaUnavailableLabel(props: {
   readonly detail?: string | undefined;
 }) {
   const gt = useGT();
+  const compact = use(CompactMediaFallbackContext);
   const label =
     props.kind === "audio"
       ? gt("Audio unavailable")
       : props.kind === "video"
         ? gt("Video unavailable")
         : gt("Image unavailable");
+  const Icon = compact && (props.kind ?? "image") === "image" ? ImageOffIcon : TriangleAlertIcon;
   return (
     <span data-thread-find-ignore className="inline-flex items-center gap-1.5">
-      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-      {[label, props.alt, props.detail].filter(Boolean).join(" · ")}
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      {[label, props.alt, compact ? undefined : props.detail].filter(Boolean).join(" · ")}
     </span>
   );
 }
@@ -179,6 +183,8 @@ export function ChatMarkdownImage(props: {
   readonly src: string | null;
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
+  /** Names the image in a compact fallback, where the alt text may say nothing. */
+  readonly fileName?: string | undefined;
   readonly alt: string;
   readonly copyMarkdown: string | undefined;
   readonly standalone: boolean;
@@ -193,6 +199,7 @@ export function ChatMarkdownImage(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const compact = use(CompactMediaFallbackContext);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const src = props.src ?? loadedSrc;
@@ -244,10 +251,10 @@ export function ChatMarkdownImage(props: {
       </MediaActions>
     );
   }
-  if (!props.standalone) {
+  if (!props.standalone || (compact && (failed || src === null))) {
     return failed ? (
       <ChatMarkdownImageFallback
-        alt={props.alt}
+        alt={compact ? props.fileName || props.alt : props.alt}
         copyMarkdown={props.copyMarkdown}
         actionsSource={props.actionsSource}
         detail={props.unavailableDetail}
@@ -437,6 +444,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         ? null
         : fallbackSrc + (props.srcFragment ?? "");
   const knownSize = assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined;
+  const fileName =
+    resource._tag === "media-file" || resource._tag === "workspace-file"
+      ? resource.path.split(/[\\/]/).at(-1)
+      : undefined;
   const maxHeightRem = props.maxHeightRem ?? 30;
   const style =
     props.style ??
@@ -480,6 +491,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       src={src}
       sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}
       unavailableDetail={unavailableDetail}
+      fileName={fileName}
       alt={props.alt}
       copyMarkdown={props.copyMarkdown}
       standalone={props.standalone ?? true}

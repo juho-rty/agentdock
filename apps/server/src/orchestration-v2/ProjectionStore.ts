@@ -543,9 +543,10 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  readonly hasPendingDelegatedCompletion: (
+  /** Threads whose app-owned tasks on this child still owe a result or a wake. */
+  readonly listPendingDelegatedTaskOwners: (
     childThreadId: ThreadId,
-  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   readonly getNextTurnItemOrdinal: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
@@ -925,6 +926,9 @@ function preserveRunRecordedFields(
     ...(next.restartCancelledBackgroundWork === undefined &&
     current.restartCancelledBackgroundWork !== undefined
       ? { restartCancelledBackgroundWork: current.restartCancelledBackgroundWork }
+      : {}),
+    ...(next.delegatedTaskId === undefined && current.delegatedTaskId !== undefined
+      ? { delegatedTaskId: current.delegatedTaskId }
       : {}),
   };
 }
@@ -2527,8 +2531,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunField(
-                  keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                  "$.restartCancelledBackgroundWork",
+                  keepRecordedRunField(
+                    keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                    "$.restartCancelledBackgroundWork",
+                  ),
+                  "$.delegatedTaskId",
                 )}
             `;
               break;
@@ -4963,6 +4970,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       AND target_thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
                       AND type = 'subagent_result'
                   )))
+                UNION
+                -- Also an ordinary thread whose run an open task tracks, as the Assistant's tasks do.
+                SELECT task.child_thread_id FROM orchestration_v2_projection_subagents AS task
+                WHERE task.origin = 'app_owned'
+                  AND task.child_thread_id IS NOT NULL
+                  AND task.status IN ('idle', 'pending', 'running', 'waiting')
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS requested
+                    WHERE requested.thread_id = task.child_thread_id
+                      AND requested.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
+                      AND json_extract(requested.payload_json, '$.delegatedTaskId') = task.subagent_id
+                  )
               `;
             case "restart-continuations":
               return sql`
@@ -6415,17 +6434,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
-    const hasPendingDelegatedCompletion: ProjectionStoreV2Shape["hasPendingDelegatedCompletion"] =
-      Effect.fn("ProjectionStore.hasPendingDelegatedCompletion")((childThreadId) =>
-        sql`SELECT 1 FROM orchestration_v2_projection_subagents AS task
+    const listPendingDelegatedTaskOwners: ProjectionStoreV2Shape["listPendingDelegatedTaskOwners"] =
+      Effect.fn("ProjectionStore.listPendingDelegatedTaskOwners")((childThreadId) =>
+        sql<{ readonly thread_id: string }>`SELECT DISTINCT task.thread_id
+        FROM orchestration_v2_projection_subagents AS task
         LEFT JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = task.run_id
         WHERE task.child_thread_id = ${childThreadId} AND task.origin = 'app_owned'
           AND (json_extract(task.payload_json, '$.result') IS NULL
             OR (task.completion_delivery_state = 'claimed'
               AND json_extract(owner.payload_json, '$.delegatedCompletion.disposition') = 'open'
               AND json_type(owner.payload_json, '$.delegatedCompletion.delivery') = 'object'))
-        LIMIT 1`.pipe(
-          Effect.map((rows) => rows.length > 0),
+        ORDER BY task.thread_id`.pipe(
+          Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
           Effect.mapError(controlReadError(childThreadId)),
         ),
       );
@@ -9506,7 +9526,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getSubagentCount: readOnReader(getSubagentCount),
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
-      hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
+      listPendingDelegatedTaskOwners: readOnReader(listPendingDelegatedTaskOwners),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),
       getMessagesById: readOnReader(getMessagesById),

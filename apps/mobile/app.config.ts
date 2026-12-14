@@ -13,6 +13,9 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild =
   (repoEnv.T3CODE_IOS_PERSONAL_TEAM ?? process.env.T3CODE_IOS_PERSONAL_TEAM) === "1";
+// TestFlight delivers updates and re-signing, so the Wi-Fi updater and 7-day expiry stay off.
+const isIosTestFlightBuild =
+  (repoEnv.AGENTDOCK_IOS_TESTFLIGHT ?? process.env.AGENTDOCK_IOS_TESTFLIGHT) === "1";
 const isLiteBuild = (repoEnv.AGENTDOCK_MOBILE_FULL ?? process.env.AGENTDOCK_MOBILE_FULL) !== "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
@@ -41,6 +44,7 @@ const observeEndpointUrl = repoEnv.T3CODE_RELAY_URL?.trim()
 
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
+const microphonePermission = "Allow AgentDock to use your microphone for voice input.";
 
 if (
   isIosPersonalTeamBuild &&
@@ -319,6 +323,8 @@ const config: ExpoConfig = {
       NSLocalNetworkUsageDescription:
         "Allow AgentDock to connect to AgentDock servers on your local network or tailnet.",
       NSPhotoLibraryAddUsageDescription: "Allow AgentDock to save images to your photo library.",
+      NSSpeechRecognitionUsageDescription:
+        "Allow AgentDock to turn your speech into text for voice input.",
       ...(isIosPersonalTeamBuild || isLiteBuild
         ? {}
         : {
@@ -441,7 +447,7 @@ const config: ExpoConfig = {
           [
             "expo-audio",
             {
-              microphonePermission: "Allow AgentDock to use your microphone for voice input.",
+              microphonePermission,
               recordAudioAndroid: true,
               enableBackgroundPlayback: false,
               enableBackgroundRecording: false,
@@ -453,7 +459,9 @@ const config: ExpoConfig = {
       {
         cameraPermission:
           "Allow AgentDock to use your camera to take photos for chat and scan pairing QR codes.",
-        microphonePermission: false,
+        // `false` deletes the key, and this mod runs after expo-image-picker's. Lite builds have no
+        // expo-audio to add it back, yet the Assistant's voice input records in every build.
+        microphonePermission,
         barcodeScannerEnabled: true,
         recordAudioAndroid: false,
       },
@@ -463,10 +471,7 @@ const config: ExpoConfig = {
       {
         photosPermission: false,
         // `false` makes this plugin add RECORD_AUDIO to blockedPermissions, breaking Android dictation.
-        microphonePermission:
-          isLiteBuild && isIosPersonalTeamBuild
-            ? false
-            : "Allow AgentDock to use your microphone for voice input.",
+        microphonePermission,
       },
     ],
     [
@@ -536,6 +541,7 @@ const config: ExpoConfig = {
       process.env.T3CODE_FEATURE_SECRETS?.trim().toLowerCase() ?? "",
     ),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
+    iosTestFlightBuild: isIosTestFlightBuild,
     otaManifestUrl:
       repoEnv.AGENTDOCK_OTA_MANIFEST_URL ??
       process.env.AGENTDOCK_OTA_MANIFEST_URL ??

@@ -10,6 +10,7 @@ const ExternalUrlTarget = Schema.Literals([
   "mcp-app",
   "secret-request",
   "assistant-mail",
+  "assistant-task",
 ]);
 
 export type ExternalUrlTarget = typeof ExternalUrlTarget.Type;

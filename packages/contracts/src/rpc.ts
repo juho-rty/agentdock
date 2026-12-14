@@ -420,6 +420,17 @@ import {
 } from "./scheduledTask.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import {
+  AssistantRemindersSyncInput,
+  AssistantTaskCreateInput,
+  AssistantTaskDeleteInput,
+  AssistantTaskDeleteResult,
+  AssistantTaskError,
+  AssistantTaskListInput,
+  AssistantTaskListResult,
+  AssistantTaskMutationResult,
+  AssistantTaskUpdateInput,
+} from "./assistantTasks.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -599,6 +610,11 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  assistantTasksSubscribe: "assistantTasks.subscribe",
+  assistantTasksCreate: "assistantTasks.create",
+  assistantTasksUpdate: "assistantTasks.update",
+  assistantTasksDelete: "assistantTasks.delete",
+  assistantTasksSyncReminders: "assistantTasks.syncReminders",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2241,6 +2257,37 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsAssistantTasksSubscribeRpc = Rpc.make(WS_METHODS.assistantTasksSubscribe, {
+  payload: AssistantTaskListInput,
+  success: AssistantTaskListResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsAssistantTasksCreateRpc = Rpc.make(WS_METHODS.assistantTasksCreate, {
+  payload: AssistantTaskCreateInput,
+  success: AssistantTaskMutationResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsAssistantTasksUpdateRpc = Rpc.make(WS_METHODS.assistantTasksUpdate, {
+  payload: AssistantTaskUpdateInput,
+  success: AssistantTaskMutationResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsAssistantTasksDeleteRpc = Rpc.make(WS_METHODS.assistantTasksDelete, {
+  payload: AssistantTaskDeleteInput,
+  success: AssistantTaskDeleteResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsAssistantTasksSyncRemindersRpc = Rpc.make(WS_METHODS.assistantTasksSyncReminders, {
+  payload: AssistantRemindersSyncInput,
+  success: AssistantTaskListResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2373,6 +2420,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksDeleteRpc,
   WsScheduledTasksRunNowRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
+  WsAssistantTasksSubscribeRpc,
+  WsAssistantTasksCreateRpc,
+  WsAssistantTasksUpdateRpc,
+  WsAssistantTasksDeleteRpc,
+  WsAssistantTasksSyncRemindersRpc,
   WsSecretsAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,

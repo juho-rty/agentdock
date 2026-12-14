@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { observeResize } from "../../lib/observeResize";
 
@@ -15,11 +15,26 @@ function createStickToBottom() {
   let stuck = true;
   let scrollNode: HTMLElement | null = null;
   let lastScrollTop = 0;
+  // More than a screen above the end; only changes notify, so scrolling does not re-render.
+  let far = false;
+  const farListeners = new Set<() => void>();
+
+  const updateFar = () => {
+    const next =
+      scrollNode !== null &&
+      scrollNode.scrollHeight - scrollNode.scrollTop - scrollNode.clientHeight >
+        scrollNode.clientHeight;
+    if (next === far) return;
+    far = next;
+    for (const listener of farListeners) listener();
+  };
 
   const pin = () => {
-    if (!scrollNode || !stuck) return;
-    scrollNode.scrollTop = scrollNode.scrollHeight;
-    lastScrollTop = scrollNode.scrollTop;
+    if (scrollNode && stuck) {
+      scrollNode.scrollTop = scrollNode.scrollHeight;
+      lastScrollTop = scrollNode.scrollTop;
+    }
+    updateFar();
   };
 
   const onScroll = () => {
@@ -30,6 +45,7 @@ function createStickToBottom() {
     // Shrinking content clamps scrollTop at the end, so only an upward move away from it releases.
     else if (top < lastScrollTop) stuck = false;
     lastScrollTop = top;
+    updateFar();
   };
   // A wheel can land between a content resize and its scroll event; release on intent.
   const onWheel = (event: WheelEvent) => {
@@ -52,6 +68,7 @@ function createStickToBottom() {
         node.removeEventListener("wheel", onWheel);
         stopObserving();
         if (scrollNode === node) scrollNode = null;
+        updateFar();
       };
     },
     /** Ref callback for the element whose height is the scrolled content. */
@@ -64,6 +81,13 @@ function createStickToBottom() {
       stuck = true;
       pin();
     },
+    subscribeFarFromBottom: (listener: () => void) => {
+      farListeners.add(listener);
+      return () => {
+        farListeners.delete(listener);
+      };
+    },
+    isFarFromBottom: () => far,
     /**
      * Runs a layout change that briefly collapses something below the list (a textarea
      * measured at `height: auto`) without letting the browser clamp the scroll offset.
@@ -81,4 +105,13 @@ function createStickToBottom() {
 export function useStickToBottom() {
   const [controller] = useState(createStickToBottom);
   return controller;
+}
+
+/** Whether the reader is more than a screen above the end, for a scroll-to-end control. */
+export function useFarFromBottom(controller: ReturnType<typeof createStickToBottom>): boolean {
+  return useSyncExternalStore(
+    controller.subscribeFarFromBottom,
+    controller.isFarFromBottom,
+    () => false,
+  );
 }

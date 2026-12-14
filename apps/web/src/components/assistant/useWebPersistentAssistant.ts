@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  assistantPendingMessages,
+  assistantTaskCalendarMessage,
+} from "@t3tools/client-runtime/assistant-feed";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -12,6 +16,9 @@ import {
   AuthOrchestrationReadScope,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   ProviderDriverKind,
+  type AssistantTask,
+  type AssistantTaskStep,
+  type AssistantTaskUpdateInput,
   type EnvironmentId,
   type ModelSelection,
   type OrchestrationV2RunStatus,
@@ -24,6 +31,7 @@ import {
   type ServerConfig,
   type ServerProvider,
   type ThreadId,
+  type UploadChatAttachment,
 } from "@t3tools/contracts";
 import { latestAssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import {
@@ -57,36 +65,26 @@ import {
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveAssistantHost } from "./assistantHost.logic";
+import {
+  assistantTaskDetailFromTask,
+  type AssistantSubagentSummary,
+  type AssistantTaskDetail,
+  type AssistantViewTab,
+  type WebAssistantTaskEntry,
+} from "./assistantPage.logic";
 
-export type AssistantViewTab = "chat" | "tasks";
+interface AssistantLocalSend {
+  readonly key: string;
+  readonly messageId: string;
+  readonly threadId: ThreadId;
+  readonly text: string;
+}
 
-export type AssistantSubagentSummary = Pick<
-  OrchestrationV2Subagent,
-  | "id"
-  | "threadId"
-  | "childThreadId"
-  | "model"
-  | "modelSelection"
-  | "driver"
-  | "providerInstanceId"
-  | "title"
-  | "prompt"
-  | "status"
-  | "progress"
-  | "result"
-  | "startedAt"
-  | "completedAt"
-  | "remoteChild"
->;
-
-export interface WebAssistantTaskEntry {
-  readonly subagent: AssistantSubagentSummary;
-  readonly childApproval: ChildThreadApproval | null;
-  readonly isActive: boolean;
-  readonly needsAttention: boolean;
-  readonly targetProjectName: string | null;
-  readonly targetEnvironmentLabel: string | null;
-  readonly targetThreadRef: ScopedThreadRef | null;
+export interface AssistantSendOptions {
+  /** Typed into the composer: while an approval waits, the text revises or declines it. */
+  readonly reply?: boolean;
+  readonly clearDraft?: boolean;
+  readonly attachments?: ReadonlyArray<UploadChatAttachment>;
 }
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
@@ -172,6 +170,9 @@ export function useWebPersistentAssistant() {
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
   const [routineBusyId, setRoutineBusyId] = useState<string | null>(null);
+  const [taskBusyId, setTaskBusyId] = useState<string | null>(null);
+  // Sends the server has not confirmed yet, so they show in the feed right away.
+  const [localSends, setLocalSends] = useState<ReadonlyArray<AssistantLocalSend>>([]);
 
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -243,7 +244,8 @@ export function useWebPersistentAssistant() {
               shell.environmentId === environmentId &&
               shell.projectId === assistantProject.id &&
               shell.deletedAt === null &&
-              shell.archivedAt === null,
+              shell.archivedAt === null &&
+              shell.lineage.relationshipToParent !== "subagent",
           )
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -276,6 +278,11 @@ export function useWebPersistentAssistant() {
   const childApprovals = useAtomValue(
     activeThreadRef ? childThreadApprovalsAtom(activeThreadRef) : EMPTY_CHILD_APPROVALS_ATOM,
   );
+  const queueWorkflow = useAtomValue(
+    activeThreadRef
+      ? environmentThreadDetails.queueWorkflowAtom(activeThreadRef)
+      : EMPTY_THREAD_ATOM,
+  );
 
   // A fresh conversation shows the main thread's latest briefing when it is already loaded.
   const mainThreadRef =
@@ -294,6 +301,12 @@ export function useWebPersistentAssistant() {
   const subagents = projection?.subagents ?? [];
   const pendingApprovals = pendingRequests?.approvals ?? [];
   const pendingUserInputs = pendingRequests?.userInputs ?? [];
+  const knownMessageIds = new Set<string>(projection?.messages.map((message) => message.id));
+  const pendingMessages = assistantPendingMessages({
+    queuedRuns: queueWorkflow?.queuedRuns ?? [],
+    local: localSends.filter((send) => send.threadId === activeThreadId),
+    knownMessageIds,
+  });
 
   const activeThreadBusy =
     sending ||
@@ -455,6 +468,13 @@ export function useWebPersistentAssistant() {
     ? []
     : (scheduledQuery.data?.tasks ?? []).filter((task) => task.projectId === assistantProject.id);
 
+  // Servers without Assistant tasks fail this subscription; the views then leave tasks out.
+  const assistantTasksQuery = useEnvironmentQuery(
+    environmentId ? serverEnvironment.assistantTasksLive({ environmentId, input: {} }) : null,
+    messages,
+  );
+  const assistantTasks: ReadonlyArray<AssistantTask> = assistantTasksQuery.data?.tasks ?? [];
+
   // Commands
   const openAssistantProject = useAtomCommand(projectEnvironment.openAssistant, {
     reportFailure: false,
@@ -484,6 +504,16 @@ export function useWebPersistentAssistant() {
   const deleteScheduledTask = useAtomCommand(serverEnvironment.deleteScheduledTask, {
     reportFailure: false,
   });
+  const createAssistantTaskCmd = useAtomCommand(serverEnvironment.createAssistantTask, {
+    reportFailure: false,
+  });
+  const updateAssistantTaskCmd = useAtomCommand(serverEnvironment.updateAssistantTask, {
+    reportFailure: false,
+  });
+  const deleteAssistantTaskCmd = useAtomCommand(serverEnvironment.deleteAssistantTask, {
+    reportFailure: false,
+  });
+  const deleteThreadCmd = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
 
   async function ensureProject() {
     if (!environmentId) return null;
@@ -496,19 +526,34 @@ export function useWebPersistentAssistant() {
     return result.value;
   }
 
-  async function sendText(rawText: string, clearDraft = false): Promise<boolean> {
+  /** Sends a message to the open conversation, or starts one. Resolves to its thread, or null. */
+  async function sendText(
+    rawText: string,
+    options: AssistantSendOptions = {},
+  ): Promise<ThreadId | null> {
     if (!environmentId || !assistantModel) {
       setError(gt("Connect a computer with the latest AgentDock and Claude."));
-      return false;
+      return null;
     }
     const text = rawText.trim();
-    if (!text) return false;
+    const attachments = options.attachments ?? [];
+    if (!text && attachments.length === 0) return null;
 
     setError(null);
-    if (clearDraft) setDraftText("");
+    if (options.clearDraft) setDraftText("");
+    const restoreDraft = () => {
+      if (!options.clearDraft || !text) return;
+      setDraftText((current) => (current.trim() ? `${text}\n\n${current}` : text));
+    };
 
     // Conversational revision when an approval card is pending (Claude Duet pattern).
-    if (activeThreadRef && pendingApprovals.length > 0 && pendingUserInputs.length === 0) {
+    if (
+      options.reply &&
+      activeThreadRef &&
+      pendingApprovals.length > 0 &&
+      pendingUserInputs.length === 0 &&
+      text
+    ) {
       const approval = pendingApprovals[0]!;
       const respond = (
         requestId: RuntimeRequestId,
@@ -527,90 +572,187 @@ export function useWebPersistentAssistant() {
       if (approval.supportsFeedback && pendingApprovals.length === 1) {
         const sent = await sendApprovalFeedback(approval, text, respond);
         if (!sent) {
+          restoreDraft();
           setError(gt("Could not send your revision. Try again."));
-          return false;
+          return null;
         }
-        return true;
+        return activeThreadRef.threadId;
       }
       const declined = await declinePendingApprovals(pendingApprovals, respond);
       if (!declined) {
+        restoreDraft();
         setError(gt("Could not send your revision. Try again."));
-        return false;
+        return null;
       }
     }
 
+    const messageId = newMessageId();
+    const threadId = activeThreadId ?? newThreadId();
+    setLocalSends((current) => [
+      ...current.filter((send) => !knownMessageIds.has(send.messageId)),
+      {
+        key: messageId,
+        messageId,
+        threadId,
+        text: text || attachments.map((file) => file.name).join("\n"),
+      },
+    ]);
+    const failed = (message: string) => {
+      setLocalSends((current) => current.filter((send) => send.key !== messageId));
+      restoreDraft();
+      setError(message);
+      return null;
+    };
+    const message = { messageId, role: "user" as const, text, attachments };
+
+    // Atom commands settle instead of rejecting, so `sending` always clears below.
     setSending(true);
-    try {
-      const createdAt = new Date().toISOString();
-      if (activeThreadId) {
-        const result = await startTurnCmd({
-          environmentId,
-          input: {
-            threadId: activeThreadId,
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text,
-              attachments: [],
-            },
-            modelSelection: assistantModel,
-            runtimeMode: "full-access",
-            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-            dispatchMode: activeThreadBusy ? "queue" : "auto",
-            createdAt,
-          },
-        });
-        if (result._tag !== "Success") {
-          setError(gt("Could not send your message. Try again."));
-          return false;
-        }
-        return true;
-      }
-
-      const project = await ensureProject();
-      if (!project) return false;
-
-      const threadId = newThreadId();
-      const title = text.split("\n")[0]?.slice(0, 72) || "Assistant";
-      setSelectedThreadId(threadId);
+    // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
+    const createdAt = new Date().toISOString();
+    if (activeThreadId) {
       const result = await startTurnCmd({
         environmentId,
         input: {
-          threadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text,
-            attachments: [],
-          },
+          threadId: activeThreadId,
+          message,
           modelSelection: assistantModel,
-          titleSeed: title,
           runtimeMode: "full-access",
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          bootstrap: {
-            createThread: {
-              projectId: project.id,
-              title,
-              modelSelection: assistantModel,
-              runtimeMode: "full-access",
-              interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-              branch: null,
-              worktreePath: null,
-              createdAt,
-            },
-          },
+          dispatchMode: activeThreadBusy ? "queue" : "auto",
           createdAt,
         },
       });
-      if (result._tag !== "Success") {
-        setSelectedThreadId(undefined);
-        setError(gt("Could not start the Assistant conversation."));
-        return false;
-      }
-      return true;
-    } finally {
       setSending(false);
+      if (result._tag !== "Success") return failed(gt("Could not send your message. Try again."));
+      return activeThreadId;
     }
+
+    const project = await ensureProject();
+    if (!project) {
+      setSending(false);
+      return failed(gt("Could not start the Assistant conversation."));
+    }
+
+    const title = (text || attachments[0]?.name || "").split("\n")[0]?.slice(0, 72) || "Assistant";
+    setSelectedThreadId(threadId);
+    const result = await startTurnCmd({
+      environmentId,
+      input: {
+        threadId,
+        message,
+        modelSelection: assistantModel,
+        titleSeed: title,
+        runtimeMode: "full-access",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        bootstrap: {
+          createThread: {
+            projectId: project.id,
+            title,
+            modelSelection: assistantModel,
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            branch: null,
+            worktreePath: null,
+            createdAt,
+          },
+        },
+        createdAt,
+      },
+    });
+    setSending(false);
+    if (result._tag !== "Success") {
+      setSelectedThreadId(undefined);
+      return failed(gt("Could not start the Assistant conversation."));
+    }
+    return threadId;
+  }
+
+  async function deleteConversation(threadId: ThreadId): Promise<boolean> {
+    if (!environmentId) return false;
+    setError(null);
+    const result = await deleteThreadCmd({ environmentId, input: { threadId } });
+    if (result._tag !== "Success") {
+      setError(gt("Could not delete the conversation."));
+      return false;
+    }
+    if (activeThreadId === threadId) setSelectedThreadId(undefined);
+    return true;
+  }
+
+  async function updateTask(input: AssistantTaskUpdateInput): Promise<boolean> {
+    if (!environmentId) return false;
+    setError(null);
+    setTaskBusyId(input.id);
+    const result = await updateAssistantTaskCmd({ environmentId, input });
+    setTaskBusyId(null);
+    if (result._tag === "Success") return true;
+    setError(gt("Could not update the task."));
+    return false;
+  }
+
+  /** Sends the task's start message to the open conversation and marks a saved task started. */
+  async function startTask(detail: AssistantTaskDetail): Promise<boolean> {
+    const threadId = await sendText(detail.startMessage);
+    if (!threadId) return false;
+    if (detail.task) await updateTask({ id: detail.task.id, status: "started", threadId });
+    return true;
+  }
+
+  function setTaskDone(task: AssistantTask, done: boolean) {
+    return updateTask({
+      id: task.id,
+      status: done ? "done" : task.threadId ? "started" : "suggested",
+    });
+  }
+
+  function toggleTaskStep(task: AssistantTask, step: AssistantTaskStep) {
+    return updateTask({ id: task.id, step: { id: step.id, done: !step.done } });
+  }
+
+  async function addStepToCalendar(task: AssistantTask, step: AssistantTaskStep) {
+    if (!step.date) return false;
+    return (
+      (await sendText(assistantTaskCalendarMessage(task, { text: step.text, date: step.date }))) !==
+      null
+    );
+  }
+
+  async function deleteTask(task: AssistantTask, deleteReminder: boolean): Promise<boolean> {
+    if (!environmentId) return false;
+    setError(null);
+    setTaskBusyId(task.id);
+    const result = await deleteAssistantTaskCmd({
+      environmentId,
+      input: { id: task.id, deleteReminder },
+    });
+    setTaskBusyId(null);
+    if (result._tag === "Success") return true;
+    setError(gt("Could not delete the task."));
+    return false;
+  }
+
+  /** The Tasks view composer: saves what was typed as a task, then starts it. */
+  async function addTaskFromText(rawText: string): Promise<boolean> {
+    if (!environmentId) return false;
+    const text = rawText.trim();
+    if (!text) return false;
+    const firstLine = (text.split("\n")[0] ?? text).trim();
+    const title = firstLine.slice(0, 200);
+    const description = (
+      firstLine.length > title.length ? text : text.slice(firstLine.length)
+    ).trim();
+    setError(null);
+    setDraftText("");
+    const result = await createAssistantTaskCmd({
+      environmentId,
+      input: { title, ...(description ? { description } : {}) },
+    });
+    if (result._tag !== "Success") {
+      setDraftText((current) => (current.trim() ? `${text}\n\n${current}` : text));
+      setError(gt("Could not add the task."));
+      return false;
+    }
+    return startTask(assistantTaskDetailFromTask(result.value.task));
   }
 
   async function respondToApproval(
@@ -622,16 +764,13 @@ export function useWebPersistentAssistant() {
     if (!ref) return;
     setError(null);
     setRespondingApprovalId(requestId);
-    try {
-      const result = await respondToApprovalCmd({
-        environmentId: ref.environmentId,
-        input: { threadId: ref.threadId, requestId, decision },
-      });
-      if (result._tag !== "Success") {
-        setError(gt("Could not submit your approval decision."));
-      }
-    } finally {
-      setRespondingApprovalId(null);
+    const result = await respondToApprovalCmd({
+      environmentId: ref.environmentId,
+      input: { threadId: ref.threadId, requestId, decision },
+    });
+    setRespondingApprovalId(null);
+    if (result._tag !== "Success") {
+      setError(gt("Could not submit your approval decision."));
     }
   }
 
@@ -642,16 +781,13 @@ export function useWebPersistentAssistant() {
     if (!activeThreadRef) return;
     setError(null);
     setRespondingUserInputId(requestId);
-    try {
-      const result = await respondToUserInputCmd({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, requestId, answers },
-      });
-      if (result._tag !== "Success") {
-        setError(gt("Could not send your answer."));
-      }
-    } finally {
-      setRespondingUserInputId(null);
+    const result = await respondToUserInputCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId, requestId, answers },
+    });
+    setRespondingUserInputId(null);
+    if (result._tag !== "Success") {
+      setError(gt("Could not send your answer."));
     }
   }
 
@@ -659,14 +795,11 @@ export function useWebPersistentAssistant() {
     if (!activeThreadRef) return;
     setError(null);
     setRespondingUserInputId(requestId);
-    try {
-      await dismissUserInputCmd({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, requestId },
-      });
-    } finally {
-      setRespondingUserInputId(null);
-    }
+    await dismissUserInputCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId, requestId },
+    });
+    setRespondingUserInputId(null);
   }
 
   async function stopActiveTurn() {
@@ -696,35 +829,37 @@ export function useWebPersistentAssistant() {
     const preset = ASSISTANT_ROUTINE_PRESETS.find((item) => item.id === presetId);
     if (!preset) return;
     setError(null);
-    setRoutineBusyId(presetId);
-    try {
-      if (existing) {
-        const result = await setScheduledTaskEnabled({
-          environmentId,
-          input: { id: existing.id, enabled },
-        });
-        if (result._tag !== "Success") {
-          setError(gt("Could not update routine."));
-        }
-        return;
-      }
-      if (!enabled) return;
-      const project = await ensureProject();
-      if (!project) return;
-      const payload = buildAssistantRoutineUpsertInput({
-        preset,
-        projectId: project.id,
-        modelSelection: assistantModel,
-        threadId: activeThreadId,
-        creationSource: "web",
-        enabled: true,
+    if (existing) {
+      setRoutineBusyId(presetId);
+      const result = await setScheduledTaskEnabled({
+        environmentId,
+        input: { id: existing.id, enabled },
       });
-      const result = await upsertScheduledTask({ environmentId, input: payload });
-      if (result._tag !== "Success") {
-        setError(gt("Could not create routine."));
-      }
-    } finally {
       setRoutineBusyId(null);
+      if (result._tag !== "Success") {
+        setError(gt("Could not update routine."));
+      }
+      return;
+    }
+    if (!enabled) return;
+    setRoutineBusyId(presetId);
+    const project = await ensureProject();
+    if (!project) {
+      setRoutineBusyId(null);
+      return;
+    }
+    const payload = buildAssistantRoutineUpsertInput({
+      preset,
+      projectId: project.id,
+      modelSelection: assistantModel,
+      threadId: activeThreadId,
+      creationSource: "web",
+      enabled: true,
+    });
+    const result = await upsertScheduledTask({ environmentId, input: payload });
+    setRoutineBusyId(null);
+    if (result._tag !== "Success") {
+      setError(gt("Could not create routine."));
     }
   }
 
@@ -732,16 +867,13 @@ export function useWebPersistentAssistant() {
     if (!environmentId) return;
     setError(null);
     setRoutineBusyId(task.id);
-    try {
-      const result = await setScheduledTaskEnabled({
-        environmentId,
-        input: { id: task.id, enabled },
-      });
-      if (result._tag !== "Success") {
-        setError(gt("Could not update routine."));
-      }
-    } finally {
-      setRoutineBusyId(null);
+    const result = await setScheduledTaskEnabled({
+      environmentId,
+      input: { id: task.id, enabled },
+    });
+    setRoutineBusyId(null);
+    if (result._tag !== "Success") {
+      setError(gt("Could not update routine."));
     }
   }
 
@@ -749,18 +881,15 @@ export function useWebPersistentAssistant() {
     if (!environmentId) return;
     setError(null);
     setRoutineBusyId(task.id);
-    try {
-      const result = await runScheduledTaskNow({
-        environmentId,
-        input: { id: task.id },
-      });
-      if (result._tag !== "Success") {
-        setError(gt("Could not run routine now."));
-      } else {
-        setView("chat");
-      }
-    } finally {
-      setRoutineBusyId(null);
+    const result = await runScheduledTaskNow({
+      environmentId,
+      input: { id: task.id },
+    });
+    setRoutineBusyId(null);
+    if (result._tag !== "Success") {
+      setError(gt("Could not run routine now."));
+    } else {
+      setView("chat");
     }
   }
 
@@ -768,16 +897,13 @@ export function useWebPersistentAssistant() {
     if (!environmentId) return;
     setError(null);
     setRoutineBusyId(task.id);
-    try {
-      const result = await deleteScheduledTask({
-        environmentId,
-        input: { id: task.id },
-      });
-      if (result._tag !== "Success") {
-        setError(gt("Could not delete routine."));
-      }
-    } finally {
-      setRoutineBusyId(null);
+    const result = await deleteScheduledTask({
+      environmentId,
+      input: { id: task.id },
+    });
+    setRoutineBusyId(null);
+    if (result._tag !== "Success") {
+      setError(gt("Could not delete routine."));
     }
   }
 
@@ -800,6 +926,7 @@ export function useWebPersistentAssistant() {
       setView("chat");
     },
     visibleTurnItems,
+    pendingMessages,
     briefing,
     tasks,
     taskByChildKey,
@@ -810,6 +937,17 @@ export function useWebPersistentAssistant() {
     activeThreadBusy,
     routines,
     routineBusyId,
+    /** Null when the host has no Assistant tasks, such as a server from before them. */
+    assistantTasks: assistantTasksQuery.data === null ? null : assistantTasks,
+    reminders: assistantTasksQuery.data?.reminders ?? null,
+    taskBusyId,
+    startTask,
+    setTaskDone,
+    toggleTaskStep,
+    addStepToCalendar,
+    deleteTask,
+    addTaskFromText,
+    deleteConversation,
     draftText,
     setDraftText,
     error,

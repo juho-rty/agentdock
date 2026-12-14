@@ -1578,6 +1578,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
+    assistantTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:assistant-tasks:live",
+      tag: WS_METHODS.assistantTasksSubscribe,
+    }),
     // A cold transcript scan is measured in seconds, so keep the result around
     // long enough that switching windows or re-rendering does not rescan. With
     // nothing to show yet, the server's last scan answers first, then a plain
@@ -1870,6 +1874,22 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.scheduledTasksRotateWebhookToken,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    createAssistantTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-task:create",
+      tag: WS_METHODS.assistantTasksCreate,
+    }),
+    updateAssistantTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-task:update",
+      tag: WS_METHODS.assistantTasksUpdate,
+    }),
+    deleteAssistantTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-task:delete",
+      tag: WS_METHODS.assistantTasksDelete,
+    }),
+    syncAssistantReminders: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-task:sync-reminders",
+      tag: WS_METHODS.assistantTasksSyncReminders,
     }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",

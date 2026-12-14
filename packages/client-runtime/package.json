@@ -127,6 +127,10 @@
       "types": "./src/markdownImages.ts",
       "default": "./src/markdownImages.ts"
     },
+    "./assistant-feed": {
+      "types": "./src/assistantFeed.ts",
+      "default": "./src/assistantFeed.ts"
+    },
     "./media-reference": {
       "types": "./src/mediaReference.ts",
       "default": "./src/mediaReference.ts"

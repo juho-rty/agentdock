@@ -119,8 +119,9 @@ export interface EventSinkV2Shape {
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeWithEffects: (input: {
     /**
-     * Rebuilds each run.updated from the stored row with only its delegatedCompletion replaced.
-     * The batch must not also change that run's lifecycle.
+     * Rebuilds each run.updated from the stored row with only its delegatedCompletion replaced,
+     * and its delegatedTaskId set when the event names one. The batch must not also change that
+     * run's lifecycle.
      */
     readonly updateDelegatedCompletionOnly?: boolean;
     readonly unlessNativeThreadOwned?: Pick<
@@ -475,7 +476,13 @@ const layerBase: Layer.Layer<
             ? event
             : {
                 ...event,
-                payload: { ...current, delegatedCompletion: event.payload.delegatedCompletion },
+                payload: {
+                  ...current,
+                  delegatedCompletion: event.payload.delegatedCompletion,
+                  ...(event.payload.delegatedTaskId === undefined
+                    ? {}
+                    : { delegatedTaskId: event.payload.delegatedTaskId }),
+                },
               };
         }),
       );

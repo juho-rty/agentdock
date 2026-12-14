@@ -13,6 +13,7 @@ import { Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useFilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
 import { PresentationSource } from "../../components/ui/NativePresentation";
@@ -96,6 +97,8 @@ export function ThreadMarkdownImageView(props: {
   readonly cacheKey?: string | undefined;
   readonly unavailable: boolean;
   readonly unavailableDetail?: string | undefined;
+  /** A failed image shows as a small chip with this file name instead of an empty frame. */
+  readonly compactUnavailableName?: string | undefined;
   readonly alt: string | null;
   readonly knownSize?: { readonly width: number; readonly height: number } | undefined;
   readonly format?: "svg";
@@ -141,6 +144,29 @@ export function ThreadMarkdownImageView(props: {
   const placeholderWidth: ViewStyle["width"] =
     availableWidth > 0 ? Math.min(availableWidth, MARKDOWN_IMAGE_MAX_WIDTH) : "100%";
   const frameStyle: ViewStyle = displaySize ?? { width: placeholderWidth, aspectRatio: 16 / 9 };
+
+  if (failed && props.compactUnavailableName !== undefined) {
+    return (
+      <View style={{ alignSelf: "stretch", gap: 4 }}>
+        <View
+          accessible
+          accessibilityLabel={`${gt("Image unavailable")}, ${props.compactUnavailableName}`}
+          className="max-w-full flex-row items-center gap-1.5 self-start rounded-full bg-md-code-bg px-3 py-1.5"
+        >
+          <SymbolView name="photo" size={13} tintColorClassName="accent-icon-muted" />
+          <Text className="text-xs font-t3-medium text-foreground-muted">
+            {gt("Image unavailable")}
+          </Text>
+          <Text numberOfLines={1} className="min-w-0 shrink text-xs text-foreground-muted">
+            {props.compactUnavailableName}
+          </Text>
+        </View>
+        {props.unavailableDetail ? (
+          <Text className="text-xs text-foreground-muted">{props.unavailableDetail}</Text>
+        ) : null}
+      </View>
+    );
+  }
 
   return (
     <View
@@ -281,6 +307,7 @@ export function ThreadMarkdownImage(props: {
   >;
   readonly alt: string | null;
   readonly srcFragment?: string;
+  readonly compactUnavailableName?: string;
   readonly actionsSource?: MediaActionsSource;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
@@ -325,6 +352,7 @@ export function ThreadMarkdownImage(props: {
           ? gt("This connection cannot read host files. Pair again with a new link to view it.")
           : undefined
       }
+      compactUnavailableName={props.compactUnavailableName}
       knownSize={assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined}
       format={
         (props.resource._tag === "media-file" || props.resource._tag === "draft-workspace-file") &&
@@ -349,12 +377,16 @@ export function ThreadMarkdownImage(props: {
   );
 }
 
-export function ThreadMarkdownImageUnavailable(props: { readonly alt: string | null }) {
+export function ThreadMarkdownImageUnavailable(props: {
+  readonly alt: string | null;
+  readonly compactUnavailableName?: string;
+}) {
   return (
     <ThreadMarkdownImageView
       uri={null}
       sourceKey="unavailable"
       unavailable
+      compactUnavailableName={props.compactUnavailableName}
       alt={props.alt}
       onPressPreview={() => undefined}
     />

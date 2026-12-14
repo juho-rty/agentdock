@@ -1658,15 +1658,28 @@ const make = Effect.gen(function* () {
       // Follow-up tasks reuse a child thread; walk its subtree only once.
       if (stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);
-      yield* dispatch({
-        type: "thread.stop",
-        commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
-        threadId,
-        stopDelegatedTasks: false,
-        ...(input.reason === undefined ? {} : { reason: input.reason }),
-      }).pipe(
-        Effect.andThen(
-          stopDelegatedTasks({ threadId, commandId: input.commandId, reason: input.reason }),
+      yield* orchestrator.getThreadShell(threadId).pipe(
+        Effect.flatMap((child) =>
+          // A run the Assistant tracks in another thread is that thread's own work.
+          child !== null &&
+          (child.lineage.relationshipToParent !== "subagent" ||
+            child.lineage.parentThreadId !== input.threadId)
+            ? Effect.void
+            : dispatch({
+                type: "thread.stop",
+                commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
+                threadId,
+                stopDelegatedTasks: false,
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+              }).pipe(
+                Effect.andThen(
+                  stopDelegatedTasks({
+                    threadId,
+                    commandId: input.commandId,
+                    reason: input.reason,
+                  }),
+                ),
+              ),
         ),
         Effect.catch((error) =>
           Effect.logWarning("Unable to stop a delegated task", {

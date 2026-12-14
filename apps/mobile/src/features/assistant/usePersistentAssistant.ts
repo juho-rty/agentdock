@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  assistantTaskCalendarMessage,
+  assistantTaskStartMessage,
+} from "@t3tools/client-runtime/assistant-feed";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -18,6 +22,9 @@ import {
   type ProjectId,
   ProviderDriverKind,
   ThreadId,
+  type AssistantTask,
+  type AssistantTaskStep,
+  type AssistantTaskUpdateInput,
   type OrchestrationV2RunStatus,
   type ProviderApprovalDecision,
   type ProviderUserInputAnswers,
@@ -45,6 +52,10 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { uuidv4 } from "../../lib/uuid";
+import {
+  acknowledgedThreadMessagesAtom,
+  pruneCaughtUpAcknowledgedThreadMessages,
+} from "../../state/acknowledged-thread-messages";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
@@ -73,10 +84,18 @@ import {
 } from "../../state/use-composer-drafts";
 import { useConnectionsReady, useWorkspaceEnvironments } from "../../state/workspace";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { selectPendingAcknowledgedMessages } from "../threads/pending-thread-feed";
 import type { AssistantSubagent } from "./AssistantTaskCard";
 import type { AssistantTaskEntry } from "./AssistantTasksView";
+import {
+  assistantTaskDetail,
+  assistantTodoGroups,
+  reopenedAssistantTaskStatus,
+  type AssistantTaskDetail,
+  type AssistantTaskTarget,
+} from "./assistantTasks";
 
-export type AssistantViewMode = "chat" | "tasks";
+export type AssistantViewMode = "chat" | "tasks" | "history" | "task";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 const EMPTY_THREAD_ATOM = Atom.make(null).pipe(Atom.withLabel("assistant:empty-thread"));
@@ -87,6 +106,8 @@ const EMPTY_CHILD_APPROVALS_ATOM = Atom.make<ReadonlyArray<ChildThreadApproval>>
   Atom.withLabel("assistant:empty-child-approvals"),
 );
 const EMPTY_QUEUED: ReadonlyArray<QueuedThreadMessage> = [];
+const EMPTY_SEQUENCE_ATOM = Atom.make(0).pipe(Atom.withLabel("assistant:empty-sequence"));
+const EMPTY_TASKS: ReadonlyArray<AssistantTask> = [];
 
 const preferredHostEnv = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT;
 
@@ -137,6 +158,9 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const selectDetail = useSelectWorkspaceDetail();
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const [view, setView] = useState<AssistantViewMode>("chat");
+  // Where Back goes from the conversation list or a task page.
+  const [returnView, setReturnView] = useState<"chat" | "tasks">("chat");
+  const [taskTarget, setTaskTarget] = useState<AssistantTaskTarget | null>(null);
   const [draftKey] = useState(() => assistantDraftKey(uuidv4()));
   const draft = useComposerDraft(draftKey);
   // undefined = default to the latest ongoing Assistant thread; null = new side conversation.
@@ -299,10 +323,21 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const childApprovals = useAtomValue(
     activeThreadRef ? childThreadApprovalsAtom(activeThreadRef) : EMPTY_CHILD_APPROVALS_ATOM,
   );
+  const queueWorkflow = useAtomValue(
+    activeThreadRef
+      ? environmentThreadDetails.queueWorkflowAtom(activeThreadRef)
+      : EMPTY_THREAD_ATOM,
+  );
+  const sequence = useAtomValue(
+    activeThreadRef ? environmentThreadDetails.sequenceAtom(activeThreadRef) : EMPTY_SEQUENCE_ATOM,
+  );
+  const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const queuedByKey = useAtomValue(threadOutboxManager.queuedMessagesByThreadKeyAtom);
-  const activeQueuedMessages = activeThreadRef
-    ? (queuedByKey[scopedThreadKey(activeThreadRef.environmentId, activeThreadRef.threadId)] ??
-      EMPTY_QUEUED)
+  const activeThreadKey = activeThreadRef
+    ? scopedThreadKey(activeThreadRef.environmentId, activeThreadRef.threadId)
+    : null;
+  const activeQueuedMessages = activeThreadKey
+    ? (queuedByKey[activeThreadKey] ?? EMPTY_QUEUED)
     : EMPTY_QUEUED;
 
   // A fresh conversation shows the main thread's latest briefing when it is already cached.
@@ -316,6 +351,42 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   );
 
   const projection = threadDetail?.projection ?? null;
+  const projectedMessages = projection?.messages;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes the app-wide acknowledged atom when the Assistant thread catches up
+  useEffect(() => {
+    if (activeThreadKey === null || acknowledgedMessages.length === 0) return;
+    pruneCaughtUpAcknowledgedThreadMessages(activeThreadKey, {
+      sequence,
+      messages: projectedMessages,
+    });
+  }, [acknowledgedMessages, activeThreadKey, sequence, projectedMessages]);
+  // Messages this phone sent that the conversation does not show yet: still in the outbox, or
+  // accepted by the server but not projected. Queued runs come from the server, for every device.
+  const pendingInputs = useMemo(() => {
+    const accepted = selectPendingAcknowledgedMessages(acknowledgedMessages, {
+      threadKey: activeThreadKey,
+      queuedMessages: activeQueuedMessages,
+      sequence,
+      projectedMessages,
+    });
+    return {
+      queuedRuns: queueWorkflow?.queuedRuns ?? [],
+      local: [...activeQueuedMessages, ...accepted].map((message) => ({
+        key: message.messageId,
+        messageId: message.messageId,
+        text: message.text.trim() || message.attachments.map((file) => file.name).join("\n"),
+      })),
+      knownMessageIds: new Set<string>(projectedMessages?.map((message) => message.id)),
+    };
+  }, [
+    acknowledgedMessages,
+    activeThreadKey,
+    activeQueuedMessages,
+    sequence,
+    projectedMessages,
+    queueWorkflow,
+  ]);
+  const queueHeld = queueWorkflow?.isHeld === true;
   const isHydratingActiveThread =
     activeThreadId !== null &&
     threadDetail === null &&
@@ -332,10 +403,16 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
 
   const activeThreadBusy = useMemo(() => {
     if (activeQueuedMessages.length > 0) return true;
-    if (activeThreadShell && isShellActive(activeThreadShell)) return true;
-    if (projection?.runs.some((run) => isRunActiveStatus(run.status))) return true;
-    return false;
-  }, [activeQueuedMessages.length, activeThreadShell, projection]);
+    // A held queue waits for the user to resume it, not for the Assistant.
+    if (
+      projection?.runs.some(
+        (run) => isRunActiveStatus(run.status) && !(run.status === "queued" && run.queueHeld),
+      )
+    ) {
+      return true;
+    }
+    return !queueHeld && activeThreadShell !== null && isShellActive(activeThreadShell);
+  }, [activeQueuedMessages.length, activeThreadShell, projection, queueHeld]);
 
   // Build Duet Tasks list (combining active thread's subagents + any live child shells across Assistant threads).
   const tasks = useMemo<ReadonlyArray<AssistantTaskEntry>>(() => {
@@ -463,6 +540,23 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     return all.filter((task) => task.projectId === assistantProject.id);
   }, [scheduledQuery.data, assistantProject]);
 
+  // Servers without Assistant tasks fail this subscription; the views then leave to-dos out.
+  const todosQuery = useEnvironmentQuery(
+    environmentId ? serverEnvironment.assistantTasksLive({ environmentId, input: {} }) : null,
+  );
+  const todos = todosQuery.data?.tasks ?? EMPTY_TASKS;
+  const reminders = todosQuery.data?.reminders;
+  const remindersMessage =
+    reminders && reminders.status !== "ok" && reminders.message?.trim()
+      ? reminders.message.trim()
+      : null;
+  const todoGroups = useMemo(() => assistantTodoGroups(todos), [todos]);
+  const doneTaskIds = useMemo(
+    () => new Set<string>(todos.filter((task) => task.status === "done").map((task) => task.id)),
+    [todos],
+  );
+  const taskDetail = taskTarget ? assistantTaskDetail(taskTarget, todos) : null;
+
   // Commands
   const openAssistantProject = useAtomCommand(projectEnvironment.openAssistant, {
     reportFailure: false,
@@ -489,6 +583,19 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     reportFailure: false,
   });
   const deleteScheduledTask = useAtomCommand(serverEnvironment.deleteScheduledTask, {
+    reportFailure: false,
+  });
+  const deleteThreadCmd = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
+  const resumeQueueCmd = useAtomCommand(threadEnvironment.resumeThreadQueue, {
+    reportFailure: false,
+  });
+  const createTaskCmd = useAtomCommand(serverEnvironment.createAssistantTask, {
+    reportFailure: false,
+  });
+  const updateTaskCmd = useAtomCommand(serverEnvironment.updateAssistantTask, {
+    reportFailure: false,
+  });
+  const deleteTaskCmd = useAtomCommand(serverEnvironment.deleteAssistantTask, {
     reportFailure: false,
   });
 
@@ -534,6 +641,38 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     setView("chat");
   }
 
+  function showView(next: "chat" | "tasks") {
+    if (next !== view) collapseComposer();
+    setView(next);
+  }
+
+  function openHistory() {
+    collapseComposer();
+    if (view === "chat" || view === "tasks") setReturnView(view);
+    setView("history");
+  }
+
+  function openTaskDetail(target: AssistantTaskTarget) {
+    collapseComposer();
+    if (view === "chat" || view === "tasks") setReturnView(view);
+    setTaskTarget(target);
+    setView("task");
+  }
+
+  function goBack() {
+    setView(returnView);
+  }
+
+  async function deleteConversation(threadId: ThreadId) {
+    if (!environmentId) return;
+    const result = await deleteThreadCmd({ environmentId, input: { threadId } });
+    if (result._tag !== "Success") {
+      setError(gt("Could not delete the conversation."));
+      return;
+    }
+    if (activeThreadId === threadId) setSelectedThreadId(undefined);
+  }
+
   async function ensureProject() {
     if (!environmentId) return null;
     if (assistantProject) return assistantProject;
@@ -545,7 +684,11 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     return result.value;
   }
 
-  async function sendText(rawText: string, fromComposer = false): Promise<MessageId | null> {
+  /** Sends to the open conversation, or starts one. Resolves to the message and its thread. */
+  async function sendText(
+    rawText: string,
+    fromComposer = false,
+  ): Promise<{ readonly messageId: MessageId; readonly threadId: ThreadId } | null> {
     if (!environmentId || !assistantModel || hostConnectionState === "unsupported") {
       setError(gt("Connect a computer with the latest AgentDock and Claude."));
       return null;
@@ -558,8 +701,14 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
 
     setError(null);
 
-    // Conversational revision when an approval card is pending (just like Claude Duet).
-    if (activeThreadRef && pendingApprovals.length > 0 && pendingUserInputs.length === 0 && text) {
+    // Typing while an approval card waits revises or declines it, as in Claude Duet.
+    if (
+      fromComposer &&
+      activeThreadRef &&
+      pendingApprovals.length > 0 &&
+      pendingUserInputs.length === 0 &&
+      text
+    ) {
       const approval = pendingApprovals[0]!;
       const respond = (
         requestId: RuntimeRequestId,
@@ -617,7 +766,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         dispatchMode: "queue",
         createdAt: metadata.createdAt,
       });
-      return messageId;
+      return { messageId, threadId: activeThreadId };
     }
 
     // Creating a new persistent Assistant thread on the server.
@@ -648,17 +797,110 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       },
       createdAt: metadata.createdAt,
     });
-    return messageId;
+    return { messageId, threadId: newThreadId };
   }
 
   async function sendFromComposer(_action?: unknown, stillSendable?: () => boolean) {
     if (stillSendable?.() === false) return null;
-    return sendText("", true);
+    if (view === "tasks") return addTaskFromComposer();
+    return (await sendText("", true))?.messageId ?? null;
   }
 
-  function sendPrompt(prompt: string) {
+  async function sendVoiceText(text: string) {
+    return (await sendText(text))?.messageId ?? null;
+  }
+
+  async function updateTask(input: AssistantTaskUpdateInput): Promise<boolean> {
+    if (!environmentId) return false;
+    const result = await updateTaskCmd({ environmentId, input });
+    if (result._tag !== "Success") {
+      setError(gt("Could not update the task."));
+      return false;
+    }
+    return true;
+  }
+
+  /** Start task: sends its start message, then marks a saved task started in that conversation. */
+  async function startTask(detail: AssistantTaskDetail) {
     setView("chat");
-    void sendText(prompt, false);
+    if (detail.action === "open-chat") {
+      const threadId = detail.task?.threadId;
+      if (threadId && assistantThreads.some((thread) => thread.id === threadId)) {
+        selectConversation(threadId);
+      }
+      return;
+    }
+    if (!detail.startMessage) return;
+    const sent = await sendText(detail.startMessage);
+    if (sent && detail.task) {
+      await updateTask({ id: detail.task.id, status: "started", threadId: sent.threadId });
+    }
+  }
+
+  function setTaskDone(task: AssistantTask, done: boolean) {
+    return updateTask({
+      id: task.id,
+      status: done ? "done" : reopenedAssistantTaskStatus(task),
+    });
+  }
+
+  function toggleTaskStep(task: AssistantTask, step: AssistantTaskStep, done: boolean) {
+    return updateTask({ id: task.id, step: { id: step.id, done } });
+  }
+
+  /** Asks the Assistant to put a dated step on the calendar; its approval card then asks the user. */
+  function addStepToCalendar(
+    task: AssistantTask,
+    step: { readonly text: string; readonly date: string },
+  ) {
+    setView("chat");
+    void sendText(assistantTaskCalendarMessage(task, step));
+  }
+
+  async function deleteTask(task: AssistantTask, deleteReminder: boolean) {
+    if (!environmentId) return;
+    const result = await deleteTaskCmd({ environmentId, input: { id: task.id, deleteReminder } });
+    if (result._tag !== "Success") {
+      setError(gt("Could not delete the task."));
+      return;
+    }
+    if (view === "task" && taskDetail?.task?.id === task.id) setView(returnView);
+  }
+
+  /** The Tasks view composer: saves what was typed as a task, then starts it. */
+  async function addTaskFromComposer(): Promise<MessageId | null> {
+    if (!environmentId) return null;
+    const text = extractDraftText(getComposerDraftSnapshot(draftKey));
+    if (!text) return null;
+    const firstLine = (text.split("\n", 1)[0] ?? text).trim();
+    const title = firstLine.slice(0, 200);
+    const description = text.slice(title.length).trim();
+    setError(null);
+    setComposerDraftText(draftKey, "");
+    const result = await createTaskCmd({
+      environmentId,
+      input: { title, ...(description ? { description } : {}) },
+    });
+    if (result._tag !== "Success") {
+      const current = getComposerDraftSnapshot(draftKey).text.trim();
+      setComposerDraftText(draftKey, current ? `${text}\n\n${current}` : text);
+      setError(gt("Could not add the task."));
+      return null;
+    }
+    const task = result.value.task;
+    const sent = await sendText(assistantTaskStartMessage(task));
+    if (!sent) return null;
+    await updateTask({ id: task.id, status: "started", threadId: sent.threadId });
+    return sent.messageId;
+  }
+
+  async function resumeQueue() {
+    if (!activeThreadRef) return;
+    const result = await resumeQueueCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId },
+    });
+    if (result._tag !== "Success") setError(gt("Could not resume the conversation. Try again."));
   }
 
   async function respondToApproval(
@@ -667,16 +909,14 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   ) {
     if (!activeThreadRef) return;
     setRespondingApprovalId(requestId);
-    try {
-      const result = await respondToApprovalCmd({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, requestId, decision },
-      });
-      if (result._tag !== "Success") setError(gt("Could not submit your decision. Try again."));
-      return result;
-    } finally {
-      setRespondingApprovalId((current) => (current === requestId ? null : current));
-    }
+    const result = await respondToApprovalCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId, requestId, decision },
+    }).finally(() =>
+      setRespondingApprovalId((current) => (current === requestId ? null : current)),
+    );
+    if (result._tag !== "Success") setError(gt("Could not submit your decision. Try again."));
+    return result;
   }
 
   async function respondToChildApproval(
@@ -698,29 +938,25 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   ) {
     if (!activeThreadRef) return;
     setRespondingUserInputId(requestId);
-    try {
-      const result = await respondToUserInputCmd({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, requestId, answers },
-      });
-      if (result._tag !== "Success") setError(gt("Could not submit your answer. Try again."));
-      return result;
-    } finally {
-      setRespondingUserInputId((current) => (current === requestId ? null : current));
-    }
+    const result = await respondToUserInputCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId, requestId, answers },
+    }).finally(() =>
+      setRespondingUserInputId((current) => (current === requestId ? null : current)),
+    );
+    if (result._tag !== "Success") setError(gt("Could not submit your answer. Try again."));
+    return result;
   }
 
   async function dismissUserInput(requestId: RuntimeRequestId) {
     if (!activeThreadRef) return;
     setRespondingUserInputId(requestId);
-    try {
-      await dismissUserInputCmd({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, requestId },
-      });
-    } finally {
-      setRespondingUserInputId((current) => (current === requestId ? null : current));
-    }
+    await dismissUserInputCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId, requestId },
+    }).finally(() =>
+      setRespondingUserInputId((current) => (current === requestId ? null : current)),
+    );
   }
 
   async function stopAssistant() {
@@ -744,80 +980,75 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     if (!preset) return;
     setRoutineBusyId(presetId);
     setError(null);
-    try {
-      const existing = routines.find((task) => task.prompt.includes(preset.marker)) ?? null;
-      if (existing) {
-        const result = await setScheduledTaskEnabled({
-          environmentId,
-          input: { id: existing.id, enabled },
-        });
-        if (result._tag !== "Success") setError(gt("Could not update the routine."));
-        return;
-      }
-      const project = await ensureProject();
-      if (!project) return;
-      const result = await upsertScheduledTask({
+    await savePresetRoutine(environmentId, assistantModel, preset, enabled).finally(() =>
+      setRoutineBusyId(null),
+    );
+  }
+
+  async function savePresetRoutine(
+    environmentId: EnvironmentId,
+    modelSelection: NonNullable<typeof assistantModel>,
+    preset: (typeof ASSISTANT_ROUTINE_PRESETS)[number],
+    enabled: boolean,
+  ) {
+    const existing = routines.find((task) => task.prompt.includes(preset.marker)) ?? null;
+    if (existing) {
+      const result = await setScheduledTaskEnabled({
         environmentId,
-        input: buildAssistantRoutineUpsertInput({
-          preset,
-          projectId: project.id,
-          threadId: activeThreadId,
-          modelSelection: assistantModel,
-          enabled,
-          creationSource: "mobile",
-        }),
+        input: { id: existing.id, enabled },
       });
-      if (result._tag !== "Success") setError(gt("Could not save the routine."));
-    } finally {
-      setRoutineBusyId(null);
+      if (result._tag !== "Success") setError(gt("Could not update the routine."));
+      return;
     }
+    const project = await ensureProject();
+    if (!project) return;
+    const result = await upsertScheduledTask({
+      environmentId,
+      input: buildAssistantRoutineUpsertInput({
+        preset,
+        projectId: project.id,
+        threadId: activeThreadId,
+        modelSelection,
+        enabled,
+        creationSource: "mobile",
+      }),
+    });
+    if (result._tag !== "Success") setError(gt("Could not save the routine."));
   }
 
   async function toggleRoutine(task: ScheduledTask, enabled: boolean) {
     if (!environmentId) return;
     setRoutineBusyId(task.id);
-    try {
-      const result = await setScheduledTaskEnabled({
-        environmentId,
-        input: { id: task.id, enabled },
-      });
-      if (result._tag !== "Success") setError(gt("Could not update the routine."));
-    } finally {
-      setRoutineBusyId(null);
-    }
+    const result = await setScheduledTaskEnabled({
+      environmentId,
+      input: { id: task.id, enabled },
+    }).finally(() => setRoutineBusyId(null));
+    if (result._tag !== "Success") setError(gt("Could not update the routine."));
   }
 
   async function runRoutineNow(task: ScheduledTask) {
     if (!environmentId) return;
     setRoutineBusyId(task.id);
-    try {
-      const result = await runScheduledTaskNow({
-        environmentId,
-        input: { id: task.id },
-      });
-      if (result._tag === "Success") {
-        if (task.threadId) setSelectedThreadId(task.threadId);
-        setView("chat");
-      } else {
-        setError(gt("Could not start the routine right now."));
-      }
-    } finally {
-      setRoutineBusyId(null);
+    const result = await runScheduledTaskNow({
+      environmentId,
+      input: { id: task.id },
+    }).finally(() => setRoutineBusyId(null));
+    if (result._tag === "Success") {
+      if (task.threadId) setSelectedThreadId(task.threadId);
+      setView("chat");
+    } else {
+      setError(gt("Could not start the routine right now."));
     }
   }
 
   async function deleteRoutine(task: ScheduledTask) {
     if (!environmentId) return;
     setRoutineBusyId(task.id);
-    try {
-      const result = await deleteScheduledTask({
-        environmentId,
-        input: { id: task.id },
-      });
-      if (result._tag !== "Success") setError(gt("Could not delete the routine."));
-    } finally {
-      setRoutineBusyId(null);
-    }
+    const result = await deleteScheduledTask({
+      environmentId,
+      input: { id: task.id },
+    }).finally(() => setRoutineBusyId(null));
+    if (result._tag !== "Success") setError(gt("Could not delete the routine."));
   }
 
   const hasConnectingEnabledHost = enabledEnvironments.some(
@@ -882,11 +1113,16 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   return {
     view,
     setView,
+    showView,
+    openHistory,
+    goBack,
     environmentId,
     hostConnectionState,
     config,
     canSend,
     canOperate,
+    assistantThreads,
+    assistantProject,
     activeThreadId,
     activeThreadRef,
     activeThreadShell,
@@ -899,9 +1135,22 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     pendingUserInputs,
     childApprovals,
     activeQueuedMessages,
+    pendingInputs,
+    onResumeQueue: queueHeld && canOperate ? resumeQueue : null,
     tasks,
     attentionCount,
     activeTaskCount,
+    tasksLoaded: todosQuery.data !== null,
+    todoGroups,
+    doneTaskIds,
+    remindersMessage,
+    taskDetail,
+    openTaskDetail,
+    startTask,
+    setTaskDone,
+    toggleTaskStep,
+    addStepToCalendar,
+    deleteTask,
     routines,
     routineBusyId,
     respondingApprovalId,
@@ -916,12 +1165,14 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     removeAttachment: (id: string) => removeComposerDraftAttachment(draftKey, id),
     about: sourceShell?.title ?? null,
     error,
+    reportError: setError,
     clearError: () => setError(null),
     statusNotice,
     openThread,
     selectConversation,
+    deleteConversation,
     sendFromComposer,
-    sendPrompt,
+    sendVoiceText,
     respondToApproval,
     respondToChildApproval,
     respondToUserInput,

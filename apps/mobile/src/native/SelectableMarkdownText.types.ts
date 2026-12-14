@@ -97,6 +97,8 @@ export interface SelectableMarkdownTextProps {
   }) => void;
   readonly marginTop?: number;
   readonly marginBottom?: number;
+  /** How far a wide table may scroll past the text's edges, such as into a card's padding. */
+  readonly tableHorizontalOverflow?: number;
   readonly writingDirection?: "ltr" | "rtl";
   readonly textAlign?: "left" | "right";
 }

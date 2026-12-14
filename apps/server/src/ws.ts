@@ -125,6 +125,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as AssistantTasks from "./assistantTasks/AssistantTaskService.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
@@ -1485,6 +1486,7 @@ export const layerWsRpc = (
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      const assistantTasks = yield* AssistantTasks.AssistantTaskService;
       const secretRequests = yield* SecretRequests.SecretRequests;
       const guestShares = yield* GuestShareService.GuestShareService;
       const pullRequests = yield* PullRequestService.PullRequestService;
@@ -2387,6 +2389,17 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
+        [WS_METHODS.assistantTasksSubscribe]: (_input) => assistantTasks.subscribe(),
+        [WS_METHODS.assistantTasksCreate]: (input) => assistantTasks.create(input),
+        [WS_METHODS.assistantTasksUpdate]: (input) =>
+          Effect.annotateCurrentSpan({ "assistant_task.id": input.id }).pipe(
+            Effect.andThen(assistantTasks.update(input)),
+          ),
+        [WS_METHODS.assistantTasksDelete]: (input) =>
+          Effect.annotateCurrentSpan({ "assistant_task.id": input.id }).pipe(
+            Effect.andThen(assistantTasks.delete(input)),
+          ),
+        [WS_METHODS.assistantTasksSyncReminders]: (_input) => assistantTasks.syncReminders,
         [WS_METHODS.serverProbe]: (_input) => Effect.succeed({}),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({

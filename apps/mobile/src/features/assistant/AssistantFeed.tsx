@@ -1,77 +1,78 @@
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
+import type {
+  AssistantLocalMessageInput,
+  AssistantQueuedRunInput,
+} from "@t3tools/client-runtime/assistant-feed";
+import {
+  classifyMarkdownImageSource,
+  markdownImageSourceFragment,
+} from "@t3tools/client-runtime/markdown-images";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2Subagent,
+  OrchestrationV2UserMessageInputIntent,
   ProviderApprovalDecision,
   RuntimeRequestId,
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import {
-  splitAssistantBriefing,
-  type AssistantBriefing,
-  type AssistantBriefingSuggestion,
-} from "@t3tools/shared/assistantBriefing";
-import { routinePresetFromPrompt } from "@t3tools/shared/assistantRoutines";
-import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
-import { useGT } from "gt-react-native";
-import { type ComponentPropsWithRef, type RefObject, useMemo, useState } from "react";
-import { type LayoutChangeEvent, Platform, View, useWindowDimensions } from "react-native";
+import { useGT, useMessages } from "gt-react-native";
+import {
+  type ComponentPropsWithRef,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Platform,
+  Pressable,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import Animated, { type SharedValue } from "react-native-reanimated";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
-import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText.types";
+import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadHtmlRender } from "../threads/HtmlRenderWebView";
+import {
+  MarkdownImageAvailableWidthContext,
+  ThreadMarkdownImage,
+  ThreadMarkdownImageUnavailable,
+  ThreadMarkdownImageView,
+} from "../threads/ThreadMarkdownImage";
 import { ShimmeringWorkContent } from "../threads/thread-work-log";
+import { resolveUserMessageIntentBadge } from "../threads/userMessageIntentBadge";
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
-import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
-
-type FeedRow =
-  | {
-      readonly kind: "user";
-      readonly id: string;
-      readonly text: string;
-      readonly routineLabel: string | null;
-      readonly routineIcon: "sun.max" | "bell.badge" | "calendar.badge.clock" | null;
-      readonly queued?: boolean;
-    }
-  | {
-      readonly kind: "assistant";
-      readonly id: string;
-      readonly text: string;
-      readonly briefing: AssistantBriefing | null;
-      readonly streaming: boolean;
-    }
-  | {
-      readonly kind: "task";
-      readonly id: string;
-      readonly subagent: AssistantSubagent;
-      readonly childApproval: ChildThreadApproval | null;
-    }
-  | {
-      readonly kind: "html";
-      readonly id: string;
-      readonly render: HtmlRenderReference;
-    }
-  | {
-      readonly kind: "status";
-      readonly id: string;
-      readonly label: string;
-    };
+import { buildAssistantFeedRows } from "./assistantFeedRows";
+import { AssistantTaskCard } from "./AssistantTaskCard";
+import { markdownImageFileName, type AssistantTaskTarget } from "./assistantTasks";
 
 const FOLLOW_END = { animated: false, on: { dataChange: true, itemLayout: true, layout: true } };
+/** How far a wide table scrolls past the text, into the card's padding. */
+const CARD_PADDING = 16;
+const ROUTINE_ICONS = {
+  morning_brief: "sun.max",
+  periodic_checkin: "bell.badge",
+  scheduled: "calendar.badge.clock",
+} as const;
 
 // Register the feed scroll view with UIKit so header material & native scroll tracking work cleanly.
 function AssistantFeedScrollView(props: ComponentPropsWithRef<typeof Animated.ScrollView>) {
@@ -121,27 +122,63 @@ function liveActivityLabel(
   return gt("Thinking");
 }
 
+function UserBubble(props: {
+  readonly text: string;
+  readonly intent: OrchestrationV2UserMessageInputIntent | undefined;
+}) {
+  const resolve = useMessages();
+  const badge = resolveUserMessageIntentBadge(props.intent, false, resolve);
+  return (
+    <View className="items-end gap-1 py-2">
+      <View className="max-w-[85%] rounded-[20px] bg-user-bubble px-3.5 py-2.5">
+        <Text selectable className="text-base text-user-bubble-foreground">
+          {props.text}
+        </Text>
+      </View>
+      {badge ? (
+        <View
+          accessible
+          accessibilityLabel={badge.accessibilityLabel}
+          className="flex-row items-center gap-1 pr-1"
+        >
+          <SymbolView name="arrow.uturn.forward" size={11} tintColorClassName="accent-icon-muted" />
+          <Text className="text-xs font-t3-medium text-foreground-muted">{badge.label}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
- * Duet-style live streaming conversation feed for the persistent Assistant thread.
- * Uses KeyboardAwareLegendList with UI-thread contentInset syncing so opening/closing the
- * keyboard never resizes the list or causes scroll bounce.
+ * The Assistant conversation. Uses KeyboardAwareLegendList with UI-thread contentInset syncing so
+ * opening/closing the keyboard never resizes the list or causes scroll bounce.
  */
 export function AssistantFeed(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly workspaceRoot: string | null;
   readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
   readonly childApprovals: ReadonlyArray<ChildThreadApproval>;
-  readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
+  readonly pendingInputs: {
+    readonly queuedRuns: ReadonlyArray<AssistantQueuedRunInput>;
+    readonly local: ReadonlyArray<AssistantLocalMessageInput>;
+    readonly knownMessageIds: ReadonlySet<string>;
+  };
   readonly busy: boolean;
+  readonly doneTaskIds: ReadonlySet<string>;
+  /** Room for the bar the feed scrolls under. */
+  readonly topInset: number;
   readonly listKey: string;
   readonly listRef: RefObject<LegendListRef | null>;
   readonly contentInsetEndAdjustment: SharedValue<number>;
   readonly keyboardOffset: number;
   readonly freeze: SharedValue<boolean>;
   readonly sendingWithKeyboard: boolean;
+  /** Pass a stable function, such as a state setter: the feed reports false when it unmounts. */
+  readonly onFarFromEndChange: (far: boolean) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
-  readonly onStartSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
+  readonly onOpenTask: (target: AssistantTaskTarget) => void;
   readonly onRespondChildApproval: (
     ref: ScopedThreadRef,
     requestId: RuntimeRequestId,
@@ -157,13 +194,31 @@ export function AssistantFeed(props: {
     width: 0,
     height: 0,
   });
+  const [preview, setPreview] = useState<FilePreviewSource | null>(null);
+  const resolveImageSource = useMarkdownImageSource({
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+    workspaceRoot: props.workspaceRoot,
+  });
 
-  const { listRef, contentInsetEndAdjustment } = props;
+  const { listRef, contentInsetEndAdjustment, onFarFromEndChange } = props;
   const attachList = (list: LegendListRef | null) => {
     listRef.current = list;
     const bottom = contentInsetEndAdjustment.get();
     if (list && bottom > 0) list.reportContentInset({ bottom });
   };
+
+  const farFromEnd = useRef(false);
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const far =
+      contentSize.height - contentOffset.y - layoutMeasurement.height > layoutMeasurement.height;
+    if (far === farFromEnd.current) return;
+    farFromEnd.current = far;
+    onFarFromEndChange(far);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a feed that is gone is not scrolled away from its end, so the parent hides its scroll button
+  useEffect(() => () => onFarFromEndChange(false), [onFarFromEndChange]);
 
   const handleViewportLayout = (event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -175,190 +230,69 @@ export function AssistantFeed(props: {
     );
   };
 
-  const rows = useMemo<FeedRow[]>(() => {
-    const subagentById = new Map(props.subagents.map((s) => [s.id, s] as const));
-    const approvalByChildKey = new Map<string, ChildThreadApproval>();
-    for (const entry of props.childApprovals) {
-      approvalByChildKey.set(
-        scopedThreadKey(entry.thread.environmentId, entry.thread.threadId),
-        entry,
-      );
-    }
-
-    const result: FeedRow[] = [];
-    const seenMessageIds = new Set<string>();
-    const seenSubagentIds = new Set<string>();
-
-    for (const projected of props.items) {
-      if (projected.visibility === "synthetic") continue;
-      const item = projected.item;
-
-      if (item.type === "user_message") {
-        // Hide internal delegation-completion wakeups or compaction triggers from the user stream.
-        if (
-          item.senderThreadId ||
-          item.linkedSender ||
-          item.idleCompaction ||
-          item.workflowScript
-        ) {
-          continue;
-        }
-        seenMessageIds.add(item.messageId);
-        const text = item.text.trim();
-        const preset = routinePresetFromPrompt(text);
-        if (preset) {
-          result.push({
-            kind: "user",
-            id: item.id,
-            text: "",
-            routineLabel:
-              preset.id === "morning_brief" ? gt("Morning briefing") : gt("Periodic check-in"),
-            routineIcon: preset.id === "morning_brief" ? "sun.max" : "bell.badge",
-          });
-        } else if (item.scheduledTaskId) {
-          result.push({
-            kind: "user",
-            id: item.id,
-            text: "",
-            routineLabel: gt("Scheduled check-in"),
-            routineIcon: "calendar.badge.clock",
-          });
-        } else if (text.length > 0 || item.attachments.length > 0) {
-          const fallback = item.attachments.map((file) => file.name).join("\n");
-          result.push({
-            kind: "user",
-            id: item.id,
-            text: text || fallback,
-            routineLabel: null,
-            routineIcon: null,
-          });
-        }
-        continue;
-      }
-
-      if (item.type === "assistant_message") {
-        if (item.phase === "commentary") continue;
-        const { text, briefing } = splitAssistantBriefing(item.text.trim());
-        if (!text && !briefing) continue;
-        result.push({
-          kind: "assistant",
-          id: item.id,
-          text,
-          briefing,
-          streaming: item.streaming === true,
-        });
-        continue;
-      }
-
-      if (item.type === "subagent") {
-        const live = subagentById.get(item.subagentId);
-        const merged: AssistantSubagent = {
-          id: item.subagentId,
-          threadId: item.threadId,
-          childThreadId: live?.childThreadId ?? item.childThreadId,
-          model: live?.model ?? null,
-          modelSelection: live?.modelSelection,
-          driver: live?.driver ?? item.driver,
-          providerInstanceId: live?.providerInstanceId ?? item.providerInstanceId,
-          title: live?.title ?? item.title,
-          prompt: live?.prompt ?? item.prompt,
-          status: live?.status ?? item.status,
-          progress: live?.progress ?? item.progress,
-          result: live?.result ?? item.result,
-          startedAt: live?.startedAt ?? item.startedAt,
-          completedAt: live?.completedAt ?? item.completedAt,
-          remoteChild: live?.remoteChild ?? item.remoteChild,
-        };
-        seenSubagentIds.add(merged.id);
-        const childKey = merged.remoteChild
-          ? scopedThreadKey(merged.remoteChild.environmentId, merged.remoteChild.threadId)
-          : merged.childThreadId
-            ? scopedThreadKey(props.environmentId, merged.childThreadId)
-            : null;
-        result.push({
-          kind: "task",
-          id: item.id,
-          subagent: merged,
-          childApproval: childKey ? (approvalByChildKey.get(childKey) ?? null) : null,
-        });
-        continue;
-      }
-
-      if (item.type === "dynamic_tool") {
-        const sent = sentMessageFromToolItem(item);
-        if (sent && sent.trim().length > 0) {
-          result.push({
-            kind: "assistant",
-            id: `${item.id}:sent`,
-            text: sent.trim(),
-            briefing: null,
-            streaming: false,
-          });
-        }
-        const render = htmlRenderFromToolItem(item);
-        if (render) {
-          result.push({
-            kind: "html",
-            id: `${item.id}:html`,
-            render,
-          });
-        }
-      }
-    }
-
-    // Include any live subagents not yet mirrored into visibleTurnItems.
-    for (const subagent of props.subagents) {
-      if (seenSubagentIds.has(subagent.id)) continue;
-      const childKey = subagent.remoteChild
-        ? scopedThreadKey(subagent.remoteChild.environmentId, subagent.remoteChild.threadId)
-        : subagent.childThreadId
-          ? scopedThreadKey(props.environmentId, subagent.childThreadId)
-          : null;
-      result.push({
-        kind: "task",
-        id: `subagent:${subagent.id}`,
-        subagent,
-        childApproval: childKey ? (approvalByChildKey.get(childKey) ?? null) : null,
-      });
-    }
-
-    // Show optimistic messages immediately while the server accepts them.
-    for (const queued of props.queuedMessages) {
-      if (seenMessageIds.has(queued.messageId)) continue;
-      const text = queued.text.trim() || queued.attachments.map((file) => file.name).join("\n");
-      if (!text) continue;
-      result.push({
-        kind: "user",
-        id: `queued:${queued.messageId}`,
-        text,
-        routineLabel: null,
-        routineIcon: null,
-        queued: true,
-      });
-    }
-
-    const lastRow = result.at(-1);
-    const alreadyStreamingText = lastRow?.kind === "assistant" && lastRow.streaming;
-    if (props.busy && !alreadyStreamingText) {
-      result.push({
-        kind: "status",
-        id: "assistant-live-status",
-        label: liveActivityLabel(props.items, gt),
-      });
-    }
-
-    return result;
-  }, [
-    props.items,
-    props.subagents,
-    props.childApprovals,
-    props.queuedMessages,
-    props.busy,
-    props.environmentId,
-    gt,
-  ]);
+  const { queuedRuns, local, knownMessageIds } = props.pendingInputs;
+  const rows = useMemo(
+    () =>
+      buildAssistantFeedRows({
+        environmentId: props.environmentId,
+        items: props.items,
+        subagents: props.subagents,
+        childApprovals: props.childApprovals,
+        queuedRuns,
+        local,
+        knownMessageIds,
+        working: props.busy,
+      }),
+    [
+      props.environmentId,
+      props.items,
+      props.subagents,
+      props.childApprovals,
+      queuedRuns,
+      local,
+      knownMessageIds,
+      props.busy,
+    ],
+  );
+  const statusLabel = props.busy ? liveActivityLabel(props.items, gt) : "";
 
   const frameWidth = Math.max(240, (viewportSize.width > 0 ? viewportSize.width : width) - 32);
+  const markdownWidth = frameWidth - CARD_PADDING * 2;
+
+  const renderImage: MarkdownImageRenderer = (image) => {
+    const name = markdownImageFileName(image.href);
+    const source = classifyMarkdownImageSource(image.href, props.workspaceRoot);
+    if (source._tag === "Direct") {
+      return (
+        <ThreadMarkdownImageView
+          uri={normalizeNativeMarkdownUrl(source.uri)}
+          sourceKey={source.uri}
+          format={
+            /\.svg(?:[?#]|$)/i.test(source.uri) || source.uri.startsWith("data:image/svg+xml")
+              ? "svg"
+              : undefined
+          }
+          unavailable={false}
+          alt={image.alt}
+          compactUnavailableName={name}
+          onPressPreview={setPreview}
+        />
+      );
+    }
+    if (source._tag === "Blocked") {
+      return <ThreadMarkdownImageUnavailable alt={image.alt} compactUnavailableName={name} />;
+    }
+    return (
+      <ThreadMarkdownImage
+        environmentId={props.environmentId}
+        resource={{ _tag: "media-file", threadId: props.threadId, path: source.path }}
+        alt={image.alt}
+        srcFragment={markdownImageSourceFragment(image.href)}
+        compactUnavailableName={name}
+        onPressPreview={setPreview}
+      />
+    );
+  };
 
   return (
     <View className="flex-1" onLayout={handleViewportLayout}>
@@ -370,7 +304,7 @@ export function AssistantFeed(props: {
         applyWorkaroundForContentInsetHitTestBug
         {...(Platform.OS === "ios" ? { ScrollViewComponent: AssistantFeedScrollView } : {})}
         contentInsetAdjustmentBehavior="never"
-        scrollIndicatorInsets={{ top: 0, bottom: 0 }}
+        scrollIndicatorInsets={{ top: props.topInset, bottom: 0 }}
         contentInsetEndAdjustment={contentInsetEndAdjustment}
         keyboardOffset={props.keyboardOffset}
         freeze={props.freeze}
@@ -381,45 +315,82 @@ export function AssistantFeed(props: {
         keyboardDismissMode="none"
         scrollsChildToFocus={false}
         scrollToOverflowEnabled
+        onScroll={handleScroll}
+        scrollEventThrottle={32}
         {...(viewportSize.height > 0 && viewportSize.width > 0
           ? { estimatedListSize: viewportSize }
           : {})}
-        contentContainerStyle={{ paddingTop: 8, paddingHorizontal: 16 }}
+        contentContainerStyle={{ paddingTop: props.topInset + 8, paddingHorizontal: 16 }}
         estimatedItemSize={110}
+        recycleItems={false}
         initialScrollAtEnd
         alignItemsAtEnd
         data={rows}
-        extraData={[styles.nativeTextStyle, props.busy, props.childApprovals]}
+        extraData={[styles.nativeTextStyle, statusLabel, props.childApprovals, props.doneTaskIds]}
         keyExtractor={(row) => row.id}
         getItemType={(row) => row.kind}
         renderItem={({ item }) => {
           switch (item.kind) {
-            case "user":
-              if (item.routineLabel) {
-                return (
-                  <View className="items-center py-2">
-                    <View className="flex-row items-center gap-1.5 rounded-full border border-border/70 bg-card px-3 py-1">
-                      {item.routineIcon ? (
-                        <SymbolView
-                          name={item.routineIcon}
-                          size={12}
-                          tintColorClassName="accent-icon-muted"
-                        />
-                      ) : null}
-                      <Text className="text-xs font-t3-medium text-foreground-muted">
-                        {item.routineLabel}
-                      </Text>
-                    </View>
-                  </View>
-                );
-              }
+            case "routine":
               return (
-                <View className="py-2">
-                  <View className="max-w-[85%] self-end rounded-[20px] bg-user-bubble px-3.5 py-2.5">
-                    <Text selectable className="text-base text-user-bubble-foreground">
-                      {item.text}
+                <View className="items-center py-2">
+                  <View className="flex-row items-center gap-1.5 rounded-full bg-grouped-card px-3 py-1">
+                    <SymbolView
+                      name={ROUTINE_ICONS[item.routine]}
+                      size={12}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <Text className="text-xs font-t3-medium text-foreground-muted">
+                      {item.routine === "morning_brief"
+                        ? gt("Morning briefing")
+                        : item.routine === "periodic_checkin"
+                          ? gt("Periodic check-in")
+                          : gt("Scheduled check-in")}
                     </Text>
                   </View>
+                </View>
+              );
+
+            case "task-start":
+              return (
+                <View className="items-center py-2">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityHint={gt("Opens the task")}
+                    onPress={() =>
+                      props.onOpenTask({ kind: "task", taskId: item.taskId, title: item.title })
+                    }
+                    className="max-w-full flex-row items-center gap-1.5 rounded-full bg-grouped-card px-3 py-1.5 active:opacity-70"
+                  >
+                    <SymbolView name="doc.text" size={12} tintColorClassName="accent-icon-muted" />
+                    <Text
+                      numberOfLines={1}
+                      className="shrink text-xs font-t3-medium text-foreground-muted"
+                    >
+                      {gt("Started · {title}", { title: item.title })}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+
+            case "user":
+              return <UserBubble text={item.text} intent={item.intent} />;
+
+            case "pending":
+              return (
+                <View className="items-end gap-1 py-2">
+                  <View className="max-w-[85%] rounded-[20px] bg-user-bubble px-3.5 py-2.5">
+                    <Text className="text-base text-user-bubble-foreground-muted">{item.text}</Text>
+                  </View>
+                  <Text className="pr-1 text-xs font-t3-medium text-foreground-muted">
+                    {item.status === "sending"
+                      ? gt("Sending…", { $context: "a message on its way to the Assistant" })
+                      : item.held
+                        ? gt("Queued · paused", {
+                            $context: "a waiting message whose conversation queue is paused",
+                          })
+                        : gt("Queued", { $context: "a message waiting for the current reply" })}
+                  </Text>
                 </View>
               );
 
@@ -428,23 +399,30 @@ export function AssistantFeed(props: {
               return (
                 <View className="gap-3 py-2">
                   {item.text ? (
-                    <View className="rounded-[20px] border border-border/70 bg-card px-3.5 py-3">
-                      <SelectableMarkdownText
-                        markdown={item.text}
-                        writingDirection={markdownProseDirection(item.text)}
-                        textStyle={styles.nativeTextStyle}
-                        onLinkPress={(href) => {
-                          if (/^https?:\/\//i.test(href)) {
-                            void tryOpenExternalUrl(href, "markdown-link");
-                          }
-                        }}
-                      />
+                    <View className="overflow-hidden rounded-[24px] bg-grouped-card px-4 py-3.5">
+                      <MarkdownImageAvailableWidthContext value={markdownWidth}>
+                        <SelectableMarkdownText
+                          markdown={item.text}
+                          writingDirection={markdownProseDirection(item.text)}
+                          textStyle={styles.nativeTextStyle}
+                          tableHorizontalOverflow={CARD_PADDING}
+                          renderImage={renderImage}
+                          resolveImageSource={resolveImageSource}
+                          onLinkPress={(href) => {
+                            if (/^https?:\/\//i.test(href)) {
+                              void tryOpenExternalUrl(href, "markdown-link");
+                            }
+                          }}
+                        />
+                      </MarkdownImageAvailableWidthContext>
                     </View>
                   ) : null}
                   {item.briefing ? (
                     <AssistantBriefingCard
                       briefing={item.briefing}
-                      onStart={props.onStartSuggestion}
+                      at={item.at}
+                      doneTaskIds={props.doneTaskIds}
+                      onOpen={(suggestion) => props.onOpenTask({ kind: "suggestion", suggestion })}
                     />
                   ) : null}
                 </View>
@@ -480,13 +458,13 @@ export function AssistantFeed(props: {
               return (
                 <View
                   accessible
-                  accessibilityLabel={item.label}
+                  accessibilityLabel={statusLabel}
                   className="min-h-8 flex-row items-center py-1"
                 >
                   <ShimmeringWorkContent
                     icon="brain"
                     iconSubtleColor="transparent"
-                    label={item.label}
+                    label={statusLabel}
                     showIcon={false}
                   />
                 </View>
@@ -494,6 +472,7 @@ export function AssistantFeed(props: {
           }
         }}
       />
+      <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
     </View>
   );
 }

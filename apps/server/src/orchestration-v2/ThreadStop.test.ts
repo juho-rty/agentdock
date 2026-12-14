@@ -288,17 +288,16 @@ it.effect.each([
           : childState === "bound"
             ? "running"
             : "completed";
-      yield* apply({
-        type: "run.updated",
-        threadId: childThreadId,
-        occurredAt: now,
-        payload: { ...runAtStart, status: "running", delegatedTaskId: taskId },
-      });
-      assert.equal(
-        (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]?.delegatedTaskId,
-        taskId,
-      );
-      // A terminal write based on the attempt's start snapshot loses a later steer binding.
+      const bound = childState === "correlated" || childState === "bound";
+      if (bound) {
+        yield* apply({
+          type: "run.updated",
+          threadId: childThreadId,
+          occurredAt: now,
+          payload: { ...runAtStart, status: "running", delegatedTaskId: taskId },
+        });
+      }
+      // A terminal write based on the attempt's start snapshot keeps a later steer binding.
       yield* apply({
         type: "run.updated",
         threadId: childThreadId,
@@ -307,14 +306,11 @@ it.effect.each([
           ...runAtStart,
           status: childRunStatus,
           completedAt: childRunStatus === "completed" ? now : null,
-          ...(childState === "correlated" || childState === "bound"
-            ? { delegatedTaskId: taskId }
-            : {}),
         },
       });
       assert.equal(
         (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]?.delegatedTaskId,
-        childState === "correlated" || childState === "bound" ? taskId : undefined,
+        bound ? taskId : undefined,
       );
       if (childState === "provider-active" || childState === "roster") {
         yield* apply({

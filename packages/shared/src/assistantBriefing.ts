@@ -6,6 +6,8 @@ export interface AssistantBriefingSuggestion {
   readonly detail: string;
   /** Sent to the Assistant when the user starts the suggestion. */
   readonly prompt: string;
+  /** The saved Assistant task behind the suggestion, which clients open as its detail page. */
+  readonly taskId: string | null;
 }
 
 export interface AssistantBriefing {
@@ -45,6 +47,7 @@ function parseAssistantBriefing(json: string): AssistantBriefing | null {
       title,
       detail: text(item.detail, 600),
       prompt: text(item.prompt, 2000) || title,
+      taskId: text(item.taskId, 120) || null,
     });
     if (suggestions.length === MAX_SUGGESTIONS) break;
   }

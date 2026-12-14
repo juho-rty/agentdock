@@ -10,7 +10,13 @@ describe("splitAssistantBriefing", () => {
       name: "주호",
       summary: "Quiet Sunday.",
       suggestions: [
-        { kind: "mail", title: "Reply to Kim", detail: "Needs a time.", prompt: "Draft it" },
+        {
+          kind: "mail",
+          title: "Reply to Kim",
+          detail: "Needs a time.",
+          prompt: "Draft it",
+          taskId: "task-1",
+        },
         { kind: "bogus", title: "Plan revision" },
         { detail: "no title" },
       ],
@@ -21,8 +27,14 @@ describe("splitAssistantBriefing", () => {
       name: "주호",
       summary: "Quiet Sunday.",
       suggestions: [
-        { kind: "mail", title: "Reply to Kim", detail: "Needs a time.", prompt: "Draft it" },
-        { kind: "task", title: "Plan revision", detail: "", prompt: "Plan revision" },
+        {
+          kind: "mail",
+          title: "Reply to Kim",
+          detail: "Needs a time.",
+          prompt: "Draft it",
+          taskId: "task-1",
+        },
+        { kind: "task", title: "Plan revision", detail: "", prompt: "Plan revision", taskId: null },
       ],
     });
   });

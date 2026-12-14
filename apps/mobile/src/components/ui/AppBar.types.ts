@@ -17,6 +17,8 @@ export interface AppBarAction {
   readonly overflowOnly?: boolean;
   /** iOS: false shares one glass capsule with neighbouring items. Defaults to true. */
   readonly separateBackground?: boolean;
+  /** iOS 26: a count on the button; 0 hides it. */
+  readonly badge?: number;
 }
 
 export type AppBarMenuItem =

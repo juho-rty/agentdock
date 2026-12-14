@@ -1,6 +1,7 @@
 export * from "./baseSchemas.ts";
 export * from "./assistant.ts";
 export * from "./assistantCitations.ts";
+export * from "./assistantTasks.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
 export * from "./background.ts";

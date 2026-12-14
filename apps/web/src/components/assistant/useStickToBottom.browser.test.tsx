@@ -1,13 +1,20 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
-import { useStickToBottom } from "./useStickToBottom";
+import { useFarFromBottom, useStickToBottom } from "./useStickToBottom";
 
 function Feed(props: { rows: number; footerHeight: number }) {
-  const { attachScroll, attachContent } = useStickToBottom();
+  const controller = useStickToBottom();
+  const { attachScroll, attachContent } = controller;
+  const far = useFarFromBottom(controller);
   return (
     <div style={{ display: "flex", flexDirection: "column", height: 300 }}>
-      <div ref={attachScroll} data-testid="scroll" style={{ flex: 1, overflowY: "auto" }}>
+      <div
+        ref={attachScroll}
+        data-testid="scroll"
+        data-far={far}
+        style={{ flex: 1, overflowY: "auto" }}
+      >
         <div ref={attachContent}>
           {Array.from({ length: props.rows }, (_, index) => (
             <div key={index} style={{ height: 50 }}>
@@ -69,8 +76,11 @@ describe("useStickToBottom", () => {
     await screen.rerender(<Feed rows={16} footerHeight={40} />);
     await resized;
     expect(scroll.scrollTop).toBe(60);
+    // The end is now more than a screen below, so a scroll-to-end control shows.
+    await expect.element(screen.getByTestId("scroll")).toHaveAttribute("data-far", "true");
 
     await userScrollsTo(scroll, scroll.scrollHeight);
+    await expect.element(screen.getByTestId("scroll")).toHaveAttribute("data-far", "false");
     await screen.rerender(<Feed rows={18} footerHeight={40} />);
     await vi.waitFor(() => expect(distanceFromBottom(scroll)).toBe(0));
   });

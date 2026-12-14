@@ -236,6 +236,8 @@ vi.mock("@effect/atom-react", () => ({
       };
     }
     if (label.startsWith("pendingRequests:")) return ports.pendingRequests;
+    if (label.startsWith("sequence:")) return 0;
+    if (label === "acknowledgedThreadMessages") return [];
     if (label.startsWith("childApprovals:")) return ports.childApprovals;
     return null;
   },
@@ -317,6 +319,32 @@ vi.mock("../../components/ui/List", () => ({
   ),
 }));
 vi.mock("./AssistantAvatar", () => ({ AssistantAvatar: () => null }));
+vi.mock("./AssistantArt", () => ({
+  AssistantBoatArt: () => null,
+  AssistantWavyDivider: () => null,
+}));
+vi.mock("./AssistantComposerControls", () => ({
+  AssistantMicButton: () => null,
+  AssistantViewToggle: () => null,
+  AssistantVoiceBar: () => null,
+}));
+vi.mock("../threads/ThreadMarkdownImage", () => ({
+  MarkdownImageAvailableWidthContext: ({ children }: { children?: ReactNode }) => children,
+  ThreadMarkdownImage: () => null,
+  ThreadMarkdownImageUnavailable: () => null,
+  ThreadMarkdownImageView: () => null,
+}));
+vi.mock("../../native/useMarkdownImageSource", () => ({
+  useMarkdownImageSource: () => () => null,
+}));
+vi.mock("../../components/ui/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
+vi.mock("../../state/acknowledged-thread-messages", () => ({
+  acknowledgedThreadMessagesAtom: { label: "acknowledgedThreadMessages" },
+  pruneCaughtUpAcknowledgedThreadMessages: () => {},
+}));
+vi.mock("../threads/pending-thread-feed", () => ({
+  selectPendingAcknowledgedMessages: () => [],
+}));
 vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({
@@ -520,10 +548,16 @@ vi.mock("../../state/server", () => ({
     setScheduledTaskEnabled: { label: "setScheduledTaskEnabled" },
     runScheduledTaskNow: { label: "runScheduledTaskNow" },
     deleteScheduledTask: { label: "deleteScheduledTask" },
+    assistantTasksLive: () => ({ label: "assistantTasksLive" }),
+    createAssistantTask: { label: "createAssistantTask" },
+    updateAssistantTask: { label: "updateAssistantTask" },
+    deleteAssistantTask: { label: "deleteAssistantTask" },
   },
 }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: { tasks: ports.routines } }),
+  // Assistant tasks are left out, as on a server that does not serve them yet.
+  useEnvironmentQuery: (atom: { label?: string } | null) =>
+    atom?.label === "scheduledTasksLive" ? { data: { tasks: ports.routines } } : { data: null },
 }));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: { quietThreadShellsAtom: { label: "quietThreadShells" } },
@@ -532,6 +566,8 @@ vi.mock("../../state/threads", () => ({
     pendingRequestsAtom: (ref: { threadId: string }) => ({
       label: `pendingRequests:${ref.threadId}`,
     }),
+    queueWorkflowAtom: (ref: { threadId: string }) => ({ label: `queueWorkflow:${ref.threadId}` }),
+    sequenceAtom: (ref: { threadId: string }) => ({ label: `sequence:${ref.threadId}` }),
   },
   childThreadApprovalsAtom: (ref: { threadId: string }) => ({
     label: `childApprovals:${ref.threadId}`,
@@ -542,6 +578,7 @@ vi.mock("../../state/threads", () => ({
     dismissUserInput: { label: "dismissUserInput" },
     interruptTurn: { label: "interruptTurn" },
     delete: { label: "deleteThread" },
+    resumeThreadQueue: { label: "resumeThreadQueue" },
   },
   useEnvironmentThread: () => undefined,
 }));

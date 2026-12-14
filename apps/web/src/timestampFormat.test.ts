@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  formatCalendarDate,
   formatChatTimestampTooltip,
   formatDayAwareTimestamp,
   formatUpcomingTimestamp,
+  formatWeekdayTimestamp,
 } from "./timestampFormat";
 
 // Node re-resolves the default zone when TZ is assigned, like a renderer after the OS zone changes.
@@ -83,6 +85,44 @@ describe("timestamps after the system time zone changes", () => {
     process.env.TZ = "Asia/Bangkok";
     expect(formatChatTimestampTooltip(monthEnd, "12-hour")).toBe(
       `${timeIn(monthEnd, "Asia/Bangkok")}, 1st November 2026`,
+    );
+  });
+});
+
+describe("Assistant task timestamps", () => {
+  const zone = "America/Los_Angeles";
+  // Monday, December 14, noon in Los Angeles.
+  const now = Date.parse("2026-12-14T20:00:00.000Z");
+  const format = (iso: string, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(undefined, { ...options, timeZone: zone }).format(new Date(iso));
+  const time = (iso: string) => format(iso, { hour: "numeric", minute: "2-digit", hour12: true });
+
+  it("names the weekday within the last week, then the date, then the year", () => {
+    using _zone = useTimeZone(zone);
+    // Friday 10:50 PM in Los Angeles is already Saturday in UTC.
+    const friday = "2026-12-12T06:50:00.000Z";
+    const lastMonth = "2026-11-20T18:00:00.000Z";
+    const lastYear = "2025-12-20T18:00:00.000Z";
+    expect([
+      formatWeekdayTimestamp(friday, "12-hour", now),
+      formatWeekdayTimestamp(lastMonth, "12-hour", now),
+      formatWeekdayTimestamp(lastYear, "12-hour", now),
+    ]).toEqual([
+      `${format(friday, { weekday: "short" })} ${time(friday)}`,
+      `${format(lastMonth, { month: "short", day: "numeric" })} ${time(lastMonth)}`,
+      `${format(lastYear, { month: "short", day: "numeric", year: "numeric" })} ${time(lastYear)}`,
+    ]);
+  });
+
+  it("keeps a step's calendar date in zones behind UTC", () => {
+    using _zone = useTimeZone(zone);
+    expect(formatCalendarDate("2026-12-20", "12-hour", now)).toBe(
+      new Intl.DateTimeFormat(undefined, {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        timeZone: "UTC",
+      }).format(Date.UTC(2026, 11, 20)),
     );
   });
 });

@@ -364,8 +364,12 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       paragraph: props.textAlign
         ? { ...style.paragraph, textAlign: props.textAlign }
         : style.paragraph,
+      table:
+        props.tableHorizontalOverflow === undefined
+          ? style.table
+          : { ...style.table, horizontalOverflow: props.tableHorizontalOverflow },
     };
-  }, [props.textStyle, props.textAlign, themeAppearance, fontScale]);
+  }, [props.textStyle, props.textAlign, props.tableHorizontalOverflow, themeAppearance, fontScale]);
   // Link variants change as a message streams. The code renderer reads only the base style, so
   // it stays the same function and the library keeps its rendered blocks.
   const markdownStyle = useMemo(

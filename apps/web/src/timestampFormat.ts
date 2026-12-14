@@ -250,6 +250,75 @@ export function formatDayAwareTimestamp(
   return `${formatNumericDate(date, messageDay.year === today.year, timeZone)} ${time}`;
 }
 
+const weekdayFormatter = new Intl.DateTimeFormat(timestampLocale, {
+  weekday: "short",
+  timeZone: "UTC",
+});
+const shortDateFormatter = new Intl.DateTimeFormat(timestampLocale, {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+const shortDateWithYearFormatter = new Intl.DateTimeFormat(timestampLocale, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+/** The weekday and time within the last week ("Fri 10:50 PM"), else a short date and time. */
+export function formatWeekdayTimestamp(
+  isoDate: string,
+  timestampFormat: TimestampFormat,
+  nowMs: number = Date.now(),
+): string {
+  const date = parseTimestampDate(isoDate);
+  if (!date) return "";
+  const today = calendarDay(new Date(nowMs), undefined);
+  const day = calendarDay(date, undefined);
+  const dayDiff = today.index - day.index;
+  const wallClock = wallClockAsUtc(date);
+  const dayLabel =
+    dayDiff >= 0 && dayDiff < 7
+      ? weekdayFormatter.format(wallClock)
+      : (day.year === today.year ? shortDateFormatter : shortDateWithYearFormatter).format(
+          wallClock,
+        );
+  return `${dayLabel} ${formatTime(date, timestampFormat)}`;
+}
+
+const calendarDateFormatter = new Intl.DateTimeFormat(timestampLocale, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+const calendarDateWithYearFormatter = new Intl.DateTimeFormat(timestampLocale, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+/** A `YYYY-MM-DD` date, or an ISO date-time with its time, such as "Sat, Dec 20". */
+export function formatCalendarDate(
+  value: string,
+  timestampFormat: TimestampFormat,
+  nowMs: number = Date.now(),
+): string {
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = parseTimestampDate(dateOnly ? `${value}T00:00:00.000Z` : value);
+  if (!date) return value;
+  const wallClock = dateOnly ? date : wallClockAsUtc(date);
+  const formatter =
+    wallClock.getUTCFullYear() === new Date(nowMs).getFullYear()
+      ? calendarDateFormatter
+      : calendarDateWithYearFormatter;
+  const label = formatter.format(wallClock);
+  return dateOnly ? label : `${label} ${formatTime(date, timestampFormat)}`;
+}
+
 /** `timeZone` overrides the system's current zone. */
 export function formatUpcomingTimestamp(
   isoDate: string,

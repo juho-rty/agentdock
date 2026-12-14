@@ -86,7 +86,12 @@ function getManifestUrl(): string {
 }
 
 export function isIosPersonalTeamOtaSupported(): boolean {
-  return Platform.OS === "ios" && Constants.expoConfig?.extra?.iosPersonalTeamBuild === true;
+  const extra = Constants.expoConfig?.extra;
+  return (
+    Platform.OS === "ios" &&
+    extra?.iosPersonalTeamBuild === true &&
+    extra.iosTestFlightBuild !== true
+  );
 }
 
 function computeSnapshot(): IosOtaSnapshot {

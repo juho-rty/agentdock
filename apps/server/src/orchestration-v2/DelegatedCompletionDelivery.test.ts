@@ -13,6 +13,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  type OrchestrationV2Command,
   type OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
@@ -29,6 +30,7 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -37,6 +39,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -158,10 +161,10 @@ const layerTest = Layer.mergeAll(
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
+  Layer.provideMerge(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerPlatformTest),
+  Layer.provideMerge(layerPlatformTest),
 );
 
 // ProviderContinuationService consumes the orchestrator's continuation queue, as in production.
@@ -184,6 +187,7 @@ const seedParentWithTerminalTask = (input: {
     readonly id: NodeId;
     readonly deliveryState: "delivered" | "claimed";
   }>;
+  readonly workspaceRoot?: string;
   readonly now: DateTime.Utc;
 }) =>
   Effect.gen(function* () {
@@ -198,7 +202,7 @@ const seedParentWithTerminalTask = (input: {
       commandId: CommandId.make(`command:seed-project:${input.threadId}`),
       projectId: input.projectId,
       title: "Delegated completion delivery",
-      workspaceRoot: `/workspace/${input.projectId}`,
+      workspaceRoot: input.workspaceRoot ?? `/workspace/${input.projectId}`,
     });
 
     yield* orchestrator.dispatch({
@@ -4541,6 +4545,236 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             (task) => task.kind === "subagent" && task.childThreadId === child.childThreadId,
           ),
         );
+      }),
+    );
+
+    it.effect("tracks each run the Assistant starts in another thread as its task", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projects = yield* ProjectService.ProjectService;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        const config = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const now = yield* DateTime.now;
+        const assistantThreadId = ThreadId.make("thread:assistant-tracks");
+        const assistantRunId = RunId.make("run:assistant-tracks");
+        yield* seedParentWithTerminalTask({
+          threadId: assistantThreadId,
+          projectId: ProjectId.make("project:assistant-tracks"),
+          workspaceRoot: ManagedProjectFolders.assistantFolderRoot(config.baseDir, path),
+          runId: assistantRunId,
+          rootNodeId: NodeId.make("node:assistant-tracks"),
+          taskId: NodeId.make("node:assistant-tracks-seed"),
+          deliveryState: "acknowledged",
+          now,
+        });
+        const projectId = ProjectId.make("project:assistant-tracks-work");
+        yield* projects.create({
+          commandId: CommandId.make("command:seed-project:assistant-tracks-work"),
+          projectId,
+          title: "Work",
+          workspaceRoot: `/workspace/${projectId}`,
+        });
+        const targetThreadId = ThreadId.make("thread:assistant-tracks-target");
+        const otherThreadId = ThreadId.make("thread:assistant-tracks-other");
+        for (const threadId of [targetThreadId, otherThreadId]) {
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:seed-create:${threadId}`),
+            threadId,
+            projectId,
+            title: "Fix the flaky build",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+        }
+        const send = (
+          name: string,
+          senderThreadId: ThreadId,
+          dispatchMode: Extract<
+            OrchestrationV2Command,
+            { readonly type: "message.dispatch" }
+          >["dispatchMode"],
+        ) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`command:assistant-tracks:${name}`),
+            threadId: targetThreadId,
+            senderThreadId,
+            messageId: MessageId.make(`message:assistant-tracks:${name}`),
+            text: `Run the ${name} check.`,
+            attachments: [],
+            dispatchMode,
+          });
+        const targetRun = (name: string) =>
+          Effect.map(orchestrator.getThreadProjection(targetThreadId), (projection) =>
+            projection.runs.find(
+              (run) => run.userMessageId === MessageId.make(`message:assistant-tracks:${name}`),
+            )!,
+          );
+        const tasks = Effect.map(
+          orchestrator.getThreadProjection(assistantThreadId),
+          (projection) =>
+            projection.subagents.filter((task) => task.childThreadId === targetThreadId),
+        );
+        const finish = (run: OrchestrationV2Run, text: string, commandId: CommandId) =>
+          eventSink.write({
+            commandId,
+            events: [
+              {
+                id: EventId.make(`event:${run.id}:result`),
+                type: "message.updated",
+                threadId: targetThreadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: {
+                  id: MessageId.make(`message:${run.id}:result`),
+                  threadId: targetThreadId,
+                  runId: run.id,
+                  nodeId: null,
+                  role: "assistant",
+                  text,
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "server",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                id: EventId.make(`event:${run.id}:finished`),
+                type: "run.updated",
+                threadId: targetThreadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+              },
+            ],
+          });
+        const assistantWake = Effect.gen(function* () {
+          let wake = yield* requests.take;
+          while (wake.threadId !== assistantThreadId) wake = yield* requests.take;
+          return wake;
+        });
+
+        yield* send("first", assistantThreadId, { type: "start_immediately" });
+        const assistant = yield* orchestrator.getThreadProjection(assistantThreadId);
+        const [firstTask, ...extraTasks] = assistant.subagents.filter(
+          (task) => task.childThreadId === targetThreadId,
+        );
+        assert.isEmpty(extraTasks);
+        assert.deepInclude(firstTask, {
+          runId: assistantRunId,
+          origin: "app_owned",
+          completionWake: "always",
+          prompt: "Run the first check.",
+          title: "Fix the flaky build",
+          status: "running",
+        });
+        assert.equal(
+          assistant.turnItems.find(
+            (item) => item.type === "subagent" && item.subagentId === firstTask?.id,
+          )?.runId,
+          assistantRunId,
+        );
+        const firstRun = yield* targetRun("first");
+        assert.equal(firstRun.delegatedTaskId, firstTask?.id);
+
+        yield* send("steer", assistantThreadId, { type: "steer_active", targetRunId: firstRun.id });
+        yield* send("other", otherThreadId, { type: "queue_after_active" });
+        assert.isUndefined((yield* targetRun("other")).delegatedTaskId);
+        assert.isEmpty((yield* orchestrator.getThreadProjection(otherThreadId)).subagents);
+        assert.lengthOf(yield* tasks, 1);
+        yield* send("second", assistantThreadId, { type: "queue_after_active" });
+        const secondTask = (yield* tasks).find((task) => task.id !== firstTask?.id);
+        assert.equal(secondTask?.status, "pending");
+        const secondRun = yield* targetRun("second");
+        assert.equal(secondRun.delegatedTaskId, secondTask?.id);
+
+        const launchedThreadId = ThreadId.make("thread:assistant-tracks-launched");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:assistant-tracks:launch"),
+          threadId: launchedThreadId,
+          projectId,
+          title: "New thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          initialMessage: {
+            messageId: MessageId.make("message:assistant-tracks:launch"),
+            text: "Profile the slow tests.\nList the slowest three.",
+            attachments: [],
+            senderThreadId: assistantThreadId,
+          },
+        });
+        const launched = (yield* orchestrator.getThreadProjection(
+          assistantThreadId,
+        )).subagents.find((task) => task.childThreadId === launchedThreadId);
+        assert.equal(launched?.title, "Profile the slow tests.");
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(launchedThreadId)).runs[0]?.delegatedTaskId,
+          launched?.id,
+        );
+
+        const cancelled = yield* Effect.exit(
+          orchestrator.cancelDelegatedTask({
+            parentThreadId: assistantThreadId,
+            taskId: firstTask!.id,
+            command: {
+              type: "thread.stop",
+              commandId: CommandId.make("command:assistant-tracks:cancel"),
+              threadId: targetThreadId,
+              stopDelegatedTasks: false,
+            },
+            stopDescendants: () => Effect.void,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(cancelled));
+        assert.equal((yield* targetRun("first")).status, firstRun.status);
+
+        yield* finish(
+          firstRun,
+          "The first check passed.",
+          CommandId.make("command:assistant-tracks:first-finished"),
+        );
+        assert.equal((yield* assistantWake).delegatedCompletion?.parentRunId, assistantRunId);
+        assert.deepInclude(
+          (yield* tasks).find((task) => task.id === firstTask?.id),
+          {
+            status: "completed",
+            result: "The first check passed.",
+          },
+        );
+
+        // A run that ended while the server was down settles its task when the server starts.
+        yield* finish(
+          secondRun,
+          "The second check passed.",
+          reconcileCommandId("assistant-tracks-second-finished"),
+        );
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.deepInclude(
+          (yield* tasks).find((task) => task.id === secondTask?.id),
+          {
+            status: "completed",
+            result: "The second check passed.",
+          },
+        );
+        assert.equal((yield* assistantWake).delegatedCompletion?.parentRunId, assistantRunId);
       }),
     );
   },

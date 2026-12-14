@@ -67,6 +67,9 @@ describe("isAssistantAutoAllowedTool", () => {
     expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_thread_list", {}, workspace)).toBe(true);
     expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_project_list", {}, workspace)).toBe(true);
     expect(isAssistantAutoAllowedTool("mcp__t3-code__html_render", {}, workspace)).toBe(true);
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__assistant_task_save", {}, workspace)).toBe(
+      true,
+    );
 
     expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_project_delete", {}, workspace)).toBe(
       false,

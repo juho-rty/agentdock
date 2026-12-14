@@ -61,4 +61,17 @@ it("configures streamlined AgentDock Personal Team iOS builds without paid entit
   expect(config.ios?.infoPlist?.UIBackgroundModes).toBeUndefined();
   expect(config.updates).toBeUndefined();
   expect(config.extra?.liteBuild).toBe(true);
+  expect(config.extra?.iosTestFlightBuild).toBe(false);
+});
+
+it("marks TestFlight builds so the Wi-Fi updater and signing expiry stay off", async () => {
+  vi.resetModules();
+  vi.stubEnv("APP_VARIANT", "production");
+  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", "1");
+  vi.stubEnv("AGENTDOCK_IOS_TESTFLIGHT", "1");
+  const config = (await import("./app.config.ts")).default;
+
+  expect(config.ios?.bundleIdentifier).toBe("kr.ac.snu.jeongjuho.agentdock");
+  expect(config.extra?.iosPersonalTeamBuild).toBe(true);
+  expect(config.extra?.iosTestFlightBuild).toBe(true);
 });

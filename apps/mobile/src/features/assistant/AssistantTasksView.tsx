@@ -1,5 +1,6 @@
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
+  AssistantTask,
   EnvironmentId,
   ProviderApprovalDecision,
   RuntimeRequestId,
@@ -12,16 +13,21 @@ import {
   matchAssistantRoutinePreset,
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
-import { useGT } from "gt-react-native";
-import { Alert, Pressable, ScrollView, View } from "react-native";
+import { useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
+import { Alert, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { cn } from "../../lib/cn";
 import type { PendingApproval } from "../../lib/threadActivity";
+import { relativeTime } from "../../lib/time";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { AssistantApprovalCard } from "./AssistantApprovalCard";
 import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
+import { confirmDeleteAssistantTask } from "./AssistantTaskDetailView";
 
 export interface AssistantTaskEntry {
   readonly subagent: AssistantSubagent;
@@ -30,11 +36,21 @@ export interface AssistantTaskEntry {
   readonly needsAttention: boolean;
 }
 
-/** Duet-style Tasks & Routines hub showing approvals, background tasks, and proactive routines. */
+/** The Tasks view: to-dos, approvals, background tasks and proactive routines. */
 export function AssistantTasksView(props: {
   readonly environmentId: EnvironmentId | null;
+  readonly topInset: number;
   readonly bottomInset: number;
   readonly canOperate: boolean;
+  /** Null when the host has no Assistant tasks; the To-dos section is left out. */
+  readonly todos: {
+    readonly open: ReadonlyArray<AssistantTask>;
+    readonly done: ReadonlyArray<AssistantTask>;
+  } | null;
+  readonly remindersMessage: string | null;
+  readonly onOpenTodo: (task: AssistantTask) => void;
+  readonly onSetTodoDone: (task: AssistantTask, done: boolean) => void;
+  readonly onDeleteTodo: (task: AssistantTask, deleteReminder: boolean) => void;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
   readonly onRespondApproval: (
@@ -76,12 +92,26 @@ export function AssistantTasksView(props: {
   const hasAttention = props.pendingApprovals.length > 0 || needsYouTasks.length > 0;
 
   return (
-    <ScrollView
+    <NativeScrollView
       className="flex-1"
-      contentContainerClassName="gap-5 px-4 pt-3"
-      contentContainerStyle={{ paddingBottom: props.bottomInset + 24 }}
+      contentContainerClassName="gap-5 px-4"
+      contentContainerStyle={{
+        paddingTop: props.topInset + 12,
+        paddingBottom: props.bottomInset + 24,
+      }}
       keyboardShouldPersistTaps="handled"
     >
+      {props.todos ? (
+        <TodosSection
+          todos={props.todos}
+          remindersMessage={props.remindersMessage}
+          canOperate={props.canOperate}
+          onOpen={props.onOpenTodo}
+          onSetDone={props.onSetTodoDone}
+          onDelete={props.onDeleteTodo}
+        />
+      ) : null}
+
       {hasAttention ? (
         <Section
           title={gt("Needs your attention")}
@@ -236,7 +266,147 @@ export function AssistantTasksView(props: {
           {gt("You can also ask Assistant in chat to schedule custom briefings or reminders.")}
         </Text>
       </Section>
-    </ScrollView>
+    </NativeScrollView>
+  );
+}
+
+function TodosSection(props: {
+  readonly todos: {
+    readonly open: ReadonlyArray<AssistantTask>;
+    readonly done: ReadonlyArray<AssistantTask>;
+  };
+  readonly remindersMessage: string | null;
+  readonly canOperate: boolean;
+  readonly onOpen: (task: AssistantTask) => void;
+  readonly onSetDone: (task: AssistantTask, done: boolean) => void;
+  readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
+}) {
+  const gt = useGT();
+  const [showDone, setShowDone] = useState(false);
+  const [now] = useState(Date.now);
+  const { open, done } = props.todos;
+  const rows = (tasks: ReadonlyArray<AssistantTask>) => (
+    <View className="overflow-hidden rounded-2xl bg-grouped-card">
+      {tasks.map((task, index) => (
+        <TodoRow
+          key={task.id}
+          task={task}
+          first={index === 0}
+          now={now}
+          canOperate={props.canOperate}
+          onOpen={props.onOpen}
+          onSetDone={props.onSetDone}
+          onDelete={props.onDelete}
+        />
+      ))}
+    </View>
+  );
+  return (
+    <Section title={gt("To-dos")} count={open.length}>
+      {props.remindersMessage ? (
+        <Text className="px-1 text-xs leading-4 text-foreground-muted">
+          {props.remindersMessage}
+        </Text>
+      ) : null}
+      {open.length > 0 ? (
+        rows(open)
+      ) : (
+        <Text className="px-1 text-sm text-foreground-muted">
+          {gt("No to-dos right now. Add one below, or start one from a briefing.")}
+        </Text>
+      )}
+      {done.length > 0 ? (
+        <View className="gap-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showDone }}
+            onPress={() => setShowDone((current) => !current)}
+            className="flex-row items-center gap-1 self-start px-1 py-1 active:opacity-60"
+          >
+            <SymbolView
+              name={showDone ? "chevron.down" : "chevron.right"}
+              size={12}
+              tintColorClassName="accent-icon-muted"
+            />
+            <Text className="text-xs font-t3-medium text-foreground-muted">
+              {gt("Done · {count}", { count: done.length })}
+            </Text>
+          </Pressable>
+          {showDone ? rows(done) : null}
+        </View>
+      ) : null}
+    </Section>
+  );
+}
+
+function TodoRow(props: {
+  readonly task: AssistantTask;
+  readonly first: boolean;
+  readonly now: number;
+  readonly canOperate: boolean;
+  readonly onOpen: (task: AssistantTask) => void;
+  readonly onSetDone: (task: AssistantTask, done: boolean) => void;
+  readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
+}) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const { task } = props;
+  const done = task.status === "done";
+  const detail =
+    task.summary ??
+    (task.status === "started"
+      ? gt("Started", { $context: "task status" })
+      : gt("Suggested", { $context: "task status, proposed by the Assistant" }));
+  const when = relativeTime(task.completedAt ?? task.updatedAt, props.now, resolve);
+  const confirmDelete = () =>
+    confirmDeleteAssistantTask(gt, task, (deleteReminder) => props.onDelete(task, deleteReminder));
+  return (
+    <View
+      className={cn(
+        "flex-row items-center gap-3 px-3.5 py-3",
+        !props.first && "border-t border-border/60",
+      )}
+    >
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={done ? gt("Reopen") : gt("Mark as done")}
+        accessibilityState={{ checked: done, disabled: !props.canOperate }}
+        disabled={!props.canOperate}
+        hitSlop={8}
+        onPress={() => props.onSetDone(task, !done)}
+        className="active:opacity-60"
+      >
+        <SymbolView
+          name={done ? "checkmark.circle.fill" : "circle.dashed"}
+          size={22}
+          tintColorClassName={done ? "accent-icon-muted" : "accent-icon"}
+        />
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityHint={gt("Opens the task")}
+        accessibilityActions={
+          props.canOperate ? [{ name: "delete", label: gt("Delete task") }] : undefined
+        }
+        onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === "delete") confirmDelete();
+        }}
+        onPress={() => props.onOpen(task)}
+        onLongPress={props.canOperate ? confirmDelete : undefined}
+        className="min-w-0 flex-1 gap-0.5 active:opacity-60"
+      >
+        <Text
+          numberOfLines={1}
+          className={cn("text-base", done ? "text-foreground-muted" : "text-foreground")}
+          style={done ? { textDecorationLine: "line-through" } : undefined}
+        >
+          {task.title}
+        </Text>
+        <Text numberOfLines={1} className="text-sm text-foreground-muted">
+          {`${detail} · ${when}`}
+        </Text>
+      </Pressable>
+    </View>
   );
 }
 

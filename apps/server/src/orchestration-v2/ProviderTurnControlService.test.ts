@@ -168,7 +168,7 @@ function layerProjectionStore(
       getTimelinePage: () => Effect.die("Unused timeline read"),
       getMessageCount: () => Effect.die("unused message count"),
       getTranscriptByteFloor: () => Effect.die("unused transcript byte floor"),
-      hasPendingDelegatedCompletion: () => Effect.die("unused hasPendingDelegatedCompletion"),
+      listPendingDelegatedTaskOwners: () => Effect.die("unused listPendingDelegatedTaskOwners"),
       getSubagentCount: () => Effect.die("unused subagent count"),
       getRunCount: () => Effect.die("unused run count"),
       listAppOwnedChildThreadIds: () => Effect.die("unused listAppOwnedChildThreadIds"),
