@@ -4,8 +4,10 @@ import {
   assistantPendingMessages,
   assistantTaskCalendarMessage,
   assistantTaskStartMessage,
+  isAssistantBackgroundThread,
   latestAssistantTaskItemIds,
   parseAssistantTaskMessage,
+  selectAssistantConversationThreads,
 } from "./assistantFeed.ts";
 
 describe("assistantPendingMessages", () => {
@@ -84,5 +86,78 @@ describe("assistant task messages", () => {
       startedTitle: null,
     });
     expect(parseAssistantTaskMessage("Plain message")).toBeNull();
+  });
+});
+
+describe("selectAssistantConversationThreads", () => {
+  const makeThread = (overrides: {
+    id: string;
+    updatedAt: string;
+    createdBy?: "user" | "agent";
+    relationshipToParent?: "subagent" | "fork" | null;
+    sideChat?: boolean;
+    deletedAt?: string | null;
+    archivedAt?: string | null;
+  }) => ({
+    id: overrides.id,
+    updatedAt: overrides.updatedAt,
+    deletedAt: overrides.deletedAt ?? null,
+    archivedAt: overrides.archivedAt ?? null,
+    source: { createdBy: overrides.createdBy ?? "user" },
+    lineage: {
+      relationshipToParent: overrides.relationshipToParent ?? null,
+      ...(overrides.sideChat ? { sideChat: true } : {}),
+    },
+  });
+
+  it("keeps the user's primary conversation ahead of newer agent-created or fresh-session routine threads", () => {
+    const main = makeThread({
+      id: "main",
+      updatedAt: "2026-12-14T12:02:00.000Z",
+      createdBy: "user",
+    });
+    const mailCron = makeThread({
+      id: "mail-cron",
+      updatedAt: "2026-12-14T12:14:51.000Z",
+      createdBy: "agent",
+    });
+    const userFreshCron = makeThread({
+      id: "user-fresh-cron",
+      updatedAt: "2026-12-14T12:15:00.000Z",
+      createdBy: "user",
+    });
+    const subagent = makeThread({
+      id: "subagent",
+      updatedAt: "2026-12-14T12:16:00.000Z",
+      createdBy: "agent",
+      relationshipToParent: "subagent",
+    });
+
+    expect(
+      selectAssistantConversationThreads(
+        [mailCron, main, userFreshCron, subagent],
+        [
+          { threadId: "main", threadMode: "continue" },
+          { threadId: "mail-cron", threadMode: "fresh_session" },
+          { threadId: "user-fresh-cron", threadMode: "fresh_session" },
+        ],
+      ).map((thread) => thread.id),
+    ).toEqual(["main"]);
+    expect(isAssistantBackgroundThread(mailCron)).toBe(true);
+    expect(isAssistantBackgroundThread(main)).toBe(false);
+  });
+
+  it("falls back cleanly when only one thread or only fresh-session threads exist", () => {
+    const only = makeThread({
+      id: "only",
+      updatedAt: "2026-12-14T12:00:00.000Z",
+      createdBy: "agent",
+    });
+    expect(
+      selectAssistantConversationThreads(
+        [only],
+        [{ threadId: "only", threadMode: "fresh_session" }],
+      ).map((thread) => thread.id),
+    ).toEqual(["only"]);
   });
 });

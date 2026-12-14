@@ -16,6 +16,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -29,6 +30,7 @@ import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.t
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ApnsRegistrations from "../persistence/ApnsRegistrations.ts";
 import * as WebPushSubscriptions from "../persistence/WebPushSubscriptions.ts";
 import {
@@ -126,6 +128,9 @@ export const layer = Layer.effectDiscard(
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerMcp = yield* PeerMcpClient.PeerMcpClient;
+    const managedFoldersOption = yield* Effect.serviceOption(
+      ManagedProjectFolders.ManagedProjectFolders,
+    );
     const httpClient = yield* HttpClient.HttpClient;
     const sql = yield* SqlClient.SqlClient;
     const scope = yield* Effect.scope;
@@ -338,7 +343,22 @@ export const layer = Layer.effectDiscard(
         readLastMessage(thread.id),
       );
 
-    const observe = (environmentId: EnvironmentId, thread: AgentAwarenessThread) => {
+    const isAssistantBackgroundThread = (thread: AgentAwarenessThread): Effect.Effect<boolean> => {
+      if (thread.createdBy === "user") return Effect.succeed(false);
+      return Option.match(managedFoldersOption, {
+        onNone: () => Effect.succeed(false),
+        onSome: (folders) =>
+          folders
+            .isAssistantProject(thread.projectId)
+            .pipe(Effect.catchDefect(() => Effect.succeed(false))),
+      });
+    };
+
+    const observe = (
+      environmentId: EnvironmentId,
+      thread: AgentAwarenessThread,
+      quietCompletion: boolean,
+    ) => {
       // The phone hears about every finished turn, even one that left a build or a delegate
       // to report back later: the reply is there to read now. Each wake that follows is a
       // new run and sends its own, which replaces this one on the phone. Only a monitor's
@@ -359,6 +379,7 @@ export const layer = Layer.effectDiscard(
         thread,
         phase: state?.phase ?? null,
         snoozed: snoozedCompletion(thread, state),
+        quietCompletion,
       });
     };
 
@@ -394,7 +415,8 @@ export const layer = Layer.effectDiscard(
         yield* processSubagent(environmentId, thread);
         return;
       }
-      const observation = observe(environmentId, thread);
+      const quietCompletion = yield* isAssistantBackgroundThread(thread);
+      const observation = observe(environmentId, thread, quietCompletion);
       const decision = decideThreadAlert(remembered.get(threadId), observation);
       if (decision.notify === "completed" && observation !== null) {
         const held = heldCompletions.get(threadId);
@@ -443,7 +465,11 @@ export const layer = Layer.effectDiscard(
           if (requestId !== undefined) announcedChildRequests.set(thread.id, requestId);
           continue;
         }
-        remembered.set(thread.id, observe(environmentId, thread)?.identity ?? NOTHING_ANNOUNCED);
+        const quietCompletion = yield* isAssistantBackgroundThread(thread);
+        remembered.set(
+          thread.id,
+          observe(environmentId, thread, quietCompletion)?.identity ?? NOTHING_ANNOUNCED,
+        );
       }
     }).pipe(
       Effect.catchCause((cause) =>

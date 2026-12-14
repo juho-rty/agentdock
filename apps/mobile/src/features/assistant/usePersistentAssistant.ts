@@ -2,6 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   assistantTaskCalendarMessage,
   assistantTaskStartMessage,
+  isAssistantBackgroundThread,
+  selectAssistantConversationThreads,
 } from "@t3tools/client-runtime/assistant-feed";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -225,16 +227,24 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         assistantProjectIds.set(project.environmentId, project.id);
       }
     }
-    const latest = new Map<EnvironmentId, string>();
+    const latestPrimary = new Map<EnvironmentId, string>();
+    const latestFallback = new Map<EnvironmentId, string>();
     for (const shell of allShells) {
       if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
+      if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
+        continue;
+      }
       if (assistantProjectIds.get(shell.environmentId) !== shell.projectId) continue;
-      const previous = latest.get(shell.environmentId);
+      const target = isAssistantBackgroundThread(shell) ? latestFallback : latestPrimary;
+      const previous = target.get(shell.environmentId);
       if (!previous || shell.updatedAt.localeCompare(previous) > 0) {
-        latest.set(shell.environmentId, shell.updatedAt);
+        target.set(shell.environmentId, shell.updatedAt);
       }
     }
-    return latest;
+    for (const [envId, updatedAt] of latestFallback) {
+      if (!latestPrimary.has(envId)) latestPrimary.set(envId, updatedAt);
+    }
+    return latestPrimary;
   }, [projects, allShells]);
 
   const selectedHost = useMemo(() => {
@@ -279,18 +289,25 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     [projects, environmentId],
   );
 
+  // Scheduled tasks / proactive routines on the host computer.
+  const scheduledQuery = useEnvironmentQuery(
+    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
+  );
+  const routines = useMemo<ReadonlyArray<ScheduledTask>>(() => {
+    const all = scheduledQuery.data?.tasks ?? [];
+    if (!assistantProject) return [];
+    return all.filter((task) => task.projectId === assistantProject.id);
+  }, [scheduledQuery.data, assistantProject]);
+
   const assistantThreads = useMemo(() => {
     if (!environmentId || !assistantProject) return [];
-    return allShells
-      .filter(
-        (shell) =>
-          shell.environmentId === environmentId &&
-          shell.projectId === assistantProject.id &&
-          shell.deletedAt === null &&
-          shell.archivedAt === null,
-      )
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [allShells, environmentId, assistantProject]);
+    return selectAssistantConversationThreads(
+      allShells.filter(
+        (shell) => shell.environmentId === environmentId && shell.projectId === assistantProject.id,
+      ),
+      routines,
+    );
+  }, [allShells, environmentId, assistantProject, routines]);
 
   const activeThreadId: ThreadId | null = useMemo(
     () => assistantThreads[0]?.id ?? bootstrappedThreadId,
@@ -518,16 +535,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     pendingUserInputs.length +
     tasks.filter((entry) => entry.needsAttention).length;
   const activeTaskCount = tasks.filter((entry) => entry.isActive).length;
-
-  // Scheduled tasks / proactive routines on the host computer.
-  const scheduledQuery = useEnvironmentQuery(
-    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
-  );
-  const routines = useMemo<ReadonlyArray<ScheduledTask>>(() => {
-    const all = scheduledQuery.data?.tasks ?? [];
-    if (!assistantProject) return [];
-    return all.filter((task) => task.projectId === assistantProject.id);
-  }, [scheduledQuery.data, assistantProject]);
 
   // Servers without Assistant tasks fail this subscription; the views then leave to-dos out.
   const todosQuery = useEnvironmentQuery(

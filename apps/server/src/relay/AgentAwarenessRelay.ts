@@ -52,6 +52,7 @@ import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
 
@@ -320,10 +321,24 @@ export const waitingApprovalId = (thread: AgentAwarenessThread | null) =>
     ? thread.pendingRuntimeRequest?.id
     : undefined;
 
+function isQuietAssistantBackgroundState(
+  thread: Pick<AgentAwarenessThread, "createdBy">,
+  state: { readonly phase: string } | null,
+  isAssistantProject: boolean,
+): boolean {
+  if (!isAssistantProject || thread.createdBy === "user" || state === null) return false;
+  return (
+    state.phase !== "waiting_for_approval" &&
+    state.phase !== "waiting_for_input" &&
+    state.phase !== "failed"
+  );
+}
+
 function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly environmentId: EnvironmentId;
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
+  readonly isAssistantProject?: boolean;
   readonly pendingSubagentRequest: SubagentRequestAwareness | null;
 }): {
   readonly projectId: string | null;
@@ -360,11 +375,12 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   const childDrivesWait =
     input.pendingSubagentRequest !== null &&
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
+  const suppressed =
+    snoozedCompletion(input.thread.value, state) ||
+    isQuietAssistantBackgroundState(input.thread.value, state, input.isAssistantProject === true);
   return {
     projectId: input.thread.value.projectId,
-    state: snoozedCompletion(input.thread.value, state)
-      ? null
-      : sanitizeRelayAgentActivityState(state),
+    state: suppressed ? null : sanitizeRelayAgentActivityState(state),
     subagentWait: childDrivesWait ? input.pendingSubagentRequest : null,
     reason: "snapshot",
   };
@@ -426,6 +442,9 @@ export const make = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const managedFoldersOption = yield* Effect.serviceOption(
+    ManagedProjectFolders.ManagedProjectFolders,
+  );
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
@@ -594,10 +613,20 @@ export const make = Effect.gen(function* () {
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
+    const isAssistantProject = Option.isSome(thread)
+      ? yield* Option.match(managedFoldersOption, {
+          onNone: () => Effect.succeed(false),
+          onSome: (folders) =>
+            folders
+              .isAssistantProject(thread.value.projectId)
+              .pipe(Effect.catchDefect(() => Effect.succeed(false))),
+        })
+      : false;
     const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
+      isAssistantProject,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
@@ -665,6 +694,7 @@ export const make = Effect.gen(function* () {
               environmentId,
               thread: Option.some({ ...thread.value, settledOverride: null }),
               project,
+              isAssistantProject,
               pendingSubagentRequest: null,
             })
           : null;

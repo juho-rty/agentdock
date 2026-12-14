@@ -41,6 +41,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
@@ -172,6 +173,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly assistantProject?: boolean;
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -308,7 +310,6 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   };
   const relay = yield* AgentAwarenessRelay.make.pipe(
-    Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
@@ -329,7 +330,24 @@ const makeTestRelay = Effect.fnUntraced(function* (
       getById: () => Effect.succeedSome(project),
     }),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
-    Effect.provide(NodeCrypto.layer),
+    Effect.provide(
+      Layer.mergeAll(
+        EnvironmentKeys.layer.pipe(
+          Layer.provide(
+            Layer.merge(
+              Layer.succeed(ServerSecretStore.ServerSecretStore, secrets),
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isAssistantProject: (projectId) =>
+            Effect.succeed(options.assistantProject === true && projectId === PROJECT_ID),
+        }),
+        NodeCrypto.layer,
+      ),
+    ),
   );
   return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
 });
@@ -1204,4 +1222,39 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(publications.length, 2);
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
   }),
+);
+
+it.effect(
+  "silences routine agent-created Assistant background threads while still alerting failures",
+  () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        assistantProject: true,
+      });
+      yield* Ref.set(
+        currentShell,
+        shell({ createdBy: "agent", creationSource: "mcp", status: "running" }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [],
+      );
+
+      const failedAt = DateTime.add(yield* DateTime.now, { seconds: 1 });
+      yield* Ref.set(
+        currentShell,
+        shell({
+          createdBy: "agent",
+          creationSource: "mcp",
+          status: "failed",
+          latestRunCompletedAt: failedAt,
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase),
+        ["failed"],
+      );
+    }),
 );

@@ -1,10 +1,12 @@
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
+import { isAssistantBackgroundThread } from "@t3tools/client-runtime/assistant-feed";
 import {
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
   presentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import { assistantProjectKeys, isAssistantThread } from "@t3tools/client-runtime/state/projects";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
@@ -23,6 +25,7 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
+import { environmentProjects } from "../state/projects";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
@@ -306,11 +309,14 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
+    const assistantKeys = assistantProjectKeys(registry.get(environmentProjects.projectsAtom));
     const now = Date.now();
     for (const [prior, state] of changed) {
+      const quietBackgroundAssistant =
+        isAssistantThread(state.thread, assistantKeys) && isAssistantBackgroundThread(state.raw);
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet: state.raw.latestRunStopRequested === true,
+        quiet: state.raw.latestRunStopRequested === true || quietBackgroundAssistant,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }

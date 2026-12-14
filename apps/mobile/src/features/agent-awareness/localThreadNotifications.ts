@@ -1,8 +1,10 @@
+import { isAssistantBackgroundThread } from "@t3tools/client-runtime/assistant-feed";
 import {
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
   presentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import { assistantProjectKeys, isAssistantThread } from "@t3tools/client-runtime/state/projects";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
@@ -21,6 +23,7 @@ import { Platform } from "react-native";
 
 import { m } from "../../i18n/messages";
 import { mobilePreferencesAtom } from "../../state/preferences";
+import { environmentProjects } from "../../state/projects";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { workspaceConnections } from "../../state/workspace";
@@ -199,11 +202,14 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
+    const assistantKeys = assistantProjectKeys(registry.get(environmentProjects.projectsAtom));
     const now = Date.now();
     for (const [prior, state] of changed) {
+      const quietBackgroundAssistant =
+        isAssistantThread(state.thread, assistantKeys) && isAssistantBackgroundThread(state.raw);
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet: state.raw.latestRunStopRequested === true,
+        quiet: state.raw.latestRunStopRequested === true || quietBackgroundAssistant,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }

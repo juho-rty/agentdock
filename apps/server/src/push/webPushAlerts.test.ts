@@ -94,6 +94,30 @@ describe("observeThreadAlert", () => {
     expect(
       observeThreadAlert({ thread: thread(), phase: "completed", snoozed: true })?.silent,
     ).toBe(true);
+    expect(
+      observeThreadAlert({
+        thread: thread({ status: "completed" }),
+        phase: "completed",
+        snoozed: false,
+        quietCompletion: true,
+      })?.silent,
+    ).toBe(true);
+    expect(
+      observeThreadAlert({
+        thread: thread({ status: "failed" }),
+        phase: "failed",
+        snoozed: false,
+        quietCompletion: true,
+      })?.silent,
+    ).toBe(false);
+    expect(
+      observeThreadAlert({
+        thread: thread({ pendingRuntimeRequest: approval("req-2") }),
+        phase: "waiting_for_approval",
+        snoozed: false,
+        quietCompletion: true,
+      })?.silent,
+    ).toBe(false);
   });
 
   it("remembers a hidden finished run without announcing it", () => {

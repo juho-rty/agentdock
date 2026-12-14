@@ -1,3 +1,4 @@
+import { isAssistantBackgroundThread } from "@t3tools/client-runtime/assistant-feed";
 import type { OrchestrationV2RunStatus } from "@t3tools/contracts";
 
 import { useProjects, useQuietThreadShells } from "../../state/entities";
@@ -44,7 +45,10 @@ export function useAssistantSidebarSummary(): {
     if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
       attentionCount += 1;
     }
-    if (isActiveStatus(shell.source.activityRunStatus) || isActiveStatus(shell.source.status)) {
+    if (
+      !isAssistantBackgroundThread(shell) &&
+      (isActiveStatus(shell.source.activityRunStatus) || isActiveStatus(shell.source.status))
+    ) {
       activeCount += 1;
     }
   }

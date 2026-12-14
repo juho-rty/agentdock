@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   assistantPendingMessages,
   assistantTaskCalendarMessage,
+  selectAssistantConversationThreads,
 } from "@t3tools/client-runtime/assistant-feed";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -239,19 +240,25 @@ export function useWebPersistentAssistant() {
       ) ?? null)
     : null;
 
+  // Proactive routines (ScheduledTaskService) scoped to the Assistant project.
+  const scheduledQuery = useEnvironmentQuery(
+    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
+    messages,
+  );
+  const routines: ReadonlyArray<ScheduledTask> = !assistantProject
+    ? []
+    : (scheduledQuery.data?.tasks ?? []).filter((task) => task.projectId === assistantProject.id);
+
   const assistantThreads =
     !environmentId || !assistantProject
       ? []
-      : allShells
-          .filter(
+      : selectAssistantConversationThreads(
+          allShells.filter(
             (shell) =>
-              shell.environmentId === environmentId &&
-              shell.projectId === assistantProject.id &&
-              shell.deletedAt === null &&
-              shell.archivedAt === null &&
-              shell.lineage.relationshipToParent !== "subagent",
-          )
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+              shell.environmentId === environmentId && shell.projectId === assistantProject.id,
+          ),
+          routines,
+        );
 
   const activeThreadId: ThreadId | null = assistantThreads[0]?.id ?? bootstrappedThreadId;
 
@@ -446,15 +453,6 @@ export function useWebPersistentAssistant() {
     pendingUserInputs.length +
     tasks.filter((entry) => entry.needsAttention).length;
   const activeTaskCount = tasks.filter((entry) => entry.isActive).length;
-
-  // Proactive routines (ScheduledTaskService) scoped to the Assistant project.
-  const scheduledQuery = useEnvironmentQuery(
-    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
-    messages,
-  );
-  const routines: ReadonlyArray<ScheduledTask> = !assistantProject
-    ? []
-    : (scheduledQuery.data?.tasks ?? []).filter((task) => task.projectId === assistantProject.id);
 
   // Servers without Assistant tasks fail this subscription; the views then leave tasks out.
   const assistantTasksQuery = useEnvironmentQuery(

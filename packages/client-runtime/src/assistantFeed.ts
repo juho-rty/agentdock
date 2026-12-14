@@ -103,3 +103,74 @@ export function parseAssistantTaskMessage(text: string): {
   const start = START_LINE.exec(body);
   return { taskId: marker[1]!, body, startedTitle: start ? start[1]! : null };
 }
+
+export interface AssistantConversationThreadCandidate {
+  readonly id: string;
+  readonly createdBy?: string | undefined;
+  readonly source?: { readonly createdBy?: string | undefined } | undefined;
+  readonly updatedAt: string;
+  readonly deletedAt: unknown;
+  readonly archivedAt: unknown;
+  readonly lineage: {
+    readonly relationshipToParent: string | null;
+    readonly sideChat?: boolean | undefined;
+  };
+}
+
+export interface AssistantScheduledRoutineBinding {
+  readonly threadId: string | null;
+  readonly threadMode?: "new_thread" | "continue" | "fresh_session" | undefined;
+}
+
+/**
+ * True for threads inside the Assistant project created by an agent/automation rather than
+ * by the user (e.g. a dedicated background mail-triage cron thread).
+ */
+export function isAssistantBackgroundThread(thread: {
+  readonly createdBy?: string | undefined;
+  readonly source?: { readonly createdBy?: string | undefined } | undefined;
+}): boolean {
+  const createdBy = thread.createdBy ?? thread.source?.createdBy;
+  return createdBy !== undefined && createdBy !== "user";
+}
+
+/**
+ * Picks eligible Assistant conversation threads, newest first, preferring the user's primary
+ * conversation over background scheduled-task worker threads (agent-created or bound to
+ * `fresh_session` routines) so periodic background jobs never hijack the Assistant view.
+ */
+export function selectAssistantConversationThreads<T extends AssistantConversationThreadCandidate>(
+  threads: ReadonlyArray<T>,
+  routines: ReadonlyArray<AssistantScheduledRoutineBinding> = [],
+): ReadonlyArray<T> {
+  const eligible = threads
+    .filter(
+      (thread) =>
+        thread.deletedAt === null &&
+        thread.archivedAt === null &&
+        thread.lineage.relationshipToParent !== "subagent" &&
+        thread.lineage.sideChat !== true,
+    )
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (eligible.length <= 1) return eligible;
+
+  const freshSessionThreadIds = new Set<string>();
+  for (const routine of routines) {
+    if (routine.threadId !== null && routine.threadMode === "fresh_session") {
+      freshSessionThreadIds.add(routine.threadId);
+    }
+  }
+
+  const primaryUser = eligible.filter(
+    (thread) => !isAssistantBackgroundThread(thread) && !freshSessionThreadIds.has(thread.id),
+  );
+  if (primaryUser.length > 0) return primaryUser;
+
+  const userThreads = eligible.filter((thread) => !isAssistantBackgroundThread(thread));
+  if (userThreads.length > 0) return userThreads;
+
+  const nonFresh = eligible.filter((thread) => !freshSessionThreadIds.has(thread.id));
+  if (nonFresh.length > 0) return nonFresh;
+
+  return eligible;
+}

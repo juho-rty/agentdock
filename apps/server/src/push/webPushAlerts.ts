@@ -47,6 +47,8 @@ export function observeThreadAlert(input: {
   readonly thread: WebPushAlertThread;
   readonly phase: AgentAwarenessPhase | null;
   readonly snoozed: boolean;
+  /** Suppresses routine completion pushes (e.g. background Assistant routines) without silencing failures or waits. */
+  readonly quietCompletion?: boolean;
 }): WebPushAlertObservation | null {
   const { thread } = input;
   const archived = thread.archivedAt != null;
@@ -62,7 +64,7 @@ export function observeThreadAlert(input: {
     return {
       kind,
       identity: `${kind}:${thread.latestRunId}`,
-      silent: archived || input.snoozed,
+      silent: archived || input.snoozed || (kind === "completed" && input.quietCompletion === true),
     };
   }
   // The projection hides stopped and settled runs. Remember them so that unsettling or
