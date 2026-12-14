@@ -1,6 +1,7 @@
 import type { AssistantTaskCreateInput } from "@t3tools/contracts";
 import {
   buildAssistantTaskDraftFromMessage,
+  summarizeAssistantTaskText,
   type AssistantTaskDraftCandidate,
 } from "@t3tools/shared/assistantTaskDraft";
 import { useGT } from "gt-react-native";
@@ -20,6 +21,8 @@ export type AssistantAddTaskSource =
       readonly kind: "message";
       readonly messageId: string;
       readonly text: string;
+      /** Specific job picked from the message, or null to start blank for that message. */
+      readonly candidate?: AssistantTaskDraftCandidate | null;
       readonly nonce: number;
     };
 
@@ -65,11 +68,18 @@ function AssistantAddTaskSheetBody(props: {
   const { themeVariables } = useAppearancePreferences();
   const placeholderColor = themeVariables["--color-foreground-muted"] ?? "#8e8e93";
 
+  const explicitCandidate = props.source.kind === "message" ? props.source.candidate : undefined;
   const parsed =
-    props.source.kind === "message" ? buildAssistantTaskDraftFromMessage(props.source.text) : null;
+    props.source.kind === "message" && explicitCandidate === undefined
+      ? buildAssistantTaskDraftFromMessage(props.source.text)
+      : null;
   const candidates = parsed?.candidates ?? [];
-  const initialDraft: AssistantTaskDraftCandidate = candidates[0] ??
-    parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] };
+  const initialDraft: AssistantTaskDraftCandidate =
+    explicitCandidate === null
+      ? { title: "", summary: "", description: "", steps: [] }
+      : (explicitCandidate ??
+        candidates[0] ??
+        parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] });
 
   const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(
     candidates.length > 0 ? 0 : -1,
@@ -99,7 +109,8 @@ function AssistantAddTaskSheetBody(props: {
     const cleanTitle = title.trim();
     if (!cleanTitle || props.busy) return;
     const cleanDescription = description.trim();
-    const cleanSummary = summary.trim();
+    const cleanSummary =
+      summary.trim() || (cleanDescription ? summarizeAssistantTaskText(cleanDescription) : "");
     const pendingStep = newStep.trim();
     const finalSteps = [...steps, ...(pendingStep ? [pendingStep] : [])]
       .map((text) => text.trim())
@@ -127,7 +138,7 @@ function AssistantAddTaskSheetBody(props: {
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-4 px-5 pt-4 pb-6"
       >
-        {candidates.length > 0 && parsed ? (
+        {candidates.length > 0 ? (
           <View className="gap-2">
             <Text className="text-xs font-t3-semibold tracking-wide text-foreground-muted uppercase">
               {gt("Items from this message")}
@@ -161,28 +172,6 @@ function AssistantAddTaskSheetBody(props: {
                   </Pressable>
                 );
               })}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ selected: selectedCandidateIndex === -1 }}
-                onPress={() => applyDraft(parsed.defaultDraft, -1)}
-                className={cn(
-                  "rounded-full border px-3 py-1.5 active:opacity-70",
-                  selectedCandidateIndex === -1
-                    ? "border-prominent-action bg-prominent-action"
-                    : "border-border bg-grouped-card",
-                )}
-              >
-                <Text
-                  className={cn(
-                    "text-xs font-t3-medium",
-                    selectedCandidateIndex === -1
-                      ? "text-prominent-action-foreground"
-                      : "text-foreground",
-                  )}
-                >
-                  {gt("Whole message")}
-                </Text>
-              </Pressable>
             </View>
           </View>
         ) : null}

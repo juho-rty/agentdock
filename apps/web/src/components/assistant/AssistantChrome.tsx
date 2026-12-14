@@ -4,7 +4,13 @@ import type {
 } from "@t3tools/shared/assistantBriefing";
 import { assistantDayPeriod } from "@t3tools/shared/assistantBriefing";
 import { useGT } from "gt-react";
-import { CircleCheckIcon, LayoutGridIcon, MessageCircleIcon, PlusIcon } from "lucide-react";
+import {
+  CircleCheckIcon,
+  LayoutGridIcon,
+  ListChecksIcon,
+  MessageCircleIcon,
+  PlusIcon,
+} from "lucide-react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
@@ -70,13 +76,14 @@ function PillIconButton({
   );
 }
 
-/** Floats over the conversation: monochrome avatar centered, Tasks and Add task on the right. */
+/** Floats over the conversation: view toggle left, monochrome avatar centered, Tasks and Add task on the right. */
 export function AssistantTopBar(props: {
   readonly working: boolean;
   readonly attention: boolean;
   readonly tasksActive: boolean;
   readonly tasksBadge: number;
   readonly ready: boolean;
+  readonly onToggleView: () => void;
   readonly onAvatarPress: () => void;
   readonly onTasksPress: () => void;
   readonly onAddTask: () => void;
@@ -84,7 +91,17 @@ export function AssistantTopBar(props: {
   const gt = useGT();
   return (
     <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3">
-      <div />
+      <div className="flex justify-start">
+        <Button
+          variant="glass"
+          size="icon-xl"
+          aria-label={props.tasksActive ? gt("Show chat") : gt("Show tasks")}
+          disabled={!props.ready}
+          onClick={props.onToggleView}
+        >
+          {props.tasksActive ? <ListChecksIcon /> : <MessageCircleIcon />}
+        </Button>
+      </div>
       <Button
         variant="glass"
         size="icon-xl"

@@ -36,37 +36,6 @@ function ComposerGlass(props: { readonly radius: number }) {
   );
 }
 
-/** The round button left of the composer: shows which view is open and switches to the other. */
-export function AssistantViewToggle(props: {
-  readonly view: "chat" | "tasks";
-  readonly disabled: boolean;
-  readonly onPress: () => void;
-}) {
-  const gt = useGT();
-  const { usesLargeControls } = useComposerChrome();
-  const size = usesLargeControls ? 62 : 48;
-  return (
-    <View className={COMPOSER_SHADOW} style={{ borderRadius: size / 2 }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={props.view === "chat" ? gt("Show tasks") : gt("Show chat")}
-        accessibilityState={{ disabled: props.disabled }}
-        disabled={props.disabled}
-        onPress={props.onPress}
-        className="items-center justify-center overflow-hidden active:opacity-70"
-        style={{ width: size, height: size, borderRadius: size / 2 }}
-      >
-        <ComposerGlass radius={size / 2} />
-        <SymbolView
-          name={props.view === "chat" ? "bubble.left" : "checklist"}
-          size={usesLargeControls ? 22 : 20}
-          tintColorClassName="accent-icon"
-        />
-      </Pressable>
-    </View>
-  );
-}
-
 /** Dictation into the field; tapping again stops it. */
 export function AssistantMicButton(props: {
   readonly dictating: boolean;

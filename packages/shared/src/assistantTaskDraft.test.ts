@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildAssistantTaskDraftFromMessage,
   extractAssistantTaskCandidates,
+  parseAssistantTaskInputsFromText,
+  planAssistantMessageTaskActions,
 } from "./assistantTaskDraft.ts";
 
 describe("assistantTaskDraft", () => {
@@ -38,7 +40,51 @@ describe("assistantTaskDraft", () => {
     expect(draft.defaultDraft.title).toBe("지금은 18시 38분이에요.");
   });
 
-  it("extracts numbered steps from a single-topic recommendation message", () => {
+  it("extracts distinct jobs from non-bold Title: detail, checkbox, and heading-broken replies", () => {
+    const plainColon = [
+      "오늘 챙기면 좋은 3가지입니다.",
+      "1. ECoG 파이프라인 검토: 이상치 채널을 확인하고 그래프를 저장해요.",
+      "   - 이상치 채널 목록 정리",
+      "2. 세미나 슬라이드 수정: 3장 비교 표 수치를 최신 값으로 업데이트해요.",
+      "3. 백업 디스크 정리: 오래된 빌드 아카이브를 삭제해요.",
+    ].join("\n");
+
+    const colonCandidates = extractAssistantTaskCandidates(plainColon);
+    expect(colonCandidates.map((item) => item.title)).toEqual([
+      "ECoG 파이프라인 검토",
+      "세미나 슬라이드 수정",
+      "백업 디스크 정리",
+    ]);
+    expect(colonCandidates[0]!.steps).toEqual(["이상치 채널 목록 정리"]);
+
+    const checkboxes = [
+      "- [ ] Reply to Prof. Lee",
+      "- [ ] Verify TestFlight build",
+      "- [ ] Clean LAB_SSD archives",
+    ].join("\n");
+    expect(extractAssistantTaskCandidates(checkboxes).map((item) => item.title)).toEqual([
+      "Reply to Prof. Lee",
+      "Verify TestFlight build",
+      "Clean LAB_SSD archives",
+    ]);
+
+    const headings = [
+      "### 1. Review ECoG pipeline",
+      "Check outlier channels in the latest preprocessing log.",
+      "- Export tomorrow's meeting plots",
+      "",
+      "### 2. Update seminar slides",
+      "Refresh table 3 numbers and export PDF.",
+    ].join("\n");
+    const headingCandidates = extractAssistantTaskCandidates(headings);
+    expect(headingCandidates.map((item) => item.title)).toEqual([
+      "Review ECoG pipeline",
+      "Update seminar slides",
+    ]);
+    expect(headingCandidates[0]!.steps).toEqual(["Export tomorrow's meeting plots"]);
+  });
+
+  it("keeps plain sequential steps under one topic as a single task", () => {
     const message = [
       "좋은 선택이에요. 황산 처리를 하면 전도도가 크게 올라가요.",
       "",
@@ -72,5 +118,97 @@ describe("assistantTaskDraft", () => {
     const draft = buildAssistantTaskDraftFromMessage(message);
     expect(draft.defaultDraft.title).toBe("Morning check done.");
     expect(draft.defaultDraft.description).toBe("Morning check done.");
+  });
+
+  it("plans per-job add chips and replaces saved ones in place without duplicating", () => {
+    const message = [
+      "1. **ECoG 파이프라인 실험 결과 검토**: 전처리 로그에서 이상치 채널 확인",
+      "2. **연세대 세미나 슬라이드 최종 수정**: 3장 표 수치 업데이트",
+      "3. **맥미니 백업 디스크 여유 공간 정리**: 오래된 아카이브 정리",
+    ].join("\n");
+
+    const plan = planAssistantMessageTaskActions({
+      messageId: "msg-1",
+      text: message,
+      savedTasks: [
+        {
+          id: "task-1",
+          title: "ECoG 파이프라인 실험 결과 검토",
+          status: "suggested",
+          sourceMessageId: "msg-1",
+        },
+        {
+          id: "task-2",
+          title: "맥미니 백업 디스크 여유 공간 정리",
+          status: "started",
+        },
+        {
+          id: "task-dismissed",
+          title: "연세대 세미나 슬라이드 최종 수정",
+          status: "dismissed",
+          sourceMessageId: "msg-1",
+        },
+        {
+          id: "task-custom",
+          title: "추가로 메모한 할 일",
+          status: "done",
+          sourceMessageId: "msg-1",
+        },
+      ],
+    });
+
+    expect(plan.mode).toBe("per-candidate");
+    if (plan.mode !== "per-candidate") return;
+    expect(
+      plan.slots.map((slot) =>
+        slot.kind === "saved" ? `saved:${slot.task.id}` : `add:${slot.candidate.title}`,
+      ),
+    ).toEqual([
+      "saved:task-1",
+      "add:연세대 세미나 슬라이드 최종 수정",
+      "saved:task-2",
+      "saved:task-custom",
+    ]);
+    expect(plan.unaddedCandidates.map((item) => item.title)).toEqual([
+      "연세대 세미나 슬라이드 최종 수정",
+    ]);
+  });
+
+  it("splits multi-item quick-add text into separate tasks while keeping title+steps as one task", () => {
+    const bulletJobs = parseAssistantTaskInputsFromText(
+      [
+        "- ECoG 결과 검토",
+        "  - 이상치 채널 확인",
+        "  - 그래프 저장",
+        "- 연세대 세미나 슬라이드 수정",
+        "- 맥미니 백업 디스크 정리",
+      ].join("\n"),
+    );
+    expect(bulletJobs.map((item) => item.title)).toEqual([
+      "ECoG 결과 검토",
+      "연세대 세미나 슬라이드 수정",
+      "맥미니 백업 디스크 정리",
+    ]);
+    expect(bulletJobs[0]!.steps).toEqual(["이상치 채널 확인", "그래프 저장"]);
+    expect(bulletJobs[1]!.steps).toEqual([]);
+
+    const singleWithSteps = parseAssistantTaskInputsFromText(
+      ["연세대 세미나 슬라이드 수정", "- 3장 비교 표 업데이트", "- PDF 내보내기"].join("\n"),
+    );
+    expect(singleWithSteps).toHaveLength(1);
+    expect(singleWithSteps[0]).toMatchObject({
+      title: "연세대 세미나 슬라이드 수정",
+      steps: ["3장 비교 표 업데이트", "PDF 내보내기"],
+    });
+
+    const singleLine = parseAssistantTaskInputsFromText("Call dentist tomorrow");
+    expect(singleLine).toEqual([
+      {
+        title: "Call dentist tomorrow",
+        summary: "",
+        description: "",
+        steps: [],
+      },
+    ]);
   });
 });

@@ -318,20 +318,6 @@ export function buildAssistantFeedRows(input: {
   return visibleRows;
 }
 
-/** Groups user-created tasks by the Assistant message id they were saved from. */
-export function assistantTasksBySourceMessage(
-  tasks: ReadonlyArray<AssistantTask>,
-): ReadonlyMap<string, ReadonlyArray<AssistantTask>> {
-  const byMessage = new Map<string, Array<AssistantTask>>();
-  for (const task of tasks) {
-    if (!task.sourceMessageId || task.status === "dismissed") continue;
-    const list = byMessage.get(task.sourceMessageId);
-    if (list) list.push(task);
-    else byMessage.set(task.sourceMessageId, [task]);
-  }
-  return byMessage;
-}
-
 export interface AssistantBriefingAt {
   readonly briefing: AssistantBriefing;
   readonly at: number | null;

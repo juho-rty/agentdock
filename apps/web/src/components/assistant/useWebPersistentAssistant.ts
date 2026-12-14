@@ -41,6 +41,7 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { isAssistantOpus, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
+import { parseAssistantTaskInputsFromText } from "@t3tools/shared/assistantTaskDraft";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -742,27 +743,34 @@ export function useWebPersistentAssistant() {
     return true;
   }
 
-  /** The Tasks view composer: saves what was typed right into To-dos and Reminders. */
-  async function addTaskFromText(rawText: string): Promise<boolean> {
-    if (!environmentId) return false;
+  /** The Tasks view composer: saves each job entered right into To-dos and Reminders. */
+  async function addTasksFromText(rawText: string): Promise<ReadonlyArray<AssistantTask>> {
+    if (!environmentId) return [];
     const text = rawText.trim();
-    if (!text) return false;
-    const firstLine = (text.split("\n")[0] ?? text).trim();
-    const title = firstLine.slice(0, 200);
-    const description = (
-      firstLine.length > title.length ? text : text.slice(firstLine.length)
-    ).trim();
+    if (!text) return [];
+    const drafts = parseAssistantTaskInputsFromText(text);
+    if (drafts.length === 0) return [];
     setError(null);
     setDraftText("");
-    const created = await createTask({
-      title,
-      ...(description ? { description } : {}),
-    });
-    if (!created) {
-      setDraftText((current) => (current.trim() ? `${text}\n\n${current}` : text));
-      return false;
+    const created: Array<AssistantTask> = [];
+    for (const draft of drafts) {
+      const task = await createTask({
+        title: draft.title,
+        ...(draft.summary ? { summary: draft.summary } : {}),
+        ...(draft.description ? { description: draft.description } : {}),
+        ...(draft.steps.length > 0 ? { steps: draft.steps.map((step) => ({ text: step })) } : {}),
+      });
+      if (!task) break;
+      created.push(task);
     }
-    return true;
+    if (created.length < drafts.length) {
+      const remaining = drafts
+        .slice(created.length)
+        .map((draft) => (drafts.length > 1 ? `- ${draft.title}` : text))
+        .join("\n");
+      setDraftText((current) => (current.trim() ? `${remaining}\n\n${current}` : remaining));
+    }
+    return created;
   }
 
   async function respondToApproval(
@@ -954,7 +962,7 @@ export function useWebPersistentAssistant() {
     toggleTaskStep,
     addStepToCalendar,
     deleteTask,
-    addTaskFromText,
+    addTasksFromText,
     draftText,
     setDraftText,
     error,

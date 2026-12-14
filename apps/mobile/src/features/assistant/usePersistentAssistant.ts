@@ -39,6 +39,7 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { latestAssistantBriefing } from "@t3tools/shared/assistantBriefing";
+import { parseAssistantTaskInputsFromText } from "@t3tools/shared/assistantTaskDraft";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -865,26 +866,36 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     }
   }
 
-  /** The Tasks view composer: saves what was typed right into To-dos and Reminders. */
+  /** The Tasks view composer: saves each job entered right into To-dos and Reminders. */
   async function addTaskFromComposer(): Promise<MessageId | null> {
     if (!environmentId) return null;
     const text = extractDraftText(getComposerDraftSnapshot(draftKey));
     if (!text) return null;
-    const firstLine = (text.split("\n", 1)[0] ?? text).trim();
-    const title = firstLine.slice(0, 200);
-    const description = text.slice(title.length).trim();
+    const drafts = parseAssistantTaskInputsFromText(text);
+    if (drafts.length === 0) return null;
     setError(null);
     setComposerDraftText(draftKey, "");
-    const created = await createTask({
-      title,
-      ...(description ? { description } : {}),
-    });
-    if (!created) {
-      const current = getComposerDraftSnapshot(draftKey).text.trim();
-      setComposerDraftText(draftKey, current ? `${text}\n\n${current}` : text);
-      return null;
+    const created: Array<AssistantTask> = [];
+    for (const draft of drafts) {
+      const task = await createTask({
+        title: draft.title,
+        ...(draft.summary ? { summary: draft.summary } : {}),
+        ...(draft.description ? { description: draft.description } : {}),
+        ...(draft.steps.length > 0 ? { steps: draft.steps.map((step) => ({ text: step })) } : {}),
+      });
+      if (!task) break;
+      created.push(task);
     }
-    return MessageId.make(created.id);
+    if (created.length < drafts.length) {
+      const remaining = drafts
+        .slice(created.length)
+        .map((draft) => (drafts.length > 1 ? `- ${draft.title}` : text))
+        .join("\n");
+      const current = getComposerDraftSnapshot(draftKey).text.trim();
+      setComposerDraftText(draftKey, current ? `${remaining}\n\n${current}` : remaining);
+    }
+    const last = created.at(-1);
+    return last ? MessageId.make(last.id) : null;
   }
 
   async function resumeQueue() {

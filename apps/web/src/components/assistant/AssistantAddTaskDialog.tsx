@@ -1,6 +1,7 @@
 import type { AssistantTaskCreateInput } from "@t3tools/contracts";
 import {
   buildAssistantTaskDraftFromMessage,
+  summarizeAssistantTaskText,
   type AssistantTaskDraftCandidate,
 } from "@t3tools/shared/assistantTaskDraft";
 import { useGT } from "gt-react";
@@ -28,6 +29,8 @@ export type AssistantAddTaskSource =
       readonly kind: "message";
       readonly messageId: string;
       readonly text: string;
+      /** Specific job picked from the message, or null to start blank for that message. */
+      readonly candidate?: AssistantTaskDraftCandidate | null;
       readonly nonce: number;
     };
 
@@ -74,11 +77,18 @@ function AssistantAddTaskForm(props: {
   const notesId = useId();
   const stepInputId = useId();
 
+  const explicitCandidate = props.source.kind === "message" ? props.source.candidate : undefined;
   const parsed =
-    props.source.kind === "message" ? buildAssistantTaskDraftFromMessage(props.source.text) : null;
+    props.source.kind === "message" && explicitCandidate === undefined
+      ? buildAssistantTaskDraftFromMessage(props.source.text)
+      : null;
   const candidates = parsed?.candidates ?? [];
-  const initialDraft: AssistantTaskDraftCandidate = candidates[0] ??
-    parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] };
+  const initialDraft: AssistantTaskDraftCandidate =
+    explicitCandidate === null
+      ? { title: "", summary: "", description: "", steps: [] }
+      : (explicitCandidate ??
+        candidates[0] ??
+        parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] });
 
   const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(
     candidates.length > 0 ? 0 : -1,
@@ -108,7 +118,8 @@ function AssistantAddTaskForm(props: {
     const cleanTitle = title.trim();
     if (!cleanTitle || props.busy) return;
     const cleanDescription = description.trim();
-    const cleanSummary = summary.trim();
+    const cleanSummary =
+      summary.trim() || (cleanDescription ? summarizeAssistantTaskText(cleanDescription) : "");
     const pendingStep = newStep.trim();
     const finalSteps = [...steps, ...(pendingStep ? [pendingStep] : [])]
       .map((text) => text.trim())
@@ -141,7 +152,7 @@ function AssistantAddTaskForm(props: {
       </DialogHeader>
 
       <DialogPanel>
-        {candidates.length > 0 && parsed ? (
+        {candidates.length > 0 ? (
           <div className="space-y-1.5">
             <p className="text-xs font-medium text-muted-foreground">
               {gt("Items from this message")}
@@ -163,18 +174,6 @@ function AssistantAddTaskForm(props: {
                   {candidate.title}
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() => applyDraft(parsed.defaultDraft, -1)}
-                className={cn(
-                  "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                  selectedCandidateIndex === -1
-                    ? "border-foreground bg-foreground text-background"
-                    : "border-border bg-muted/40 text-foreground hover:bg-accent",
-                )}
-              >
-                {gt("Whole message")}
-              </button>
             </div>
           </div>
         ) : null}

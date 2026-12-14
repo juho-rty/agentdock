@@ -398,7 +398,13 @@ function TodoRow(props: {
     (task.status === "started"
       ? gt("Started", { $context: "task status" })
       : gt("Suggested", { $context: "task status, proposed by the Assistant" }));
+  const doneSteps = task.steps.filter((step) => step.done).length;
+  const stepLabel =
+    task.steps.length > 0
+      ? gt("{done}/{total} steps", { done: doneSteps, total: task.steps.length })
+      : null;
   const when = relativeTime(task.completedAt ?? task.updatedAt, props.now, resolve);
+  const meta = [detail, stepLabel, when].filter(Boolean).join(" · ");
   const confirmDelete = () =>
     confirmDeleteAssistantTask(gt, task, (deleteReminder) => props.onDelete(task, deleteReminder));
   return (
@@ -444,7 +450,7 @@ function TodoRow(props: {
           {task.title}
         </Text>
         <Text numberOfLines={1} className="text-sm text-foreground-muted">
-          {`${detail} · ${when}`}
+          {meta}
         </Text>
       </Pressable>
     </View>

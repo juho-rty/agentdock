@@ -10,6 +10,10 @@ import type {
   UploadChatAttachment,
 } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
+import {
+  planAssistantMessageTaskActions,
+  type AssistantTaskDraftCandidate,
+} from "@t3tools/shared/assistantTaskDraft";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -20,6 +24,7 @@ import {
   ImageIcon,
   ListPlusIcon,
   PlayIcon,
+  PlusIcon,
   Redo2Icon,
   SunIcon,
   XIcon,
@@ -59,7 +64,6 @@ import {
   assistantFeedBriefings,
   assistantSuggestionSearch,
   assistantTaskDetailFromTask,
-  assistantTasksBySourceMessage,
   buildAssistantFeedRows,
   resolveAssistantTaskDetail,
   type AssistantFeedRow,
@@ -278,7 +282,6 @@ export function AssistantPage() {
 
   const savedTasks = assistant.assistantTasks ?? [];
   const savedTaskById = new Map(savedTasks.map((task) => [task.id, task] as const));
-  const tasksBySourceMessage = assistantTasksBySourceMessage(savedTasks);
   const doneTaskIds = new Set(
     savedTasks.filter((task) => task.status === "done").map((task) => task.id),
   );
@@ -307,11 +310,16 @@ export function AssistantPage() {
   const openManualAddTask = () => {
     setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
   };
-  const openMessageAddTask = (messageId: string, text: string) => {
+  const openMessageAddTask = (
+    messageId: string,
+    text: string,
+    candidate?: AssistantTaskDraftCandidate | null,
+  ) => {
     setAddTaskSource((current) => ({
       kind: "message",
       messageId,
       text,
+      ...(candidate !== undefined ? { candidate } : {}),
       nonce: (current?.nonce ?? 0) + 1,
     }));
   };
@@ -409,7 +417,16 @@ export function AssistantPage() {
     text: string,
     attachments: ReadonlyArray<UploadChatAttachment>,
   ): Promise<boolean> => {
-    if (assistant.view === "tasks" && tasksAvailable) return assistant.addTaskFromText(text);
+    if (assistant.view === "tasks" && tasksAvailable) {
+      const created = await assistant.addTasksFromText(text);
+      if (created.length > 1) {
+        toastManager.add({
+          type: "success",
+          title: gt("Added {count} tasks", { count: created.length }),
+        });
+      }
+      return created.length > 0;
+    }
     assistant.setView("chat");
     stickToBottom();
     const threadId = await assistant.sendText(text, { clearDraft: true, reply: true, attachments });
@@ -494,9 +511,40 @@ export function AssistantPage() {
           </div>
         );
       case "assistant": {
-        const linkedTasks = tasksBySourceMessage.get(row.id) ?? [];
         const canAddTask =
           tasksAvailable && !row.streaming && row.briefing === null && row.text.length > 0;
+        const taskPlan =
+          canAddTask ||
+          savedTasks.some((task) => task.sourceMessageId === row.id && task.status !== "dismissed")
+            ? planAssistantMessageTaskActions({
+                messageId: row.id,
+                text: row.text,
+                savedTasks,
+              })
+            : null;
+        const showTaskBar =
+          taskPlan !== null &&
+          (canAddTask ||
+            (taskPlan.mode === "per-candidate"
+              ? taskPlan.slots.some((slot) => slot.kind === "saved")
+              : taskPlan.linkedTasks.length > 0));
+        const renderLinkedChip = (linked: AssistantTask) => {
+          const done = linked.status === "done";
+          return (
+            <button
+              key={linked.id}
+              type="button"
+              onClick={() => openDetail({ task: linked.id })}
+              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-foreground transition-colors outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <AssistantCheckCircle done={done} className="size-3.5" />
+              <span className={cn("truncate", done && "text-muted-foreground line-through")}>
+                {linked.title}
+              </span>
+              <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          );
+        };
         // Each message is its own card, so consecutive messages never read as one.
         return (
           <div key={row.id} className="flex min-w-0 flex-col gap-3">
@@ -511,42 +559,62 @@ export function AssistantPage() {
                     isStreaming={row.streaming}
                   />
                 </CompactMediaFallbackContext>
-                {canAddTask || linkedTasks.length > 0 ? (
+                {showTaskBar && taskPlan ? (
                   <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
-                    {linkedTasks.map((linked) => {
-                      const done = linked.status === "done";
-                      return (
-                        <button
-                          key={linked.id}
-                          type="button"
-                          onClick={() => openDetail({ task: linked.id })}
-                          className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-foreground transition-colors outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                        >
-                          <AssistantCheckCircle done={done} className="size-3.5" />
-                          <span
-                            className={cn("truncate", done && "text-muted-foreground line-through")}
+                    {taskPlan.mode === "per-candidate" ? (
+                      <>
+                        {taskPlan.slots.map((slot) =>
+                          slot.kind === "saved" ? (
+                            renderLinkedChip(slot.task)
+                          ) : canAddTask ? (
+                            <button
+                              key={slot.candidate.title}
+                              type="button"
+                              aria-label={gt("Add task: {title}", { title: slot.candidate.title })}
+                              onClick={() => openMessageAddTask(row.id, row.text, slot.candidate)}
+                              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-border/80 bg-background/50 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors outline-none hover:border-border hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                            >
+                              <PlusIcon aria-hidden className="size-3.5 shrink-0" />
+                              <span className="truncate">{slot.candidate.title}</span>
+                            </button>
+                          ) : null,
+                        )}
+                        {canAddTask && taskPlan.unaddedCandidates.length === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => openMessageAddTask(row.id, row.text, null)}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/50 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                           >
-                            {linked.title}
-                          </span>
-                          <ChevronRightIcon
-                            aria-hidden
-                            className="size-3 shrink-0 text-muted-foreground"
-                          />
-                        </button>
-                      );
-                    })}
-                    {canAddTask ? (
-                      <button
-                        type="button"
-                        onClick={() => openMessageAddTask(row.id, row.text)}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/50 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                      >
-                        <ListPlusIcon aria-hidden className="size-3.5" />
-                        <span>
-                          {linkedTasks.length > 0 ? gt("Add another task") : gt("Add to tasks")}
-                        </span>
-                      </button>
-                    ) : null}
+                            <ListPlusIcon aria-hidden className="size-3.5" />
+                            <span>{gt("Add another task")}</span>
+                          </button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        {taskPlan.linkedTasks.map(renderLinkedChip)}
+                        {canAddTask ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openMessageAddTask(
+                                row.id,
+                                row.text,
+                                taskPlan.linkedTasks.length > 0 ? null : taskPlan.defaultDraft,
+                              )
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/50 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                          >
+                            <ListPlusIcon aria-hidden className="size-3.5" />
+                            <span>
+                              {taskPlan.linkedTasks.length > 0
+                                ? gt("Add another task")
+                                : gt("Add to tasks")}
+                            </span>
+                          </button>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -778,6 +846,7 @@ export function AssistantPage() {
             tasksActive={assistant.view === "tasks"}
             tasksBadge={assistant.attentionCount + assistant.activeTaskCount}
             ready={ready}
+            onToggleView={toggleView}
             onAvatarPress={() => {
               assistant.setView("chat");
               stickToBottom();
@@ -822,7 +891,6 @@ export function AssistantPage() {
                 environmentId={assistant.environmentId}
                 projectId={assistant.assistantProject?.id ?? null}
                 view={assistant.view}
-                onToggleView={toggleView}
                 preserveScrollDuring={preserveScrollDuring}
                 draftText={assistant.draftText}
                 onDraftChange={assistant.setDraftText}

@@ -21,7 +21,6 @@ import {
   assistantReplyAfter,
   assistantSpeechChunks,
   assistantSpeechText,
-  assistantTasksBySourceMessage,
   buildAssistantFeedRows,
   groupAssistantTodos,
   resolveAssistantTaskDetail,
@@ -222,22 +221,6 @@ describe("buildAssistantFeedRows", () => {
         row.kind === "saved-task" ? `${row.kind}:${row.taskId}:${row.title}` : row.kind,
       ),
     ).toEqual(["saved-task:task-inline:Updated title", "assistant"]);
-  });
-});
-
-describe("assistantTasksBySourceMessage", () => {
-  it("groups non-dismissed tasks by the Assistant message they came from", () => {
-    const first = task({ id: AssistantTaskId.make("t1"), sourceMessageId: "msg-1" });
-    const second = task({ id: AssistantTaskId.make("t2"), sourceMessageId: "msg-1" });
-    const dismissed = task({
-      id: AssistantTaskId.make("t3"),
-      sourceMessageId: "msg-1",
-      status: "dismissed",
-    });
-    const standalone = task({ id: AssistantTaskId.make("t4") });
-    const grouped = assistantTasksBySourceMessage([first, second, dismissed, standalone]);
-    expect(grouped.get("msg-1")?.map((item) => item.id)).toEqual(["t1", "t2"]);
-    expect(grouped.size).toBe(1);
   });
 });
 

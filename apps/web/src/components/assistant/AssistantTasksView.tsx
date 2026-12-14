@@ -281,6 +281,8 @@ function AssistantTodoRow(props: {
   const { task } = props;
   const done = task.status === "done";
   const detail = task.summary ?? (task.status === "started" ? gt("Started") : gt("Suggested"));
+  const doneSteps = task.steps.filter((step) => step.done).length;
+  const totalSteps = task.steps.length;
   return (
     <li className="group/todo flex items-start gap-3 py-2">
       <button
@@ -308,6 +310,14 @@ function AssistantTodoRow(props: {
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <span className="truncate">{detail}</span>
+          {totalSteps > 0 ? (
+            <>
+              <span aria-hidden>·</span>
+              <span className="shrink-0 tabular-nums">
+                {gt("{done}/{total} steps", { done: doneSteps, total: totalSteps })}
+              </span>
+            </>
+          ) : null}
           <span aria-hidden>·</span>
           <span className="shrink-0 tabular-nums">
             {formatRelativeTimeLabel(task.completedAt ?? task.updatedAt, props.nowMs, messages)}

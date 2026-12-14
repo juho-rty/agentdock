@@ -9,6 +9,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
+import type { AssistantTaskDraftCandidate } from "@t3tools/shared/assistantTaskDraft";
 import { useGT } from "gt-react-native";
 import { type ReactNode, useRef, useState } from "react";
 import {
@@ -54,11 +55,7 @@ import { AssistantApprovalCard, AssistantQuestionCard } from "./AssistantApprova
 import { assistantTaskDetail } from "./assistantTasks";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
-import {
-  AssistantMicButton,
-  AssistantViewToggle,
-  AssistantVoiceBar,
-} from "./AssistantComposerControls";
+import { AssistantMicButton, AssistantVoiceBar } from "./AssistantComposerControls";
 import { AssistantFeed } from "./AssistantFeed";
 import { AssistantInlineBar } from "./AssistantInlineBar";
 import { AssistantTaskDetailView, confirmDeleteAssistantTask } from "./AssistantTaskDetailView";
@@ -71,6 +68,7 @@ type Model = ReturnType<typeof usePersistentAssistant>;
 interface AssistantHeader {
   readonly title: string;
   readonly titleContent: ReactNode;
+  readonly leading: AppBarAction | null;
   readonly trailing: ReadonlyArray<AppBarAction>;
   readonly deleteTask: (() => void) | null;
   readonly back: (() => void) | null;
@@ -129,11 +127,16 @@ function Assistant({
   const openManualAddTask = () => {
     setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
   };
-  const openMessageAddTask = (messageId: string, text: string) => {
+  const openMessageAddTask = (
+    messageId: string,
+    text: string,
+    candidate?: AssistantTaskDraftCandidate | null,
+  ) => {
     setAddTaskSource((current) => ({
       kind: "message",
       messageId,
       text,
+      ...(candidate !== undefined ? { candidate } : {}),
       nonce: (current?.nonce ?? 0) + 1,
     }));
   };
@@ -166,6 +169,7 @@ function Assistant({
           </Text>
         </View>
       ),
+      leading: null,
       trailing: task
         ? [
             {
@@ -214,6 +218,12 @@ function Assistant({
           ) : null}
         </Pressable>
       ),
+      leading: {
+        icon: view === "chat" ? "bubble.left" : "checklist",
+        accessibilityLabel: view === "chat" ? gt("Show tasks") : gt("Show chat"),
+        disabled: !ready,
+        onPress: () => state.showView(view === "chat" ? "tasks" : "chat"),
+      },
       trailing: [
         {
           icon: "square.grid.2x2",
@@ -291,6 +301,7 @@ function Assistant({
         <AppBar
           title={header.title}
           {...(header.titleContent ? { titleContent: header.titleContent } : {})}
+          {...(header.leading ? { leadingAction: header.leading } : {})}
           actions={inBarOrder(
             deleteAction && !deleteMenu ? [...header.trailing, deleteAction] : header.trailing,
           )}
@@ -321,7 +332,7 @@ function Assistant({
 
       <ScreenContent surface={workspace ? "canvas" : "sheet"}>
         <AssistantInlineBar
-          leading={backAction ? [backAction] : []}
+          leading={backAction ? [backAction] : header.leading ? [header.leading] : []}
           trailing={[...header.trailing, ...(deleteAction ? [deleteAction] : [])]}
         />
         <View className="min-h-0 flex-1">
@@ -412,7 +423,11 @@ function AssistantMainPane({
   readonly bottomInset: number;
   readonly noticeShown: boolean;
   readonly onAddTaskManual: () => void;
-  readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
+  readonly onAddTaskFromMessage: (
+    messageId: string,
+    text: string,
+    candidate?: AssistantTaskDraftCandidate | null,
+  ) => void;
 }) {
   const gt = useGT();
   const reduceMotion = useReducedMotion();
@@ -798,13 +813,6 @@ function AssistantMainPane({
                 onResumeQueue={state.onResumeQueue}
                 onShowUsageLimits={() => {}}
                 assistantControls={{
-                  leading: (
-                    <AssistantViewToggle
-                      view={view}
-                      disabled={state.environmentId === null}
-                      onPress={() => state.showView(view === "chat" ? "tasks" : "chat")}
-                    />
-                  ),
                   mic: voice.available ? (
                     <AssistantMicButton
                       dictating={voice.dictating}

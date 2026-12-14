@@ -345,7 +345,6 @@ vi.mock("./AssistantArt", () => ({
 }));
 vi.mock("./AssistantComposerControls", () => ({
   AssistantMicButton: () => null,
-  AssistantViewToggle: () => null,
   AssistantVoiceBar: () => null,
 }));
 vi.mock("../threads/ThreadMarkdownImage", () => ({
@@ -376,12 +375,24 @@ vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Box }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({
     title,
+    leadingAction,
     actions,
   }: {
     title: string;
+    leadingAction?: { accessibilityLabel?: string; onPress: () => void; disabled?: boolean };
     actions?: Array<{ accessibilityLabel?: string; onPress: () => void; disabled?: boolean }>;
   }) => (
     <header>
+      {leadingAction ? (
+        <button
+          data-slot="leading"
+          aria-label={leadingAction.accessibilityLabel}
+          disabled={leadingAction.disabled}
+          onClick={leadingAction.onPress}
+        >
+          {leadingAction.accessibilityLabel}
+        </button>
+      ) : null}
       <h1>{title}</h1>
       {actions?.map((action) => (
         <button
@@ -1117,7 +1128,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
   });
 
-  it("omits New conversation controls and lets the user add an Assistant reply directly as a task", async () => {
+  it("places the view toggle in the top-left AppBar slot and lets the user add each job from a reply separately", async () => {
     ports.assistantTasks = {
       tasks: [],
       reminders: { status: "ok", listName: "AgentDock" },
@@ -1142,19 +1153,32 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(container.querySelector('button[aria-label="Conversations"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Add task"]')).toBeTruthy();
 
-    const addFromMessage = Array.from(container.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("Add to tasks"),
+    const leadingToggle = container.querySelector(
+      'header button[data-slot="leading"][aria-label="Show tasks"]',
+    ) as HTMLButtonElement | null;
+    expect(leadingToggle).toBeTruthy();
+
+    const addFirst = container.querySelector(
+      'button[aria-label="Add task: {title}"]',
+    ) as HTMLButtonElement | null;
+    const perJobButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-label="Add task: {title}"]'),
     );
-    expect(addFromMessage).toBeTruthy();
+    expect(addFirst).toBeTruthy();
+    expect(perJobButtons.map((button) => button.textContent?.trim())).toEqual([
+      "Submit exposure list",
+      "Enable GitHub 2FA",
+    ]);
 
     await act(async () => {
-      addFromMessage!.click();
+      perJobButtons[1]!.click();
     });
 
     const dialog = container.querySelector('[role="dialog"][aria-label="Add as task"]');
     expect(dialog).toBeTruthy();
-    expect(dialog!.textContent).toContain("Submit exposure list");
-    expect(dialog!.textContent).toContain("Enable GitHub 2FA");
+    expect(dialog!.textContent).not.toContain("Whole message");
+    const titleInput = dialog!.querySelector("input") as HTMLInputElement | null;
+    expect(titleInput?.value).toBe("Enable GitHub 2FA");
 
     const confirmButton = Array.from(dialog!.querySelectorAll("button")).find(
       (button) => button.textContent?.trim() === "Add task",
@@ -1169,10 +1193,35 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(ports.createAssistantTask.mock.calls[0]?.[0]).toMatchObject({
       environmentId: EnvironmentId.make("mac"),
       input: {
-        title: "Submit exposure list",
+        title: "Enable GitHub 2FA",
         sourceMessageId: "item:reply-1",
-        steps: [{ text: "Check Excel form" }],
       },
+    });
+
+    // Tapping the top-left button switches to Tasks and flips its label to Show chat.
+    await act(async () => {
+      leadingToggle!.click();
+    });
+    expect(
+      container.querySelector('header button[data-slot="leading"][aria-label="Show chat"]'),
+    ).toBeTruthy();
+
+    // Quick-adding a bulleted list in Tasks creates one separate task per job.
+    ports.createAssistantTask.mockClear();
+    await act(async () => {
+      ports.draft = { text: "- Clean disk\n- Send email", attachments: [] };
+      for (const listener of ports.draftListeners) listener();
+    });
+    const sendButton = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    await act(async () => {
+      sendButton.click();
+    });
+    expect(ports.createAssistantTask).toHaveBeenCalledTimes(2);
+    expect(ports.createAssistantTask.mock.calls[0]?.[0]).toMatchObject({
+      input: { title: "Clean disk" },
+    });
+    expect(ports.createAssistantTask.mock.calls[1]?.[0]).toMatchObject({
+      input: { title: "Send email" },
     });
   });
 });
