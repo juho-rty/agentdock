@@ -74,4 +74,9 @@ it("marks TestFlight builds so the Wi-Fi updater and signing expiry stay off", a
   expect(config.ios?.bundleIdentifier).toBe("kr.ac.snu.jeongjuho.agentdock");
   expect(config.extra?.iosPersonalTeamBuild).toBe(true);
   expect(config.extra?.iosTestFlightBuild).toBe(true);
+  // App Store Connect rejects an upload whose Info.plist lacks the photo library purpose string.
+  expect(config.plugins).toContainEqual([
+    "expo-image-picker",
+    expect.objectContaining({ photosPermission: expect.any(String) }),
+  ]);
 });

@@ -469,7 +469,9 @@ const config: ExpoConfig = {
     [
       "expo-image-picker",
       {
-        photosPermission: false,
+        // App Store Connect rejects uploads without it (ITMS-90683): the picker's native code calls
+        // PHPhotoLibrary.requestAuthorization. The system picker itself never prompts.
+        photosPermission: "Allow AgentDock to attach photos from your library to chat.",
         // `false` makes this plugin add RECORD_AUDIO to blockedPermissions, breaking Android dictation.
         microphonePermission,
       },
