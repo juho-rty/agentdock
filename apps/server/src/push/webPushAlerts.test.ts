@@ -250,6 +250,15 @@ describe("webPushMessage", () => {
         lastMessage: "## Done\n\n- **Login** works, see [the file](/a/b.ts:3)\n```ts\ncode\n```",
       }).body,
     ).toBe("Completed · Done Login works, see the file");
+    expect(
+      webPushMessage({
+        kind: "approval",
+        environmentId: "e",
+        threadId: "t",
+        threadTitle: "Deploy build",
+        lastMessage: "Run pnpm build --filter desktop",
+      }).body,
+    ).toBe("Approval needed · Run pnpm build --filter desktop");
   });
 
   it("shortens long text and fills an empty title", () => {

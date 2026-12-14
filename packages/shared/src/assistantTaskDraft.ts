@@ -10,36 +10,6 @@ export interface AssistantTaskDraftCandidate {
   readonly steps: ReadonlyArray<string>;
 }
 
-export interface AssistantTaskDraftFromMessage {
-  /** Pre-filled draft for a single-topic message. */
-  readonly defaultDraft: AssistantTaskDraftCandidate;
-  /** Distinct actionable jobs found in the message, when there are two or more. */
-  readonly candidates: ReadonlyArray<AssistantTaskDraftCandidate>;
-}
-
-export interface AssistantTaskSummaryRef {
-  readonly id: string;
-  readonly title: string;
-  readonly status: string;
-  readonly sourceMessageId?: string | undefined;
-}
-
-export type AssistantMessageTaskSlot<T extends AssistantTaskSummaryRef> =
-  | { readonly kind: "saved"; readonly task: T }
-  | { readonly kind: "candidate"; readonly candidate: AssistantTaskDraftCandidate };
-
-export type AssistantMessageTaskPlan<T extends AssistantTaskSummaryRef> =
-  | {
-      readonly mode: "per-candidate";
-      readonly slots: ReadonlyArray<AssistantMessageTaskSlot<T>>;
-      readonly unaddedCandidates: ReadonlyArray<AssistantTaskDraftCandidate>;
-    }
-  | {
-      readonly mode: "single";
-      readonly linkedTasks: ReadonlyArray<T>;
-      readonly defaultDraft: AssistantTaskDraftCandidate;
-    };
-
 const MAX_RAW_TITLE_CHARS = 120;
 const MAX_KOREAN_TITLE_CHARS = 20;
 const MAX_ENGLISH_TITLE_WORDS = 6;
@@ -149,6 +119,98 @@ const KOREAN_ACTION_NOUN_TAIL =
 
 const ENGLISH_DANGLING_TAIL =
   /^(?:to|for|of|with|in|on|at|by|from|into|about|the|a|an|your|our|my|and|or|toward|towards)$/i;
+
+const KOREAN_DANGLING_BOUND_NOUNS = new Set([
+  "수",
+  "것",
+  "거",
+  "점",
+  "바",
+  "줄",
+  "리",
+  "터",
+  "채",
+  "뿐",
+  "듯",
+  "쪽",
+  "측",
+  "편",
+]);
+
+const KOREAN_CONNECTIVE_TAIL =
+  /(?:하고|하며|해서|하니|니까|지만|는데|은데|면서|거나|도록|려고|자마자|으며|이고|든지|다가|더니|므로|려면|다면|라면)$/u;
+
+const KOREAN_ADNOMINAL_TAIL =
+  /(?:할|될|볼|갈|올|살|만들|고칠|바꿀|보낼|읽을|받을|찾을|쓸|찍을|적을|닫을|남길|챙길|확인할|제출할|수정할|검토할|준비할|작성할|처리할|정리할|추가할|삭제할|업데이트할|하는|되는|있는|없는|좋은|많은|남긴|보낸|받은|저장된)$/u;
+
+const KOREAN_MULTI_PARTICLE_TAIL =
+  /(?:에서|에게|한테|으로|부터|까지|처럼|같이|보다|마저|조차|밖에)$/u;
+
+const KOREAN_VALID_UI_NOUN_TAIL =
+  /(?:회의|논의|문의|협의|합의|건의|동의|결의|심의|정의|주의|토의|발의|제의|항의|강의|예의|성의|의의|편의|임의|명의|전문의|담당의|주치의|모의|창의)$/u;
+
+const KOREAN_VALID_E_NOUN_TAIL = /(?:공예|원예|문예|수예|도예)$/u;
+const KOREAN_VALID_GWA_NOUN_TAIL =
+  /(?:결과|평가|성과|통과|경과|초과|부과|학과|교과|인과|사과|치과|내과|외과|안과|이과|문과|전과|분과|소아과|다과)$/u;
+const KOREAN_VALID_RO_NOUN_TAIL =
+  /(?:경로|진로|통로|도로|회로|피로|과로|근로|원로|항로|차로|선로|철로|수로|해로|프로|매크로|마이크로|제로|헤테로)$/u;
+const KOREAN_VALID_EUL_NOUN_TAIL = /(?:마을|가을|겨울|거울)$/u;
+const KOREAN_VALID_I_NOUN_TAIL =
+  /(?:와이파이|차이|길이|높이|깊이|넓이|종이|놀이|풀이|나이|고양이|어린이|동아리|하이)$/u;
+
+function isUnpairedBracketOrQuote(text: string): boolean {
+  const parens = (text.match(/\(/g)?.length ?? 0) - (text.match(/\)/g)?.length ?? 0);
+  const brackets = (text.match(/\[/g)?.length ?? 0) - (text.match(/\]/g)?.length ?? 0);
+  const quotes = text.match(/"/g)?.length ?? 0;
+  return parens !== 0 || brackets !== 0 || quotes % 2 !== 0;
+}
+
+/**
+ * True when `title` reads as a complete, standalone to-do title rather than a mid-sentence
+ * cut-off fragment (e.g. `"… , 날짜는"`, `"… , Add"`, `"… 고칠 수"`, `"… 항목의"`).
+ */
+export function isCompleteAssistantTaskTitle(title: string): boolean {
+  const clean = title.replace(/\s+/g, " ").trim();
+  if (clean.length < 2) return false;
+  if (/[,;:·\-–—.!?。！？]$/.test(clean)) return false;
+  if (isUnpairedBracketOrQuote(clean)) return false;
+
+  const words = clean.split(" ");
+  const lastToken = words[words.length - 1] ?? "";
+
+  if (!HANGUL_CHAR.test(clean)) {
+    if (words.length >= 2 && ENGLISH_DANGLING_TAIL.test(lastToken)) return false;
+    if (/,\s*[A-Za-z]{1,4}$/.test(clean) && words.length >= 3) return false;
+    return true;
+  }
+
+  // Korean text followed by a dangling English fragment after a comma (e.g. "추가 버튼, Add")
+  if (/[가-힣][^,]*,\s*[A-Za-z]{1,20}$/.test(clean)) return false;
+
+  if (words.length >= 2 && KOREAN_DANGLING_BOUND_NOUNS.has(lastToken)) return false;
+  if (words.length >= 2 && lastToken.length === 1 && lastToken !== "일") return false;
+  if (KOREAN_CONNECTIVE_TAIL.test(lastToken)) return false;
+  if (KOREAN_ADNOMINAL_TAIL.test(lastToken)) return false;
+  if (lastToken.length >= 3 && KOREAN_MULTI_PARTICLE_TAIL.test(lastToken)) return false;
+
+  if (lastToken.length >= 2) {
+    if (/[은는를만]$/.test(lastToken)) return false;
+    if (/을$/.test(lastToken) && !KOREAN_VALID_EUL_NOUN_TAIL.test(lastToken)) return false;
+    if (/의$/.test(lastToken) && !KOREAN_VALID_UI_NOUN_TAIL.test(lastToken)) return false;
+    if (/에$/.test(lastToken) && !KOREAN_VALID_E_NOUN_TAIL.test(lastToken)) return false;
+    if (/와$/.test(lastToken)) return false;
+    if (/과$/.test(lastToken) && !KOREAN_VALID_GWA_NOUN_TAIL.test(lastToken)) return false;
+    if (
+      lastToken.length >= 3 &&
+      /로$/.test(lastToken) &&
+      !KOREAN_VALID_RO_NOUN_TAIL.test(lastToken)
+    )
+      return false;
+    if (/이$/.test(lastToken) && !KOREAN_VALID_I_NOUN_TAIL.test(lastToken)) return false;
+  }
+
+  return true;
+}
 
 const ENGLISH_REDUNDANT_ARTICLE = /^(?:the|a|an|your|our|my)$/i;
 
@@ -494,6 +556,28 @@ function stripConversationalFiller(text: string): string {
 function compactKoreanTitle(text: string): string {
   let result = text.trim();
 
+  // If a long Korean sentence splits on a comma, keep the actionable trailing clause when
+  // it ends with an action/predicate word rather than slicing mid-sentence from the left.
+  if (result.length > MAX_KOREAN_TITLE_CHARS && result.includes(",")) {
+    const clauses = result
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    const trailing = clauses.at(-1) ?? "";
+    const lead = clauses[0] ?? "";
+    if (clauses.length >= 2) {
+      if (trailing.length >= 4 && KOREAN_ACTION_NOUN_TAIL.test(trailing)) {
+        result = trailing;
+      } else if (
+        lead.length >= 4 &&
+        lead.length <= MAX_KOREAN_TITLE_CHARS &&
+        isCompleteAssistantTaskTitle(lead)
+      ) {
+        result = lead;
+      }
+    }
+  }
+
   // Strip a leading recipient/location phrase ("학부사무실에 노출도 평가 대상 명단 제출") when long.
   if (result.length > MAX_KOREAN_TITLE_CHARS) {
     const withoutDestination = result
@@ -559,7 +643,7 @@ function compactKoreanTitle(text: string): string {
     }
   }
 
-  // Word-boundary cut without mid-word ellipsis whenever >= 2 words fit.
+  // Word-boundary cut without mid-word ellipsis whenever >= 2 complete words fit.
   const kept: string[] = [];
   let len = 0;
   for (const word of words) {
@@ -568,7 +652,15 @@ function compactKoreanTitle(text: string): string {
     kept.push(word);
     len += needed;
   }
-  if (kept.length > 0) return kept.join(" ");
+  while (kept.length > 1) {
+    const joined = kept.join(" ").replace(/[\s,;:·\-–—]+$/g, "");
+    if (isCompleteAssistantTaskTitle(joined)) return joined;
+    kept.pop();
+  }
+  if (kept.length === 1) {
+    const single = kept[0]!.replace(/[\s,;:·\-–—]+$/g, "");
+    if (isCompleteAssistantTaskTitle(single)) return single;
+  }
   return truncate(result, MAX_KOREAN_TITLE_CHARS);
 }
 
@@ -678,21 +770,25 @@ export function sanitizeGeneratedAssistantTaskTitle(
   fallback: string,
 ): string {
   const cleanFallback = fallback.trim();
+  const safeFallback = isCompleteAssistantTaskTitle(cleanFallback) ? cleanFallback : "";
   const raw = cleanInlineMarkdown(generated ?? "")
     .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "")
     .replace(/[.!?。！？:;,]+$/g, "")
     .trim();
-  if (!raw) return cleanFallback;
+  if (!raw) return safeFallback;
   const lower = raw.toLowerCase();
   if (lower === "new thread" || lower === "title" || lower === "task" || lower === "untitled") {
-    return cleanFallback;
+    return safeFallback;
   }
   const maxChars = HANGUL_CHAR.test(raw) ? MAX_GENERATED_KOREAN_CHARS : MAX_GENERATED_LATIN_CHARS;
-  if (raw.length <= maxChars && !HAS_DATE_OR_DEADLINE_CUE.test(raw)) {
-    return raw;
+  if (!HAS_DATE_OR_DEADLINE_CUE.test(raw) && raw.length <= maxChars) {
+    return isCompleteAssistantTaskTitle(raw) ? raw : safeFallback;
   }
   const shortened = shortenAssistantTaskTitle(raw);
-  return shortened || cleanFallback;
+  if (shortened && isCompleteAssistantTaskTitle(shortened)) {
+    return shortened;
+  }
+  return safeFallback;
 }
 
 /** Stable key for caching refined titles across chips and the Add task dialog/sheet. */
@@ -975,12 +1071,7 @@ function extractHeadingCandidates(lines: ReadonlyArray<string>): ReadonlyArray<R
   }));
 }
 
-/**
- * Extracts distinct actionable jobs from a structured Assistant message: bold-lead list items
- * (`1. **Submit exposure list**: ...`), checkbox lists, `Title: detail` lists, lists with
- * nested sub-steps, or multi-heading job breakdowns. Leaves plain sequential step lists alone.
- */
-export function extractAssistantTaskCandidates(
+function extractQuickAddCandidates(
   markdown: string,
   referenceDate?: Date,
 ): ReadonlyArray<AssistantTaskDraftCandidate> {
@@ -1001,14 +1092,14 @@ export function extractAssistantTaskCandidates(
 }
 
 /**
- * Turns an Assistant conversation message into a single-task draft, plus distinct per-job
- * candidates when the message lists multiple actionable items.
+ * Turns a whole Assistant conversation message into a single pre-filled task draft
+ * (`rawTitle`, short core `title`, 1-line `summary`, full cleaned `description`, `dueAt`, and steps)
+ * without scraping bullet prose into separate task chips.
  */
 export function buildAssistantTaskDraftFromMessage(
   markdown: string,
   referenceDate?: Date,
-): AssistantTaskDraftFromMessage {
-  const candidates = extractAssistantTaskCandidates(markdown, referenceDate);
+): AssistantTaskDraftCandidate {
   const stripped = markdown.replace(FENCED_CODE_BLOCK, "\n").trim();
   const lines = stripped
     .split(/\r?\n/)
@@ -1037,12 +1128,24 @@ export function buildAssistantTaskDraftFromMessage(
     descriptionLines.push(clean);
   }
 
+  const firstUsefulBullet = rawSteps[0] ? splitPlainLead(rawSteps[0]).title : "";
+  const coreFromLead = rawLeadLine ? pickCoreSentence(rawLeadLine) : "";
   const rawTitle = truncate(
-    rawLeadLine || candidates[0]?.rawTitle || candidates[0]?.title || cleanInlineMarkdown(stripped),
+    (coreFromLead &&
+    !KOREAN_CONVERSATIONAL_OPENER.test(coreFromLead) &&
+    !ENGLISH_CONVERSATIONAL_OPENER.test(coreFromLead)
+      ? coreFromLead
+      : "") ||
+      firstUsefulBullet ||
+      rawLeadLine ||
+      cleanInlineMarkdown(stripped),
     MAX_RAW_TITLE_CHARS,
   );
-  const title = shortenAssistantTaskTitle(rawTitle) || truncate(rawTitle, MAX_ENGLISH_TITLE_CHARS);
-  const dueAt = extractAssistantTaskDueDate(rawLeadLine || stripped, referenceDate);
+  const shortened = rawTitle ? shortenAssistantTaskTitle(rawTitle) : "";
+  const title =
+    (shortened && isCompleteAssistantTaskTitle(shortened) ? shortened : "") ||
+    truncate(rawTitle, MAX_ENGLISH_TITLE_CHARS);
+  const dueAt = extractAssistantTaskDueDate(stripped, referenceDate);
 
   const description = truncate(descriptionLines.join("\n"), MAX_DESCRIPTION_CHARS);
   const summarySource =
@@ -1054,117 +1157,13 @@ export function buildAssistantTaskDraftFromMessage(
     MAX_SUMMARY_CHARS,
   );
 
-  const defaultDraft: AssistantTaskDraftCandidate =
-    candidates.length === 1
-      ? candidates[0]!
-      : {
-          title,
-          ...(rawTitle && rawTitle !== title ? { rawTitle } : {}),
-          summary,
-          description,
-          ...(dueAt ? { dueAt } : {}),
-          steps: normalizeSteps(rawSteps),
-        };
-
   return {
-    defaultDraft,
-    candidates: candidates.length >= 2 ? candidates : [],
-  };
-}
-
-/**
- * Decides the task chips shown under a finished Assistant reply: one chip per detected job when
- * the reply lists multiple jobs (turning into a linked task chip once saved), or a single
- * Add-to-tasks flow for single-topic messages.
- */
-export function planAssistantMessageTaskActions<T extends AssistantTaskSummaryRef>(input: {
-  readonly messageId: string;
-  readonly text: string;
-  readonly savedTasks: ReadonlyArray<T>;
-  /** Optional refined titles keyed by `assistantTaskTitleCacheKey(candidate)`. */
-  readonly suggestedTitles?: Readonly<Record<string, string>> | undefined;
-  readonly referenceDate?: Date | undefined;
-}): AssistantMessageTaskPlan<T> {
-  const linkedTasks = input.savedTasks.filter(
-    (task) => task.sourceMessageId === input.messageId && task.status !== "dismissed",
-  );
-  const applySuggested = (candidate: AssistantTaskDraftCandidate): AssistantTaskDraftCandidate => {
-    const suggested = input.suggestedTitles?.[assistantTaskTitleCacheKey(candidate)];
-    if (!suggested) return candidate;
-    const clean = sanitizeGeneratedAssistantTaskTitle(suggested, candidate.title);
-    if (!clean || clean === candidate.title) return candidate;
-    return {
-      ...candidate,
-      rawTitle: candidate.rawTitle ?? candidate.title,
-      title: clean,
-    };
-  };
-
-  const candidates = extractAssistantTaskCandidates(input.text, input.referenceDate).map(
-    applySuggested,
-  );
-  if (candidates.length < 2) {
-    return {
-      mode: "single",
-      linkedTasks,
-      defaultDraft: applySuggested(
-        buildAssistantTaskDraftFromMessage(input.text, input.referenceDate).defaultDraft,
-      ),
-    };
-  }
-
-  const usedTaskIds = new Set<string>();
-  const openTasksByTitle = new Map<string, Array<T>>();
-  for (const task of input.savedTasks) {
-    if (task.status !== "suggested" && task.status !== "started") continue;
-    const key = normalizeAssistantTaskTitle(task.title);
-    const list = openTasksByTitle.get(key);
-    if (list) list.push(task);
-    else openTasksByTitle.set(key, [task]);
-  }
-
-  const slots: Array<AssistantMessageTaskSlot<T>> = [];
-  const unaddedCandidates: Array<AssistantTaskDraftCandidate> = [];
-
-  for (const candidate of candidates) {
-    const candidateKeys = new Set<string>([normalizeAssistantTaskTitle(candidate.title)]);
-    if (candidate.rawTitle) {
-      candidateKeys.add(normalizeAssistantTaskTitle(candidate.rawTitle));
-      candidateKeys.add(normalizeAssistantTaskTitle(shortenAssistantTaskTitle(candidate.rawTitle)));
-    }
-    const matchedLinked = linkedTasks.find(
-      (task) =>
-        !usedTaskIds.has(task.id) && candidateKeys.has(normalizeAssistantTaskTitle(task.title)),
-    );
-    let matchedOpen = matchedLinked;
-    if (!matchedOpen) {
-      for (const key of candidateKeys) {
-        const hit = openTasksByTitle.get(key)?.find((task) => !usedTaskIds.has(task.id));
-        if (hit) {
-          matchedOpen = hit;
-          break;
-        }
-      }
-    }
-    if (matchedOpen) {
-      usedTaskIds.add(matchedOpen.id);
-      slots.push({ kind: "saved", task: matchedOpen });
-    } else {
-      slots.push({ kind: "candidate", candidate });
-      unaddedCandidates.push(candidate);
-    }
-  }
-
-  for (const task of linkedTasks) {
-    if (!usedTaskIds.has(task.id)) {
-      slots.push({ kind: "saved", task });
-    }
-  }
-
-  return {
-    mode: "per-candidate",
-    slots,
-    unaddedCandidates,
+    title,
+    ...(rawTitle && rawTitle !== title ? { rawTitle } : {}),
+    summary,
+    description,
+    ...(dueAt ? { dueAt } : {}),
+    steps: normalizeSteps(rawSteps),
   };
 }
 
@@ -1180,7 +1179,7 @@ export function parseAssistantTaskInputsFromText(
   const trimmed = rawText.trim();
   if (!trimmed) return [];
 
-  const extracted = extractAssistantTaskCandidates(trimmed, referenceDate);
+  const extracted = extractQuickAddCandidates(trimmed, referenceDate);
   if (extracted.length >= 2) return extracted;
 
   const lines = trimmed.split(/\r?\n/);

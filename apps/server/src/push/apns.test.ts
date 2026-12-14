@@ -72,8 +72,23 @@ describe("apnsAlert", () => {
     expect(alert.body).toBe("AgentDock");
   });
 
+  it("puts thread title in subtitle and concrete detail in body when detail is provided", () => {
+    expect(
+      apnsAlert({
+        ...base,
+        detail: "Should we deploy **Mac mini** last?",
+      }),
+    ).toEqual({
+      title: "Approval needed",
+      subtitle: "Fix the build",
+      body: "Should we deploy Mac mini last?",
+      environmentId: "env-1",
+      threadId: "thread-1",
+    });
+  });
+
   it("shortens long thread names", () => {
-    expect(apnsAlert({ ...base, threadTitle: "x".repeat(500) }).body).toHaveLength(120);
+    expect(apnsAlert({ ...base, threadTitle: "x".repeat(500) }).body).toHaveLength(160);
   });
 
   it("reads stored labels, ignoring broken ones", () => {
@@ -87,11 +102,21 @@ describe("apnsAlert", () => {
 describe("apnsPayload", () => {
   it("carries the deep link where expo-notifications hands it to the app", () => {
     const payload = JSON.parse(
-      apnsPayload({ title: "Input needed", body: "Plan", environmentId: "e 1", threadId: "t/2" }),
+      apnsPayload({
+        title: "Input needed",
+        subtitle: "Deploy release",
+        body: "Confirm deployment target",
+        environmentId: "e 1",
+        threadId: "t/2",
+      }),
     );
     expect(payload).toEqual({
       aps: {
-        alert: { title: "Input needed", body: "Plan" },
+        alert: {
+          title: "Input needed",
+          subtitle: "Deploy release",
+          body: "Confirm deployment target",
+        },
         sound: "default",
         "thread-id": "e 1",
       },

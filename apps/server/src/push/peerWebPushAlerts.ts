@@ -5,6 +5,7 @@
  * feeds it each poll.
  */
 import type { AgentAwarenessPhase } from "@t3tools/shared/agentAwareness";
+import { extractThreadNotificationDetail } from "@t3tools/shared/threadNotificationText";
 
 import {
   decideThreadAlert,
@@ -56,6 +57,8 @@ export interface PeerAlert {
   readonly threadId: string;
   readonly threadTitle: string;
   readonly kind: WebPushAlertKind;
+  /** The subagent thread holding the pending request, when distinct from `threadId`. */
+  readonly detailThreadId?: string | undefined;
 }
 
 /** A request the user answers; an auth refresh is the provider's own business. */
@@ -191,6 +194,7 @@ export function stepPeerAlerts(
         threadId: topLevel.threadId,
         threadTitle: topLevel.title,
         kind: requestKind(request.kind),
+        ...(thread.threadId === topLevel.threadId ? {} : { detailThreadId: thread.threadId }),
       });
       continue;
     }
@@ -253,4 +257,31 @@ export function peerLastAssistantMessage(payload: unknown): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Extracts work, request, or failure detail from a peer `t3_thread_read` response.
+ */
+export function peerThreadAlertDetail(payload: unknown, kind: WebPushAlertKind): string | null {
+  if (!isRecord(payload)) return null;
+  const items = Array.isArray(payload.items)
+    ? payload.items
+    : Array.isArray(payload.activity)
+      ? payload.activity
+      : Array.isArray(payload.messages)
+        ? payload.messages
+        : undefined;
+  const lastMessage = peerLastAssistantMessage(payload);
+  const lastError =
+    typeof payload.lastError === "string"
+      ? payload.lastError
+      : isRecord(payload.thread) && typeof payload.thread.lastError === "string"
+        ? payload.thread.lastError
+        : undefined;
+  return extractThreadNotificationDetail({
+    kind,
+    items,
+    lastMessage,
+    lastError,
+  });
 }

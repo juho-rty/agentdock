@@ -3,6 +3,7 @@
  * orchestration runtime; WebPushNotifier feeds it thread snapshots.
  */
 import type { AgentAwarenessPhase } from "@t3tools/shared/agentAwareness";
+import { notificationPlainExcerpt } from "@t3tools/shared/threadNotificationText";
 
 export type WebPushAlertKind = "approval" | "input" | "completed" | "failed";
 
@@ -128,33 +129,21 @@ const BODY_MAX_LENGTH = 180;
 const shorten = (text: string, max: number): string =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
-/** The agent's last message as one plain line: no Markdown marks, links or code fences. */
-function webPushExcerpt(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/gm, "")
-    .replace(/[*_`~]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 /**
- * The thread's name is the title. The body says why, followed by the start of the agent's
- * last message, so the notification can be read without opening the app.
+ * The thread's name is the title. The body says why, followed by a plain-text excerpt of the
+ * agent's latest reply, request, or error, so the notification reads cleanly without opening the app.
  */
 export function webPushMessage(input: {
   readonly kind: WebPushAlertKind;
   readonly environmentId: string;
   readonly threadId: string;
   readonly threadTitle: string;
-  /** The agent's last message, if there is one. */
+  /** The agent's latest message, request prompt, or failure summary, if any. */
   readonly lastMessage?: string | null | undefined;
 }): WebPushMessage {
   const label = KIND_LABELS[input.kind];
   const threadTitle = input.threadTitle.trim().replace(/\s+/g, " ");
-  const excerpt = webPushExcerpt(input.lastMessage ?? "");
+  const excerpt = notificationPlainExcerpt(input.lastMessage ?? "", BODY_MAX_LENGTH);
   return {
     title: threadTitle === "" ? "AgentDock" : shorten(threadTitle, TITLE_MAX_LENGTH),
     body: shorten(excerpt === "" ? label : `${label} · ${excerpt}`, BODY_MAX_LENGTH),

@@ -9,7 +9,6 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
-import type { AssistantTaskDraftCandidate } from "@t3tools/shared/assistantTaskDraft";
 import { useGT } from "gt-react-native";
 import { type ReactNode, useRef, useState } from "react";
 import {
@@ -128,16 +127,11 @@ function Assistant({
   const openManualAddTask = () => {
     setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
   };
-  const openMessageAddTask = (
-    messageId: string,
-    text: string,
-    candidate?: AssistantTaskDraftCandidate | null,
-  ) => {
+  const openMessageAddTask = (messageId: string, text: string) => {
     setAddTaskSource((current) => ({
       kind: "message",
       messageId,
       text,
-      ...(candidate !== undefined ? { candidate } : {}),
       nonce: (current?.nonce ?? 0) + 1,
     }));
   };
@@ -431,11 +425,7 @@ function AssistantMainPane({
   readonly bottomInset: number;
   readonly noticeShown: boolean;
   readonly onAddTaskManual: () => void;
-  readonly onAddTaskFromMessage: (
-    messageId: string,
-    text: string,
-    candidate?: AssistantTaskDraftCandidate | null,
-  ) => void;
+  readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
 }) {
   const gt = useGT();
   const reduceMotion = useReducedMotion();
@@ -653,8 +643,7 @@ function AssistantMainPane({
             busy={state.activeThreadBusy}
             doneTaskIds={state.doneTaskIds}
             savedTasks={state.todos}
-            suggestedTitles={state.suggestedTitles}
-            onSuggestTaskTitles={state.suggestTaskTitles}
+            tasksLoaded={state.tasksLoaded}
             canAddTask={state.canOperate && state.tasksLoaded}
             canOperateTasks={state.canOperate}
             topInset={topInset}

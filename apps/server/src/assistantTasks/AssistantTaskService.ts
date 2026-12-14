@@ -33,6 +33,7 @@ import {
 } from "@t3tools/contracts";
 import {
   assistantTaskTitleCacheKey,
+  isCompleteAssistantTaskTitle,
   sanitizeGeneratedAssistantTaskTitle,
   shortenAssistantTaskTitle,
   shouldRefineAssistantTaskTitle,
@@ -81,10 +82,11 @@ const TITLE_SUGGEST_TIMEOUT = "6 seconds";
 const MAX_SUGGEST_TITLE_ITEMS = 12;
 const MAX_SUGGEST_TITLE_CACHE_ENTRIES = 200;
 const ASSISTANT_TASK_TITLE_INSTRUCTIONS = [
-  "Turn the task into an ultra-short to-do title naming only the core action.",
+  "Turn the task into a crisp, complete to-do title naming only the core action.",
   "Use the same language as the input (Korean when input is Korean, English when English).",
   "Length: 2 to 6 words in English, or at most 20 characters in Korean.",
-  "Use a crisp verb or noun phrase only (e.g. '노출도 명단 제출', '김진 교수님 방문 확정', 'NML 리비전 계획', 'Submit exposure list').",
+  "Write a natural standalone noun phrase or to-do item (e.g. '노출도 명단 제출', '김진 교수님 방문 준비', 'NML 리비전 계획', 'Submit exposure list').",
+  "Never output a truncated sentence fragment, connective ending (~하고, ~하며), dangling Korean particle (~는, ~의, ~을, ~를, ~에), or dangling bound noun (~수, ~것).",
   "Never include dates, deadlines, filler, politeness, quotes, or explanations. Output only the short title.",
 ].join(" ");
 /** Forces Reminders sync on (1) or off (0), such as for a dev server or the background service. */
@@ -708,6 +710,12 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const existing = input.id === undefined ? undefined : yield* findTask(current, input.id);
         const noticedAt = input.noticedAt === undefined ? undefined : isoInstant(input.noticedAt);
+        const cleanTitle = input.title.trim();
+        const resolvedTitle =
+          !isCompleteAssistantTaskTitle(cleanTitle) ||
+          (/[가-힣]/.test(cleanTitle) && cleanTitle.length > 28)
+            ? shortenAssistantTaskTitle(cleanTitle) || cleanTitle
+            : cleanTitle;
         let task: AssistantTask = {
           ...(existing ?? {
             id: freshId,
@@ -715,7 +723,7 @@ const make = Effect.gen(function* () {
             noticedAt: now,
             createdAt: now,
           }),
-          title: input.title,
+          title: resolvedTitle,
           description: input.description.trim(),
           ...(input.summary === undefined ? {} : { summary: input.summary }),
           ...(input.priority === undefined ? {} : { priority: input.priority }),
@@ -969,7 +977,10 @@ const make = Effect.gen(function* () {
       items,
       (item) =>
         Effect.gen(function* () {
-          const fallback = shortenAssistantTaskTitle(item.title) || item.title.trim();
+          const rawFallback = shortenAssistantTaskTitle(item.title) || item.title.trim();
+          const fallback = isCompleteAssistantTaskTitle(rawFallback)
+            ? rawFallback
+            : shortenAssistantTaskTitle(item.description ?? "") || rawFallback;
           if (!shouldRefineAssistantTaskTitle(item.title, fallback, item.description)) {
             return [item.id, fallback] as const;
           }

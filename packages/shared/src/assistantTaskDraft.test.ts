@@ -2,12 +2,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  assistantTaskTitleCacheKey,
   buildAssistantTaskDraftFromMessage,
-  extractAssistantTaskCandidates,
   extractAssistantTaskDueDate,
+  isCompleteAssistantTaskTitle,
   parseAssistantTaskInputsFromText,
-  planAssistantMessageTaskActions,
   sanitizeGeneratedAssistantTaskTitle,
   shortenAssistantTaskTitle,
   shouldRefineAssistantTaskTitle,
@@ -98,85 +96,46 @@ describe("assistantTaskDraft", () => {
     );
   });
 
-  it("extracts multiple bolded action items and their sub-bullets from a Korean briefing message", () => {
-    const message = [
-      "지금은 18시 38분이에요. 오늘 정해 주셔야 할 건 노출도 평가 명단 하나예요.",
-      "",
-      "**확인하거나 결정하실 것**",
-      "1. **노출도 평가 측정인원 6명 명단**: 학부사무실 마감이 오늘 14시였는데 이미 지났어요.",
-      "   - 메일함에서는 사무실로 보낸 회신을 찾지 못했어요.",
-      "   - 아직이면 명단만 알려 주세요.",
-      "2. **GitHub 2단계 인증**: juho-rty 계정에 곧 2FA가 필수가 돼요.",
-      "",
-      "**진행 중이거나 끝난 작업**",
-      "- **AgentDock 리디자인**: [Assistant UI redesign](t3-thread://v2/env/t1)",
-    ].join("\n");
+  it("rejects truncated Korean/mixed fragments and accepts natural Korean to-do titles", () => {
+    for (const broken of [
+      "이름에는 핵심 행동만 남기고, 날짜는",
+      "채팅의 작업별 추가 버튼, Add",
+      "저장하기 전에 이름을 직접 고칠 수",
+      "이미 저장된 작업과 미리알림 항목의",
+      "테스트 결과를 확인하고",
+      "이메일 내용을 수정할",
+      "학부사무실로",
+      "Review tasks for",
+    ]) {
+      expect(isCompleteAssistantTaskTitle(broken), broken).toBe(false);
+      expect(sanitizeGeneratedAssistantTaskTitle(broken, "노출도 명단 제출")).toBe(
+        "노출도 명단 제출",
+      );
+    }
 
-    const candidates = extractAssistantTaskCandidates(message, REF_DATE);
-    expect(candidates.map((item) => item.title)).toEqual([
-      "노출도 평가 6명 명단",
-      "GitHub 2단계 인증",
-      "AgentDock 리디자인",
-    ]);
-    expect(candidates[0]!.dueAt).toBe("2026-12-14");
-    expect(candidates[0]!.steps).toEqual([
-      "메일함에서는 사무실로 보낸 회신을 찾지 못했어요.",
-      "아직이면 명단만 알려 주세요.",
-    ]);
-    expect(candidates[0]!.summary).toBe("학부사무실 마감이 오늘 14시였는데 이미 지났어요.");
-    expect(candidates[2]!.description).toBe("Assistant UI redesign");
+    for (const natural of [
+      "노출도 명단 제출",
+      "김진 교수님 방문 확정",
+      "NML 리비전 계획",
+      "연구실 주간 회의",
+      "학부사무실 문의",
+      "택배 수령 공지",
+      "ECoG 결과 정리",
+      "Submit exposure list",
+    ]) {
+      expect(isCompleteAssistantTaskTitle(natural), natural).toBe(true);
+    }
 
-    const draft = buildAssistantTaskDraftFromMessage(message, REF_DATE);
-    expect(draft.candidates).toHaveLength(3);
-    expect(draft.defaultDraft.title).toBe("노출도 평가 명단");
-    expect(draft.defaultDraft.dueAt).toBe("2026-12-14");
+    // Long Korean sentences preserve trailing action predicates rather than mid-sentence cuts.
+    expect(
+      shortenAssistantTaskTitle("이름에는 핵심 행동만 남기고, 날짜는 마감일에 입력하기"),
+    ).not.toMatch(/날짜는$/);
+    expect(
+      shortenAssistantTaskTitle("보낸 메일을 확인하고, 학부사무실에 노출도 명단 제출하기"),
+    ).toBe("학부사무실에 노출도 명단 제출");
   });
 
-  it("extracts distinct jobs from non-bold Title: detail, checkbox, and heading-broken replies", () => {
-    const plainColon = [
-      "오늘 챙기면 좋은 3가지입니다.",
-      "1. ECoG 파이프라인 검토: 이상치 채널을 확인하고 그래프를 저장해요.",
-      "   - 이상치 채널 목록 정리",
-      "2. 세미나 슬라이드 수정: 3장 비교 표 수치를 최신 값으로 업데이트해요.",
-      "3. 백업 디스크 정리: 오래된 빌드 아카이브를 삭제해요.",
-    ].join("\n");
-
-    const colonCandidates = extractAssistantTaskCandidates(plainColon, REF_DATE);
-    expect(colonCandidates.map((item) => item.title)).toEqual([
-      "ECoG 파이프라인 검토",
-      "세미나 슬라이드 수정",
-      "백업 디스크 정리",
-    ]);
-    expect(colonCandidates[0]!.steps).toEqual(["이상치 채널 목록 정리"]);
-
-    const checkboxes = [
-      "- [ ] Reply to Prof. Lee",
-      "- [ ] Verify TestFlight build",
-      "- [ ] Clean LAB_SSD archives",
-    ].join("\n");
-    expect(extractAssistantTaskCandidates(checkboxes, REF_DATE).map((item) => item.title)).toEqual([
-      "Reply to Prof. Lee",
-      "Verify TestFlight build",
-      "Clean LAB_SSD archives",
-    ]);
-
-    const headings = [
-      "### 1. Review ECoG pipeline",
-      "Check outlier channels in the latest preprocessing log.",
-      "- Export tomorrow's meeting plots",
-      "",
-      "### 2. Update seminar slides",
-      "Refresh table 3 numbers and export PDF.",
-    ].join("\n");
-    const headingCandidates = extractAssistantTaskCandidates(headings, REF_DATE);
-    expect(headingCandidates.map((item) => item.title)).toEqual([
-      "Review ECoG pipeline",
-      "Update seminar slides",
-    ]);
-    expect(headingCandidates[0]!.steps).toEqual(["Export tomorrow's meeting plots"]);
-  });
-
-  it("keeps plain sequential steps under one topic as a single task and skips polite opener", () => {
+  it("builds one pre-filled draft from a whole message and skips polite openers", () => {
     const message = [
       "좋은 선택이에요. 황산 처리를 하면 전도도가 크게 올라가요.",
       "",
@@ -188,10 +147,10 @@ describe("assistantTaskDraft", () => {
     ].join("\n");
 
     const draft = buildAssistantTaskDraftFromMessage(message, REF_DATE);
-    expect(draft.candidates).toEqual([]);
-    expect(draft.defaultDraft.title).not.toContain("좋은 선택");
-    expect(draft.defaultDraft.title.length).toBeLessThanOrEqual(20);
-    expect(draft.defaultDraft.steps).toEqual([
+    expect(draft.title).not.toContain("좋은 선택");
+    expect(draft.title.length).toBeLessThanOrEqual(20);
+    expect(isCompleteAssistantTaskTitle(draft.title)).toBe(true);
+    expect(draft.steps).toEqual([
       "황산 처리",
       "증류수로 충분히 헹굼",
       "PBS에서 CV와 EIS로 기준값 측정",
@@ -209,66 +168,8 @@ describe("assistantTaskDraft", () => {
     ].join("\n");
 
     const draft = buildAssistantTaskDraftFromMessage(message, REF_DATE);
-    expect(draft.defaultDraft.title).toBe("Morning check done");
-    expect(draft.defaultDraft.description).toBe("Morning check done.");
-  });
-
-  it("plans per-job add chips, applies suggested short titles, and replaces saved ones without duplicating", () => {
-    const message = [
-      "1. **ECoG 파이프라인 관련 내용 검토**: 전처리 로그에서 이상치 채널 확인",
-      "2. **12/31 목표 Nano-Micro Letters 리비전 계획 세우기**: 리뷰어 코멘트 정리",
-      "3. **맥미니 백업 디스크 여유 공간 정리**: 오래된 아카이브 정리",
-    ].join("\n");
-
-    const extracted = extractAssistantTaskCandidates(message, REF_DATE);
-    const nmlKey = assistantTaskTitleCacheKey(extracted[1]!);
-
-    const plan = planAssistantMessageTaskActions({
-      messageId: "msg-1",
-      text: message,
-      referenceDate: REF_DATE,
-      suggestedTitles: {
-        [nmlKey]: "NML 리비전 계획",
-      },
-      savedTasks: [
-        {
-          id: "task-1",
-          title: "ECoG 파이프라인 검토",
-          status: "suggested",
-          sourceMessageId: "msg-1",
-        },
-        {
-          id: "task-2",
-          title: "맥미니 백업 디스크 정리",
-          status: "started",
-        },
-        {
-          id: "task-dismissed",
-          title: "NML 리비전 계획",
-          status: "dismissed",
-          sourceMessageId: "msg-1",
-        },
-        {
-          id: "task-custom",
-          title: "추가로 메모한 할 일",
-          status: "done",
-          sourceMessageId: "msg-1",
-        },
-      ],
-    });
-
-    expect(plan.mode).toBe("per-candidate");
-    if (plan.mode !== "per-candidate") return;
-    expect(
-      plan.slots.map((slot) =>
-        slot.kind === "saved" ? `saved:${slot.task.id}` : `add:${slot.candidate.title}`,
-      ),
-    ).toEqual(["saved:task-1", "add:NML 리비전 계획", "saved:task-2", "saved:task-custom"]);
-    expect(plan.unaddedCandidates).toHaveLength(1);
-    expect(plan.unaddedCandidates[0]).toMatchObject({
-      title: "NML 리비전 계획",
-      dueAt: "2026-12-31",
-    });
+    expect(draft.title).toBe("Morning check done");
+    expect(draft.description).toBe("Morning check done.");
   });
 
   it("splits multi-item quick-add text into separate short-titled tasks and preserves details + dueAt", () => {

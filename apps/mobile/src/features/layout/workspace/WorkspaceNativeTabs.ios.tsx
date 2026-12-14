@@ -39,7 +39,6 @@ import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
-import { useWorkspaceCompose } from "./useWorkspaceCompose";
 
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
@@ -303,15 +302,8 @@ export function WorkspaceNativeTabs(props: {
   );
 }
 
-/** The workspace tabs at the foot of the sidebar. */
+/** The workspace tabs at the foot of the sidebar or floating bottom bar. */
 export function WorkspaceSidebarTabsFooter() {
-  const compose = useWorkspaceCompose();
   const compact = useFloatingWorkspaceTabs();
-  return (
-    <WorkspaceSidebarTabs
-      compact={compact}
-      reserveComposeSpace={compact}
-      onNewTask={compact ? compose?.onPress : undefined}
-    />
-  );
+  return <WorkspaceSidebarTabs compact={compact} reserveComposeSpace={compact} />;
 }

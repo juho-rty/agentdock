@@ -20,18 +20,12 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import {
-  extractAssistantTaskCandidates,
-  planAssistantMessageTaskActions,
-  type AssistantTaskDraftCandidate,
-} from "@t3tools/shared/assistantTaskDraft";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { useGT, useMessages } from "gt-react-native";
 import {
   type ComponentPropsWithRef,
   type RefObject,
   useEffect,
-  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -50,6 +44,7 @@ import Animated, { type SharedValue } from "react-native-reanimated";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
+import { Menu } from "../../components/ui/Menu";
 import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
@@ -70,6 +65,7 @@ import { resolveUserMessageIntentBadge } from "../threads/userMessageIntentBadge
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
 import { buildAssistantFeedRows } from "./assistantFeedRows";
 import { AssistantTaskCard } from "./AssistantTaskCard";
+import { AssistantDuetTaskRow } from "./AssistantTasksView";
 import { markdownImageFileName, type AssistantTaskTarget } from "./assistantTasks";
 
 const FOLLOW_END = { animated: false, on: { dataChange: true, itemLayout: true, layout: true } };
@@ -178,10 +174,7 @@ export function AssistantFeed(props: {
   readonly busy: boolean;
   readonly doneTaskIds: ReadonlySet<string>;
   readonly savedTasks: ReadonlyArray<AssistantTask>;
-  readonly suggestedTitles?: Readonly<Record<string, string>>;
-  readonly onSuggestTaskTitles?: (
-    candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
-  ) => Promise<unknown>;
+  readonly tasksLoaded: boolean;
   readonly canAddTask: boolean;
   readonly canOperateTasks: boolean;
   /** Room for the bar the feed scrolls under. */
@@ -196,11 +189,7 @@ export function AssistantFeed(props: {
   readonly onFarFromEndChange: (far: boolean) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onOpenTask: (target: AssistantTaskTarget) => void;
-  readonly onAddTaskFromMessage: (
-    messageId: string,
-    text: string,
-    candidate?: AssistantTaskDraftCandidate | null,
-  ) => void;
+  readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
   readonly onSetTaskDone: (task: AssistantTask, done: boolean) => void;
   readonly onStartTask: (task: AssistantTask) => void;
   readonly onRespondChildApproval: (
@@ -278,40 +267,26 @@ export function AssistantFeed(props: {
       props.busy,
     ],
   );
-  const recentCandidateTrigger = useMemo(
-    () =>
-      rows
-        .filter((row) => row.kind === "assistant" && !row.streaming && row.briefing === null)
-        .slice(-3)
-        .map((row) => row.id)
-        .join(","),
-    [rows],
-  );
-  const requestRecentChipTitles = useEffectEvent(() => {
-    const suggest = props.onSuggestTaskTitles;
-    if (!suggest) return;
-    const recentRows = rows
-      .filter((row) => row.kind === "assistant" && !row.streaming && row.briefing === null)
-      .slice(-3);
-    const candidates = recentRows.flatMap((row) =>
-      row.kind === "assistant" ? extractAssistantTaskCandidates(row.text) : [],
-    );
-    if (candidates.length > 0) {
-      void suggest(candidates);
-    }
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server's text generator to refine multi-job chip labels for newly finished replies
-  useEffect(() => {
-    if (!props.canAddTask || !props.environmentId || !recentCandidateTrigger) {
-      return;
-    }
-    requestRecentChipTitles();
-  }, [props.canAddTask, props.environmentId, recentCandidateTrigger]);
   const statusLabel = props.busy ? liveActivityLabel(props.items, gt) : "";
   const savedTaskById = useMemo(
     () => new Map(props.savedTasks.map((task) => [task.id, task] as const)),
     [props.savedTasks],
   );
+  const savedTaskRowIdsInFeed = useMemo(
+    () => new Set(rows.flatMap((row) => (row.kind === "saved-task" ? [row.taskId] : []))),
+    [rows],
+  );
+  const manualTasksByMessageId = useMemo(() => {
+    const byMessage = new Map<string, Array<AssistantTask>>();
+    for (const task of props.savedTasks) {
+      if (!task.sourceMessageId || task.status === "dismissed") continue;
+      if (savedTaskRowIdsInFeed.has(task.id)) continue;
+      const list = byMessage.get(task.sourceMessageId);
+      if (list) list.push(task);
+      else byMessage.set(task.sourceMessageId, [task]);
+    }
+    return byMessage;
+  }, [props.savedTasks, savedTaskRowIdsInFeed]);
 
   const frameWidth = Math.max(240, (viewportSize.width > 0 ? viewportSize.width : width) - 32);
   const markdownWidth = frameWidth - CARD_PADDING * 2;
@@ -389,7 +364,9 @@ export function AssistantFeed(props: {
           props.childApprovals,
           props.doneTaskIds,
           props.savedTasks,
+          props.tasksLoaded,
           props.canAddTask,
+          props.canOperateTasks,
         ]}
         keyExtractor={(row) => row.id}
         getItemType={(row) => row.kind}
@@ -463,170 +440,72 @@ export function AssistantFeed(props: {
                 props.canAddTask &&
                 !item.streaming &&
                 item.briefing === null &&
-                item.text.length > 0;
-              const taskPlan =
-                showAddTask ||
-                props.savedTasks.some(
-                  (task) => task.sourceMessageId === item.id && task.status !== "dismissed",
-                )
-                  ? planAssistantMessageTaskActions({
-                      messageId: item.id,
-                      text: item.text,
-                      savedTasks: props.savedTasks,
-                      suggestedTitles: props.suggestedTitles,
-                    })
-                  : null;
-              const showTaskBar =
-                taskPlan !== null &&
-                (showAddTask ||
-                  (taskPlan.mode === "per-candidate"
-                    ? taskPlan.slots.some((slot) => slot.kind === "saved")
-                    : taskPlan.linkedTasks.length > 0));
-              const renderLinkedChip = (linked: AssistantTask) => {
-                const done = linked.status === "done";
-                return (
-                  <Pressable
-                    key={linked.id}
-                    accessibilityRole="button"
-                    accessibilityHint={gt("Opens the task")}
-                    onPress={() =>
-                      props.onOpenTask({
-                        kind: "task",
-                        taskId: linked.id,
-                        title: linked.title,
-                      })
-                    }
-                    className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 active:opacity-70"
-                  >
-                    <SymbolView
-                      name={done ? "checkmark.circle.fill" : "circle.dashed"}
-                      size={13}
-                      tintColorClassName={done ? "accent-icon-muted" : "accent-icon"}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      className={
-                        done
-                          ? "shrink text-xs font-t3-medium text-foreground-muted"
-                          : "shrink text-xs font-t3-medium text-foreground"
-                      }
-                      style={done ? { textDecorationLine: "line-through" } : undefined}
-                    >
-                      {linked.title}
-                    </Text>
-                    <SymbolView
-                      name="chevron.right"
-                      size={10}
-                      tintColorClassName="accent-icon-muted"
-                    />
-                  </Pressable>
-                );
-              };
+                item.text.trim().length > 0;
+              const linkedTasks = manualTasksByMessageId.get(item.id) ?? [];
               // Each message is its own card, so consecutive messages never read as one.
               return (
                 <View className="gap-3 py-2">
                   {item.text ? (
-                    <View className="overflow-hidden rounded-[24px] bg-grouped-card px-4 py-3.5">
-                      <MarkdownImageAvailableWidthContext value={markdownWidth}>
-                        <SelectableMarkdownText
-                          markdown={item.text}
-                          writingDirection={markdownProseDirection(item.text)}
-                          textStyle={styles.nativeTextStyle}
-                          tableHorizontalOverflow={CARD_PADDING}
-                          renderImage={renderImage}
-                          resolveImageSource={resolveImageSource}
-                          onLinkPress={(href) => {
-                            if (/^https?:\/\//i.test(href)) {
-                              void tryOpenExternalUrl(href, "markdown-link");
-                            }
-                          }}
-                        />
-                      </MarkdownImageAvailableWidthContext>
-                      {showTaskBar && taskPlan ? (
-                        <View className="mt-3 flex-row flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
-                          {taskPlan.mode === "per-candidate" ? (
-                            <>
-                              {taskPlan.slots.map((slot) =>
-                                slot.kind === "saved" ? (
-                                  renderLinkedChip(slot.task)
-                                ) : showAddTask ? (
-                                  <Pressable
-                                    key={slot.candidate.title}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={gt("Add task: {title}", {
-                                      title: slot.candidate.title,
-                                    })}
-                                    onPress={() =>
-                                      props.onAddTaskFromMessage(item.id, item.text, slot.candidate)
-                                    }
-                                    className="max-w-full flex-row items-center gap-1 rounded-full border border-dashed border-border/80 bg-card/80 px-2.5 py-1 active:opacity-70"
-                                  >
-                                    <SymbolView
-                                      name="plus"
-                                      size={12}
-                                      tintColorClassName="accent-icon-muted"
-                                    />
-                                    <Text
-                                      numberOfLines={1}
-                                      className="shrink text-xs font-t3-medium text-foreground-muted"
-                                    >
-                                      {slot.candidate.title}
-                                    </Text>
-                                  </Pressable>
-                                ) : null,
-                              )}
-                              {showAddTask && taskPlan.unaddedCandidates.length === 0 ? (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  onPress={() =>
-                                    props.onAddTaskFromMessage(item.id, item.text, null)
-                                  }
-                                  className="flex-row items-center gap-1 rounded-full border border-border/70 bg-card/80 px-2.5 py-1 active:opacity-70"
-                                >
-                                  <SymbolView
-                                    name="plus"
-                                    size={12}
-                                    tintColorClassName="accent-icon-muted"
-                                  />
-                                  <Text className="text-xs font-t3-medium text-foreground-muted">
-                                    {gt("Add another task")}
-                                  </Text>
-                                </Pressable>
-                              ) : null}
-                            </>
-                          ) : (
-                            <>
-                              {taskPlan.linkedTasks.map(renderLinkedChip)}
-                              {showAddTask ? (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  onPress={() =>
-                                    props.onAddTaskFromMessage(
-                                      item.id,
-                                      item.text,
-                                      taskPlan.linkedTasks.length > 0
-                                        ? null
-                                        : taskPlan.defaultDraft,
-                                    )
-                                  }
-                                  className="flex-row items-center gap-1 rounded-full border border-border/70 bg-card/80 px-2.5 py-1 active:opacity-70"
-                                >
-                                  <SymbolView
-                                    name="plus"
-                                    size={12}
-                                    tintColorClassName="accent-icon-muted"
-                                  />
-                                  <Text className="text-xs font-t3-medium text-foreground-muted">
-                                    {taskPlan.linkedTasks.length > 0
-                                      ? gt("Add another task")
-                                      : gt("Add to tasks")}
-                                  </Text>
-                                </Pressable>
-                              ) : null}
-                            </>
-                          )}
+                    <View className="relative overflow-hidden rounded-[24px] bg-grouped-card px-4 py-3.5">
+                      {showAddTask ? (
+                        <View className="absolute top-2.5 right-2.5 z-10">
+                          <Menu
+                            accessible
+                            accessibilityRole="button"
+                            accessibilityLabel={gt("Message actions")}
+                            actions={[
+                              { id: "add-task", title: gt("Add as task"), image: "plus.circle" },
+                            ]}
+                            onPressAction={({ nativeEvent }) => {
+                              if (nativeEvent.event === "add-task") {
+                                props.onAddTaskFromMessage(item.id, item.text);
+                              }
+                            }}
+                          >
+                            <View className="h-7 w-7 items-center justify-center rounded-full opacity-60">
+                              <SymbolView
+                                name="ellipsis"
+                                size={15}
+                                tintColorClassName="accent-icon-muted"
+                              />
+                            </View>
+                          </Menu>
                         </View>
                       ) : null}
+                      <View className={showAddTask ? "pr-7" : undefined}>
+                        <MarkdownImageAvailableWidthContext value={markdownWidth}>
+                          <SelectableMarkdownText
+                            markdown={item.text}
+                            writingDirection={markdownProseDirection(item.text)}
+                            textStyle={styles.nativeTextStyle}
+                            tableHorizontalOverflow={CARD_PADDING}
+                            renderImage={renderImage}
+                            resolveImageSource={resolveImageSource}
+                            onLinkPress={(href) => {
+                              if (/^https?:\/\//i.test(href)) {
+                                void tryOpenExternalUrl(href, "markdown-link");
+                              }
+                            }}
+                          />
+                        </MarkdownImageAvailableWidthContext>
+                      </View>
+                    </View>
+                  ) : null}
+                  {linkedTasks.length > 0 ? (
+                    <View className="gap-2">
+                      {linkedTasks.map((linked) => (
+                        <AssistantDuetTaskRow
+                          key={linked.id}
+                          variant="card"
+                          task={linked}
+                          canOperate={props.canOperateTasks}
+                          onOpen={(task) =>
+                            props.onOpenTask({ kind: "task", taskId: task.id, title: task.title })
+                          }
+                          onStart={props.onStartTask}
+                          onSetDone={props.onSetTaskDone}
+                        />
+                      ))}
                     </View>
                   ) : null}
                   {item.briefing ? (
@@ -643,82 +522,59 @@ export function AssistantFeed(props: {
 
             case "saved-task": {
               const live = savedTaskById.get(item.taskId as AssistantTask["id"]) ?? null;
-              if (live?.status === "dismissed") return null;
-              const done = live?.status === "done";
-              const started = live?.status === "started";
-              const title = live?.title ?? item.title;
-              const summary = live?.summary ?? null;
-              const doneSteps = live ? live.steps.filter((step) => step.done).length : 0;
-              const totalSteps = live?.steps.length ?? 0;
-              const meta = [
-                summary,
-                totalSteps > 0
-                  ? gt("{done}/{total} steps", { done: doneSteps, total: totalSteps })
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(" · ");
+              if (live?.status === "dismissed" || (props.tasksLoaded && !live)) return null;
+              if (live) {
+                return (
+                  <View className="py-1.5">
+                    <AssistantDuetTaskRow
+                      variant="card"
+                      task={live}
+                      canOperate={props.canOperateTasks}
+                      onOpen={(task) =>
+                        props.onOpenTask({ kind: "task", taskId: task.id, title: task.title })
+                      }
+                      onStart={props.onStartTask}
+                      onSetDone={props.onSetTaskDone}
+                    />
+                  </View>
+                );
+              }
               return (
                 <View className="py-1.5">
-                  <View className="flex-row items-center gap-3 rounded-2xl border border-border/70 bg-card px-3.5 py-3">
-                    <Pressable
-                      accessibilityRole="checkbox"
-                      accessibilityLabel={done ? gt("Reopen") : gt("Mark as done")}
-                      accessibilityState={{
-                        checked: done,
-                        disabled: !live || !props.canOperateTasks,
-                      }}
-                      disabled={!live || !props.canOperateTasks}
-                      hitSlop={8}
-                      onPress={() => live && props.onSetTaskDone(live, !done)}
-                      className="active:opacity-60"
-                    >
+                  <View className="flex-row items-center gap-3 rounded-2xl border border-border/70 bg-grouped-card px-3.5 py-2.5">
+                    <View className="w-6 items-center justify-center">
                       <SymbolView
-                        name={done ? "checkmark.circle.fill" : "circle.dashed"}
+                        name="circle.dashed"
                         size={20}
-                        tintColorClassName={done ? "accent-icon-muted" : "accent-icon"}
+                        tintColorClassName="accent-icon-muted"
                       />
-                    </Pressable>
+                    </View>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityHint={gt("Opens the task")}
-                      onPress={() => props.onOpenTask({ kind: "task", taskId: item.taskId, title })}
+                      onPress={() =>
+                        props.onOpenTask({ kind: "task", taskId: item.taskId, title: item.title })
+                      }
                       className="min-w-0 flex-1 gap-0.5 active:opacity-60"
                     >
                       <Text
-                        numberOfLines={2}
-                        className={
-                          done
-                            ? "text-base font-t3-medium text-foreground-muted"
-                            : "text-base font-t3-medium text-primary-text"
-                        }
-                        style={{ textDecorationLine: done ? "line-through" : "underline" }}
+                        numberOfLines={1}
+                        className="text-[15.5px] leading-5 font-t3-semibold text-foreground"
                       >
-                        {title}
+                        {item.title}
                       </Text>
-                      {meta ? (
-                        <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                          {meta}
-                        </Text>
-                      ) : null}
-                    </Pressable>
-                    {live && !done && !started && props.canOperateTasks ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => props.onStartTask(live)}
-                        className="rounded-full border border-border px-3 py-1.5 active:opacity-70"
+                      <Text
+                        numberOfLines={1}
+                        className="text-[13.5px] leading-5 text-foreground-muted"
                       >
-                        <Text className="text-xs font-t3-semibold text-foreground">
-                          {gt("Start")}
-                        </Text>
-                      </Pressable>
-                    ) : (
-                      <SymbolView
-                        name="chevron.right"
-                        size={13}
-                        tintColorClassName="accent-icon-muted"
-                      />
-                    )}
+                        {gt("Suggested", { $context: "task status, proposed by the Assistant" })}
+                      </Text>
+                    </Pressable>
+                    <View className="h-9 items-center justify-center rounded-full border border-border/80 bg-card px-4 opacity-45">
+                      <Text className="text-sm font-t3-semibold text-foreground">
+                        {gt("Start")}
+                      </Text>
+                    </View>
                   </View>
                 </View>
               );

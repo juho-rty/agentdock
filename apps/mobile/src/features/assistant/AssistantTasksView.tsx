@@ -389,7 +389,7 @@ function TodosSection(props: {
   const renderRows = (tasks: ReadonlyArray<AssistantTask>) => (
     <View className="gap-1">
       {tasks.map((task) => (
-        <TodoRow
+        <AssistantDuetTaskRow
           key={task.id}
           task={task}
           canOperate={props.canOperate}
@@ -602,18 +602,20 @@ function TodosSection(props: {
   );
 }
 
-function TodoRow(props: {
+export function AssistantDuetTaskRow(props: {
   readonly task: AssistantTask;
   readonly canOperate: boolean;
+  readonly variant?: "list" | "card";
   readonly onOpen: (task: AssistantTask) => void;
   readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
-  readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
+  readonly onDelete?: ((task: AssistantTask, deleteReminder: boolean) => void) | undefined;
 }) {
   const gt = useGT();
   const { task } = props;
   const done = task.status === "done";
   const started = task.status === "started";
+  const card = props.variant === "card";
   const sourceKind = assistantTaskSourceKind(task);
   const subtitle =
     task.summary?.trim() ||
@@ -621,11 +623,22 @@ function TodoRow(props: {
     (started
       ? gt("Started", { $context: "task status" })
       : gt("Suggested", { $context: "task status, proposed by the Assistant" }));
-  const confirmDelete = () =>
-    confirmDeleteAssistantTask(gt, task, (deleteReminder) => props.onDelete(task, deleteReminder));
+  const confirmDelete = props.onDelete
+    ? () => {
+        const onDelete = props.onDelete;
+        if (onDelete) {
+          confirmDeleteAssistantTask(gt, task, (deleteReminder) => onDelete(task, deleteReminder));
+        }
+      }
+    : undefined;
 
   return (
-    <View className="flex-row items-center gap-3 py-2">
+    <View
+      className={cn(
+        "flex-row items-center gap-3",
+        card ? "rounded-2xl border border-border/70 bg-grouped-card px-3.5 py-2.5" : "py-2",
+      )}
+    >
       <Pressable
         accessibilityRole="checkbox"
         accessibilityLabel={done ? gt("Reopen") : gt("Mark as done")}
@@ -649,13 +662,19 @@ function TodoRow(props: {
         accessibilityRole="button"
         accessibilityHint={gt("Opens the task")}
         accessibilityActions={
-          props.canOperate ? [{ name: "delete", label: gt("Delete task") }] : undefined
+          props.canOperate && confirmDelete
+            ? [{ name: "delete", label: gt("Delete task") }]
+            : undefined
         }
-        onAccessibilityAction={(event) => {
-          if (event.nativeEvent.actionName === "delete") confirmDelete();
-        }}
+        onAccessibilityAction={
+          confirmDelete
+            ? (event) => {
+                if (event.nativeEvent.actionName === "delete") confirmDelete();
+              }
+            : undefined
+        }
         onPress={() => props.onOpen(task)}
-        onLongPress={props.canOperate ? confirmDelete : undefined}
+        onLongPress={props.canOperate && confirmDelete ? confirmDelete : undefined}
         className="min-w-0 flex-1 gap-0.5 active:opacity-60"
       >
         <Text

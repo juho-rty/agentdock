@@ -311,6 +311,9 @@ describe("AssistantTaskService", () => {
                     detail: "upstream failed",
                   });
                 }
+                if (input.message.includes("fragmented")) {
+                  return { title: "저장하기 전에 이름을 직접 고칠 수" };
+                }
                 return { title: "노출도 명단 제출" };
               }),
           }),
@@ -330,15 +333,21 @@ describe("AssistantTaskService", () => {
                 id: "fail",
                 title: "Please remember to send the failing draft before Friday 5pm.",
               },
+              {
+                id: "fragmented",
+                title: "월요일까지 학부사무실에 노출도 평가 대상 명단 제출하기",
+                description: "fragmented model output test",
+              },
             ],
           });
           assert.deepStrictEqual(first.titles, {
             short: "노출도 명단 제출",
             nml: "NML 리비전 계획",
             fail: "Send failing draft",
+            fragmented: "노출도 평가 명단 제출",
           });
           // Already-short item did not call TextGeneration.
-          assert.strictEqual((yield* Ref.get(calls)).length, 2);
+          assert.strictEqual((yield* Ref.get(calls)).length, 3);
 
           // Second call hits the cache for "nml" without re-invoking TextGeneration.
           const cached = yield* tasks.suggestTitles({
@@ -351,7 +360,7 @@ describe("AssistantTaskService", () => {
             ],
           });
           assert.strictEqual(cached.titles["nml-again"], "NML 리비전 계획");
-          assert.strictEqual((yield* Ref.get(calls)).length, 2);
+          assert.strictEqual((yield* Ref.get(calls)).length, 3);
         }).pipe(Effect.provide(serviceLayer(fake.layer, { textGeneration: fakeTextGeneration })));
 
         // Without TextGeneration wired, heuristic shortening still returns crisp titles.

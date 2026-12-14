@@ -8,10 +8,16 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { assistantProjectKeys, isAssistantThread } from "@t3tools/client-runtime/state/projects";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  extractThreadNotificationDetail,
+  formatThreadNotificationBody,
+  type ThreadNotificationDetailKind,
+} from "@t3tools/shared/threadNotificationText";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
@@ -24,6 +30,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { environmentSummaries } from "../state/presentation";
 import { environmentProjects } from "../state/projects";
 import { environmentShell } from "../state/shell";
@@ -59,8 +66,58 @@ type ToastId = ReturnType<typeof toastManager.add>;
 interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
+  lastThreads: ReadonlyArray<OrchestrationV2ThreadShell>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
+}
+
+function detailKindFor(
+  kind: ThreadNotificationKind,
+  status: SidebarThreadStatus,
+): ThreadNotificationDetailKind {
+  if (kind === "completion") return "completed";
+  switch (status) {
+    case "approval":
+    case "input":
+    case "failed":
+    case "limited":
+    case "request":
+      return status;
+    default:
+      return "input";
+  }
+}
+
+function resolvePreviewTargetThreadId(
+  parent: OrchestrationV2ThreadShell,
+  subagentRequest: PendingSubagentRequest | null,
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+): ThreadId {
+  if (
+    parent.pendingRuntimeRequest !== null &&
+    parent.pendingRuntimeRequest.kind !== "auth_refresh"
+  ) {
+    return parent.id;
+  }
+  if (subagentRequest !== null) {
+    const queue: Array<ThreadId> = [parent.id];
+    const seen = new Set<ThreadId>(queue);
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const candidate of threads) {
+        if (seen.has(candidate.id) || candidate.lineage?.parentThreadId !== current) continue;
+        seen.add(candidate.id);
+        if (
+          candidate.pendingRuntimeRequest !== null &&
+          candidate.pendingRuntimeRequest.kind !== "auth_refresh"
+        ) {
+          return candidate.id;
+        }
+        queue.push(candidate.id);
+      }
+    }
+  }
+  return parent.id;
 }
 
 /**
@@ -136,6 +193,7 @@ export function startThreadNotifications(
 
   const present = (
     environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) => {
@@ -165,6 +223,43 @@ export function startThreadNotifications(
         hasNotificationSound(getClientSettings().notificationMode),
       );
     }
+    const detailKind = detailKindFor(kind, status);
+    const initialErrorDetail =
+      (status === "failed" || status === "limited") && state.raw.lastError
+        ? extractThreadNotificationDetail({ kind: status, lastError: state.raw.lastError })
+        : null;
+    const initialBody = formatThreadNotificationBody({
+      threadTitle: thread.title,
+      detail: initialErrorDetail,
+    });
+    const fetchEnrichedBody = async (): Promise<string | null> => {
+      try {
+        const targetThreadId = resolvePreviewTargetThreadId(
+          state.raw,
+          state.subagentRequest,
+          entry.lastThreads,
+        );
+        const result = await runAtomCommand(
+          registry,
+          orchestrationEnvironment.threadPreview,
+          { environmentId, input: { threadId: targetThreadId } },
+          { reportFailure: false },
+        );
+        if (result._tag !== "Success") return null;
+        const detail = extractThreadNotificationDetail({
+          kind: detailKind,
+          items: result.value.items,
+          lastError: state.raw.lastError ?? null,
+        });
+        if (!detail) return null;
+        return formatThreadNotificationBody({
+          threadTitle: thread.title,
+          detail,
+        });
+      } catch {
+        return null;
+      }
+    };
     if (
       inAppNotificationsEnabled &&
       document.visibilityState === "visible" &&
@@ -176,7 +271,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: initialBody,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -204,6 +299,13 @@ export function startThreadNotifications(
         },
       });
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      if (initialErrorDetail === null && typeof toastManager.update === "function") {
+        void fetchEnrichedBody().then((enrichedBody) => {
+          if (!enrichedBody || enrichedBody === initialBody) return;
+          if (!(openToasts.get(toastKey) ?? []).includes(toastId)) return;
+          toastManager.update(toastId, { description: enrichedBody });
+        });
+      }
       return;
     }
     if (
@@ -215,15 +317,8 @@ export function startThreadNotifications(
       Notification.permission !== "granted"
     )
       return;
-    try {
-      const notification = new Notification(title, {
-        body: thread.title,
-        tag: threadNotificationTag(environmentId, thread.id),
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
-      });
-      trackNotification(environmentId, thread.id, notification);
+    const tag = threadNotificationTag(environmentId, thread.id);
+    const wireNotification = (notification: Notification) => {
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();
@@ -233,6 +328,35 @@ export function startThreadNotifications(
           params: { environmentId, threadId: thread.id },
         });
       });
+    };
+    try {
+      const notification = new Notification(title, {
+        body: initialBody,
+        tag,
+        silent: true,
+        // Windows drops clicks after a toast moves into Notification Center.
+        requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
+      });
+      trackNotification(environmentId, thread.id, notification);
+      wireNotification(notification);
+      if (initialErrorDetail === null) {
+        void fetchEnrichedBody().then((enrichedBody) => {
+          if (!enrichedBody || enrichedBody === initialBody) return;
+          if (pending.get(tag)?.notification !== notification) return;
+          try {
+            const replacement = new Notification(title, {
+              body: enrichedBody,
+              tag,
+              silent: true,
+              requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
+            });
+            trackNotification(environmentId, thread.id, replacement);
+            wireNotification(replacement);
+          } catch {
+            // Keep the initial desktop notification if updating fails.
+          }
+        });
+      }
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
     }
@@ -243,6 +367,7 @@ export function startThreadNotifications(
     entry: WatchedEnvironment,
     threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   ) => {
+    entry.lastThreads = threads;
     const previous = entry.previous;
     const next = new Map<ThreadId, NotificationState>();
     // A parent here also hears of what its tasks on linked environments ask.
@@ -325,11 +450,12 @@ export function startThreadNotifications(
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
       previous: new Map(),
+      lastThreads: [],
       reconnecting: false,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state) present(environmentId, entry, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;

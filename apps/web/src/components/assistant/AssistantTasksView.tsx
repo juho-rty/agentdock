@@ -301,16 +301,19 @@ function TaskSourceBadge(props: { readonly kind: AssistantTaskSourceBadgeKind })
   }
 }
 
-function AssistantTodoRow(props: {
+export function AssistantDuetTaskRow(props: {
   readonly task: AssistantTask;
-  readonly busy: boolean;
+  readonly busy?: boolean;
+  readonly disabled?: boolean;
+  readonly variant?: "list" | "card";
   readonly onOpen: (task: AssistantTask) => void;
   readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
-  readonly onDelete: (task: AssistantTask) => void;
+  readonly onDelete?: (task: AssistantTask) => void;
 }) {
   const gt = useGT();
   const { task } = props;
+  const variant = props.variant ?? "list";
   const done = task.status === "done";
   const started = task.status === "started";
   const sourceKind = assistantTaskSourceKind(task);
@@ -318,16 +321,18 @@ function AssistantTodoRow(props: {
     task.summary?.trim() ||
     task.description.split("\n")[0]?.trim() ||
     (started ? gt("Started") : gt("Suggested"));
+  const busy = props.busy === true;
+  const actionDisabled = busy || props.disabled === true;
 
-  return (
-    <li className="group/todo flex items-center gap-3 py-2.5">
+  const content = (
+    <>
       <button
         type="button"
-        disabled={props.busy}
+        disabled={busy}
         aria-label={done ? gt("Reopen") : gt("Mark as done")}
         aria-pressed={done}
         onClick={() => props.onSetDone(task, !done)}
-        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-60"
+        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-60"
       >
         {done ? <AssistantCheckCircle done /> : <TaskSourceBadge kind={sourceKind} />}
       </button>
@@ -338,39 +343,57 @@ function AssistantTodoRow(props: {
       >
         <span
           className={cn(
-            "block overflow-hidden whitespace-nowrap text-base leading-snug font-semibold [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]",
+            "block overflow-hidden whitespace-nowrap leading-snug font-semibold [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]",
+            variant === "card" ? "text-sm" : "text-base",
             done ? "text-muted-foreground line-through" : "text-foreground",
           )}
         >
           {task.title}
         </span>
-        <span className="mt-0.5 block overflow-hidden whitespace-nowrap text-sm leading-snug text-muted-foreground [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]">
+        <span
+          className={cn(
+            "mt-0.5 block overflow-hidden whitespace-nowrap leading-snug text-muted-foreground [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]",
+            variant === "card" ? "text-xs" : "text-sm",
+          )}
+        >
           {subtitle}
         </span>
       </button>
       <div className="flex shrink-0 items-center gap-1">
-        <span className="opacity-0 transition-opacity group-hover/todo:opacity-100 focus-within:opacity-100">
-          <Button
-            size="icon-xs"
-            variant="ghost-destructive"
-            aria-label={gt("Delete task")}
-            disabled={props.busy}
-            onClick={() => props.onDelete(task)}
-          >
-            <Trash2Icon />
-          </Button>
-        </span>
+        {variant === "list" && props.onDelete ? (
+          <span className="opacity-0 transition-opacity group-hover/todo:opacity-100 focus-within:opacity-100">
+            <Button
+              size="icon-xs"
+              variant="ghost-destructive"
+              aria-label={gt("Delete task")}
+              disabled={busy}
+              onClick={() => props.onDelete?.(task)}
+            >
+              <Trash2Icon />
+            </Button>
+          </span>
+        ) : null}
         <button
           type="button"
-          disabled={props.busy}
+          disabled={actionDisabled}
           onClick={() => (done ? props.onSetDone(task, false) : props.onStart(task))}
-          className="h-8 cursor-pointer rounded-full border border-border/80 bg-card px-4 text-sm font-medium text-foreground shadow-2xs transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-50"
+          className="h-8 cursor-pointer rounded-full border border-border/80 bg-card px-4 text-sm font-medium text-foreground shadow-2xs transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-50"
         >
           {done ? gt("Reopen") : started ? gt("Open") : gt("Start")}
         </button>
       </div>
-    </li>
+    </>
   );
+
+  if (variant === "card") {
+    return (
+      <div className="flex items-center gap-3 rounded-2xl border border-border/70 bg-card px-4 py-2.5 shadow-2xs transition-colors hover:border-border">
+        {content}
+      </div>
+    );
+  }
+
+  return <li className="group/todo flex items-center gap-3 py-2.5">{content}</li>;
 }
 
 function DuetTaskGroupHeader(props: {
@@ -438,8 +461,9 @@ function AssistantTodosSection(props: {
     grouped.important.length > 0 || grouped.suggested.length > 0 || grouped.done.length > 0;
 
   const renderRow = (task: AssistantTask) => (
-    <AssistantTodoRow
+    <AssistantDuetTaskRow
       key={task.id}
+      variant="list"
       task={task}
       busy={props.busyId === task.id}
       onOpen={props.onOpen}

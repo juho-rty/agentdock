@@ -10,7 +10,6 @@ import { useGT } from "gt-react";
 import { CircleDashedIcon, PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
-import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -31,8 +30,6 @@ export type AssistantAddTaskSource =
       readonly kind: "message";
       readonly messageId: string;
       readonly text: string;
-      /** Specific job picked from the message, or null to start blank for that message. */
-      readonly candidate?: AssistantTaskDraftCandidate | null;
       readonly nonce: number;
     };
 
@@ -92,25 +89,14 @@ function AssistantAddTaskForm(props: {
   const notesId = useId();
   const stepInputId = useId();
 
-  const explicitCandidate = props.source.kind === "message" ? props.source.candidate : undefined;
-  const parsed =
-    props.source.kind === "message" && explicitCandidate === undefined
-      ? buildAssistantTaskDraftFromMessage(props.source.text)
-      : null;
-  const candidates = parsed?.candidates ?? [];
   const initialDraft: AssistantTaskDraftCandidate =
-    explicitCandidate === null
-      ? { title: "", summary: "", description: "", steps: [] }
-      : (explicitCandidate ??
-        candidates[0] ??
-        parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] });
+    props.source.kind === "message"
+      ? buildAssistantTaskDraftFromMessage(props.source.text)
+      : { title: "", summary: "", description: "", steps: [] };
   const initialKey = initialDraft.title ? assistantTaskTitleCacheKey(initialDraft) : "";
   const initialShortTitle =
     (initialKey ? props.suggestedTitles?.[initialKey] : undefined) ?? initialDraft.title;
 
-  const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(
-    candidates.length > 0 ? 0 : -1,
-  );
   const [title, setTitle] = useState(initialShortTitle);
   const titleEditedRef = useRef(false);
   const [dueAt, setDueAt] = useState(initialDraft.dueAt ?? "");
@@ -143,17 +129,6 @@ function AssistantAddTaskForm(props: {
   useEffect(() => {
     void refineInitialTitle();
   }, []);
-
-  const applyDraft = (draft: AssistantTaskDraftCandidate, index: number) => {
-    setSelectedCandidateIndex(index);
-    titleEditedRef.current = false;
-    const key = assistantTaskTitleCacheKey(draft);
-    setTitle(props.suggestedTitles?.[key] ?? draft.title);
-    setDueAt(draft.dueAt ?? "");
-    setSummary(draft.summary);
-    setDescription(draft.description);
-    setSteps(draft.steps);
-  };
 
   const addStep = () => {
     const trimmed = newStep.trim();
@@ -202,32 +177,6 @@ function AssistantAddTaskForm(props: {
       </DialogHeader>
 
       <DialogPanel>
-        {candidates.length > 0 ? (
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-muted-foreground">
-              {gt("Items from this message")}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {candidates.map((candidate, index) => (
-                <button
-                  // oxlint-disable-next-line react/no-array-index-key -- candidate list is static per open
-                  key={index}
-                  type="button"
-                  onClick={() => applyDraft(candidate, index)}
-                  className={cn(
-                    "max-w-full cursor-pointer truncate rounded-full border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                    selectedCandidateIndex === index
-                      ? "border-foreground bg-foreground text-background"
-                      : "border-border bg-muted/40 text-foreground hover:bg-accent",
-                  )}
-                >
-                  {candidate.title}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
         <div className="space-y-1.5">
           <label htmlFor={titleId} className="block text-xs font-medium text-muted-foreground">
             {gt("Title")}

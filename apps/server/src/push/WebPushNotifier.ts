@@ -11,6 +11,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
+import { extractThreadNotificationDetail } from "@t3tools/shared/threadNotificationText";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -61,7 +62,7 @@ import {
 } from "./webPushAlerts.ts";
 import {
   makePeerAlertMemory,
-  peerLastAssistantMessage,
+  peerThreadAlertDetail,
   stepPeerAlerts,
   type PeerAlertMemory,
 } from "./peerWebPushAlerts.ts";
@@ -230,12 +231,17 @@ export const layer = Layer.effectDiscard(
       registration: ApnsRegistrations.ApnsRegistrationRow,
       announcement: Announcement,
       expiresAtSeconds: number,
+      detail: string | null,
     ) {
       const verdict = yield* apns.send({
         deviceToken: registration.deviceToken,
         topic: registration.topic,
         environment: registration.environment,
-        alert: apnsAlert({ ...announcement, labels: parseApnsLabels(registration.labelsJson) }),
+        alert: apnsAlert({
+          ...announcement,
+          detail,
+          labels: parseApnsLabels(registration.labelsJson),
+        }),
         expiresAtSeconds,
       });
       if (verdict.kind === "token-gone") {
@@ -253,9 +259,10 @@ export const layer = Layer.effectDiscard(
       }
     });
 
-    /** No message text: the lock screen shows the alert and a reply may hold secrets. */
+    /** Sends the APNs alert, putting sanitized work/request detail in the body when available. */
     const deliverApns = Effect.fn("WebPushNotifier.deliverApns")(function* (
       announcement: Announcement,
+      detail: string | null,
     ) {
       if (!apns.configured) return;
       const now = yield* DateTime.now;
@@ -265,7 +272,7 @@ export const layer = Layer.effectDiscard(
       yield* Effect.forEach(
         rows,
         (registration) =>
-          sendApns(registration, announcement, expiresAtSeconds).pipe(
+          sendApns(registration, announcement, expiresAtSeconds, detail).pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
                 ? Effect.void
@@ -290,7 +297,7 @@ export const layer = Layer.effectDiscard(
      * Starts every delivery and returns at once, so a slow push service holds nothing up. Each
      * channel logs its own failure, so one failing never cancels the other.
      */
-    const deliverAll = (announcement: Announcement, lastMessage: Effect.Effect<string | null>) => {
+    const deliverAll = (announcement: Announcement, readDetail: Effect.Effect<string | null>) => {
       const logFailure = (channel: string) =>
         Effect.catchCause((cause: Cause.Cause<unknown>) =>
           Cause.hasInterruptsOnly(cause)
@@ -301,21 +308,23 @@ export const layer = Layer.effectDiscard(
                 cause: Cause.pretty(cause),
               }),
         );
-      return Effect.all(
-        [
-          lastMessage.pipe(
-            Effect.flatMap((text) =>
+      return readDetail.pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.flatMap((detail) =>
+          Effect.all(
+            [
               deliver(
                 announcement.threadId,
-                webPushMessage({ ...announcement, lastMessage: text }),
-              ),
-            ),
-            logFailure("web push"),
+                webPushMessage({ ...announcement, lastMessage: detail }),
+              ).pipe(logFailure("web push")),
+              deliverApns(announcement, detail).pipe(logFailure("APNs")),
+            ],
+            { concurrency: "unbounded", discard: true },
           ),
-          deliverApns(announcement).pipe(logFailure("APNs")),
-        ],
-        { concurrency: "unbounded", discard: true },
-      ).pipe(Effect.forkIn(scope), Effect.asVoid);
+        ),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
     };
 
     /** The agent's latest reply on the thread; thinking is not a reply. */
@@ -333,14 +342,76 @@ export const layer = Layer.effectDiscard(
         Effect.orElseSucceed(() => null),
       );
 
+    const readRecentAlertItems = (threadId: ThreadId) =>
+      sql<{ readonly payloadJson: string }>`
+        SELECT payload_json AS payloadJson
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${threadId}
+          AND type IN (
+            'proposed_plan',
+            'approval_request',
+            'user_input_request',
+            'secret_request',
+            'link_request',
+            'dynamic_tool',
+            'command_execution',
+            'error'
+          )
+        ORDER BY ordinal DESC
+        LIMIT 12
+      `.pipe(
+        Effect.map((rows) => {
+          const parsed: Array<unknown> = [];
+          for (const row of rows.toReversed()) {
+            try {
+              parsed.push(JSON.parse(row.payloadJson));
+            } catch {
+              // Ignore malformed projection row.
+            }
+          }
+          return parsed;
+        }),
+        Effect.orElseSucceed((): ReadonlyArray<unknown> => []),
+      );
+
+    const readThreadLastError = (threadId: ThreadId) =>
+      sql<{ readonly lastError: string | null }>`
+        SELECT json_extract(sessions.payload_json, '$.lastError') AS lastError
+        FROM orchestration_v2_projection_provider_sessions AS sessions
+        INNER JOIN orchestration_v2_projection_provider_session_bindings AS bindings
+          ON bindings.provider_session_id = sessions.provider_session_id
+        WHERE bindings.thread_id = ${threadId}
+        ORDER BY sessions.updated_at DESC
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows[0]?.lastError ?? null),
+        Effect.orElseSucceed(() => null),
+      );
+
+    const readThreadAlertDetail = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      kind: WebPushAlertKind,
+    ) {
+      const [lastMessage, items, lastError] = yield* Effect.all(
+        [
+          readLastMessage(threadId),
+          readRecentAlertItems(threadId),
+          kind === "failed" ? readThreadLastError(threadId) : Effect.succeed(null),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return extractThreadNotificationDetail({ kind, items, lastMessage, lastError });
+    });
+
     const announce = (
       environmentId: EnvironmentId,
       thread: AgentAwarenessThread,
       kind: WebPushAlertKind,
+      readDetail: Effect.Effect<string | null> = readThreadAlertDetail(thread.id, kind),
     ) =>
       deliverAll(
         { kind, environmentId, threadId: thread.id, threadTitle: thread.title },
-        readLastMessage(thread.id),
+        readDetail,
       );
 
     const isAssistantBackgroundThread = (thread: AgentAwarenessThread): Effect.Effect<boolean> => {
@@ -395,10 +466,17 @@ export const layer = Layer.effectDiscard(
       announcedChildRequests.set(child.id, requestId);
       const topLevel = yield* findTopLevelThread(child);
       if (topLevel === null || topLevel.archivedAt !== null) return;
+      const childKind = child.pendingRuntimeRequest?.kind === "user_input" ? "input" : "approval";
       yield* announce(
         environmentId,
         topLevel,
-        child.pendingRuntimeRequest?.kind === "user_input" ? "input" : "approval",
+        childKind,
+        readThreadAlertDetail(child.id, childKind).pipe(
+          Effect.filterOrElse(
+            (detail) => detail !== null,
+            () => readThreadAlertDetail(topLevel.id, childKind),
+          ),
+        ),
       );
     });
 
@@ -548,15 +626,19 @@ export const layer = Layer.effectDiscard(
       return [...merged.values()];
     });
 
-    const readPeerLastMessage = (environmentId: EnvironmentId, threadId: string) =>
+    const readPeerAlertDetail = (
+      environmentId: EnvironmentId,
+      threadId: string,
+      kind: WebPushAlertKind,
+    ) =>
       peerMcp
         .call({
           environmentId,
           tool: "t3_thread_read",
           arguments: {
             threadId,
-            view: "messages",
-            limit: 5,
+            view: kind === "completed" ? "messages" : "activity",
+            limit: 8,
             runLimit: 1,
             maxCharsPerItem: 500,
           },
@@ -564,7 +646,7 @@ export const layer = Layer.effectDiscard(
           success: Schema.Unknown,
         })
         .pipe(
-          Effect.map(peerLastAssistantMessage),
+          Effect.map((payload) => peerThreadAlertDetail(payload, kind)),
           Effect.orElseSucceed(() => null),
         );
 
@@ -590,9 +672,7 @@ export const layer = Layer.effectDiscard(
             threadId: alert.threadId as ThreadId,
             threadTitle: alert.threadTitle,
           },
-          alert.kind === "completed"
-            ? readPeerLastMessage(environmentId, alert.threadId)
-            : Effect.succeed(null),
+          readPeerAlertDetail(environmentId, alert.detailThreadId ?? alert.threadId, alert.kind),
         );
       }
       return recheckAt;

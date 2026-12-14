@@ -13,8 +13,15 @@ import {
 } from "@t3tools/client-runtime/state/thread-notification-gate";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  extractThreadNotificationDetail,
+  formatThreadNotificationBody,
+  notificationPlainExcerpt,
+  type ThreadNotificationDetailKind,
+} from "@t3tools/shared/threadNotificationText";
 import * as Option from "effect/Option";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import * as Notifications from "expo-notifications";
@@ -22,6 +29,7 @@ import { msg } from "gt-react-native";
 import { Platform } from "react-native";
 
 import { m } from "../../i18n/messages";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentProjects } from "../../state/projects";
 import { environmentShell } from "../../state/shell";
@@ -123,9 +131,61 @@ function notificationsEnabled(registry: AtomRegistry.AtomRegistry): boolean {
   );
 }
 
+const PREVIEW_DETAIL_TIMEOUT_MS = 800;
+
+function detailKindFor(
+  kind: ThreadNotificationKind,
+  status: AttentionStatus | null,
+): ThreadNotificationDetailKind {
+  if (kind === "completion") return "completed";
+  switch (status) {
+    case "approval":
+    case "input":
+    case "failed":
+    case "limited":
+    case "request":
+      return status;
+    default:
+      return "input";
+  }
+}
+
+function resolvePreviewTargetThreadId(
+  parent: OrchestrationV2ThreadShell,
+  subagentRequest: PendingSubagentRequest | null,
+  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
+): ThreadId {
+  if (
+    parent.pendingRuntimeRequest !== null &&
+    parent.pendingRuntimeRequest.kind !== "auth_refresh"
+  ) {
+    return parent.id;
+  }
+  if (subagentRequest !== null) {
+    const queue: Array<ThreadId> = [parent.id];
+    const seen = new Set<ThreadId>(queue);
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const candidate of threads) {
+        if (seen.has(candidate.id) || candidate.lineage?.parentThreadId !== current) continue;
+        seen.add(candidate.id);
+        if (
+          candidate.pendingRuntimeRequest !== null &&
+          candidate.pendingRuntimeRequest.kind !== "auth_refresh"
+        ) {
+          return candidate.id;
+        }
+        queue.push(candidate.id);
+      }
+    }
+  }
+  return parent.id;
+}
+
 interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
+  lastThreads: ReadonlyArray<OrchestrationV2ThreadShell>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
@@ -140,8 +200,37 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
   if (Platform.OS !== "ios" && Platform.OS !== "android") return () => {};
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
 
-  const present = (
+  const readPreviewItems = async (
     environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ): Promise<ReadonlyArray<unknown> | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        runAtomCommand(
+          registry,
+          orchestrationEnvironment.threadPreview,
+          { environmentId, input: { threadId } },
+          { reportFailure: false },
+        ),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), PREVIEW_DETAIL_TIMEOUT_MS);
+        }),
+      ]);
+      if (result !== null && result._tag === "Success") {
+        return result.value.items;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
+  const presentAsync = async (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) => {
@@ -150,17 +239,72 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
     if (isAlertedThroughApns(environmentId)) return;
     const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
     if (hidden.has(threadKey({ environmentId, threadId: state.thread.id }))) return;
+
+    const detailKind = detailKindFor(kind, state.status);
+    let detail =
+      (state.status === "failed" || state.status === "limited") && state.raw.lastError
+        ? extractThreadNotificationDetail({ kind: state.status, lastError: state.raw.lastError })
+        : null;
+    if (detail === null) {
+      const targetThreadId = resolvePreviewTargetThreadId(
+        state.raw,
+        state.subagentRequest,
+        entry.lastThreads,
+      );
+      const items = await readPreviewItems(environmentId, targetThreadId);
+      if (items !== null) {
+        detail = extractThreadNotificationDetail({
+          kind: detailKind,
+          items,
+          lastError: state.raw.lastError ?? null,
+        });
+      } else if (state.raw.lastError) {
+        detail = extractThreadNotificationDetail({
+          kind: detailKind,
+          lastError: state.raw.lastError,
+        });
+      }
+    }
+
+    if (!notificationsEnabled(registry) || isAlertedThroughApns(environmentId)) return;
+    if (
+      registry
+        .get(environmentThreadShells.hiddenThreadKeysAtom)
+        .has(threadKey({ environmentId, threadId: state.thread.id }))
+    ) {
+      return;
+    }
+
+    const cleanTitle = state.thread.title.trim().replace(/\s+/g, " ") || "AgentDock";
+    const cleanDetail = detail ? notificationPlainExcerpt(detail, 160) : "";
+    const hasDistinctDetail =
+      cleanDetail !== "" && cleanDetail.toLowerCase() !== cleanTitle.toLowerCase();
     const deepLink = threadDeepLink(environmentId, state.thread.id);
-    void Notifications.scheduleNotificationAsync({
+    const content: Notifications.NotificationContentInput =
+      Platform.OS === "ios"
+        ? {
+            title: notificationTitle(kind, state.status),
+            ...(hasDistinctDetail
+              ? { subtitle: cleanTitle, body: cleanDetail }
+              : { body: cleanTitle }),
+            sound: "default",
+            data: { deepLink, environmentId, threadId: state.thread.id },
+            threadIdentifier: environmentId,
+          }
+        : {
+            title: notificationTitle(kind, state.status),
+            body: formatThreadNotificationBody({
+              threadTitle: cleanTitle,
+              detail: cleanDetail,
+            }),
+            sound: "default",
+            data: { deepLink, environmentId, threadId: state.thread.id },
+          };
+
+    await Notifications.scheduleNotificationAsync({
       // One notification per thread: a newer one replaces what is still in the list.
       identifier: `thread:${environmentId}:${state.thread.id}`,
-      content: {
-        title: notificationTitle(kind, state.status),
-        body: state.thread.title,
-        sound: "default",
-        data: { deepLink, environmentId, threadId: state.thread.id },
-        ...(Platform.OS === "android" ? {} : { threadIdentifier: environmentId }),
-      },
+      content,
       trigger: Platform.OS === "android" ? { channelId: "agent-alerts" } : null,
     }).catch(() => undefined);
   };
@@ -170,6 +314,7 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
     entry: WatchedEnvironment,
     threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   ) => {
+    entry.lastThreads = threads;
     const subagentRequests = registry.get(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
@@ -218,11 +363,12 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
       previous: new Map(),
+      lastThreads: [],
       reconnecting: false,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state) void presentAsync(environmentId, entry, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;

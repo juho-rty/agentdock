@@ -116,6 +116,7 @@ const thread = {
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   pendingRequestId: "request-1",
+  lastError: null as string | null,
   session: null as { status: string } | null,
   latestTurn: { turnId: "turn", state: "running", completedAt: null as string | null },
 };
@@ -158,6 +159,7 @@ function toV2ThreadShell(input: typeof thread) {
       : input.hasPendingApprovals
         ? { id: input.pendingRequestId, kind: "command", createdAt: SHELL_NOW }
         : null,
+    lastError: input.lastError,
     latestVisibleMessage: null,
     latestUserMessageAt: null,
     hasActionableProposedPlan: false,
@@ -452,4 +454,41 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = false;
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+});
+
+it("includes failure details synchronously in both in-app toasts and desktop notifications", async () => {
+  await using app = setup();
+  state.inApp = true;
+  focused = true;
+  state.toast.mockReturnValueOnce("one-failed");
+  app.start();
+  state.shells.set(
+    "one",
+    shell({
+      lastError: "Rate limit exceeded on provider",
+      latestTurn: { turnId: "turn-err", state: "error", completedAt: null },
+    }),
+  );
+  expect(state.toast).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "Thread failed",
+      description: "Test thread: Rate limit exceeded on provider",
+    }),
+  );
+
+  focused = false;
+  state.inApp = false;
+  state.shells.set(
+    "two",
+    shell({
+      lastError: "SSH tunnel closed unexpectedly",
+      latestTurn: { turnId: "turn-err-2", state: "error", completedAt: null },
+    }),
+  );
+  expect(TestNotification.sent.at(-1)).toMatchObject({
+    title: "Thread failed",
+    options: {
+      body: "Test thread: SSH tunnel closed unexpectedly",
+    },
+  });
 });

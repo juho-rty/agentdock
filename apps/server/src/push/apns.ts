@@ -7,6 +7,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as Schema from "effect/Schema";
+import { notificationPlainExcerpt } from "@t3tools/shared/threadNotificationText";
 
 import type { WebPushAlertKind } from "./webPushAlerts.ts";
 
@@ -77,33 +78,44 @@ export const parseApnsLabels = (json: string | null): ApnsAlertLabels => {
 
 export interface ApnsAlert {
   readonly title: string;
+  readonly subtitle?: string | undefined;
   readonly body: string;
   readonly environmentId: string;
   readonly threadId: string;
 }
 
 const TITLE_MAX_LENGTH = 80;
-const BODY_MAX_LENGTH = 120;
+const BODY_MAX_LENGTH = 160;
 
 const shorten = (text: string, max: number): string =>
   text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /**
- * Reads like the phone's local notification: why as the title, the thread's name as the body.
- * Never message text, which the lock screen would show and which may hold secrets.
+ * Formats an APNs alert with status title, optional thread-title subtitle, and concrete
+ * work/request detail in the body (falling back to the thread title when no detail exists).
  */
 export function apnsAlert(input: {
   readonly kind: WebPushAlertKind;
   readonly environmentId: string;
   readonly threadId: string;
   readonly threadTitle: string;
+  readonly detail?: string | null | undefined;
   readonly labels: ApnsAlertLabels;
 }): ApnsAlert {
   const label = input.labels[input.kind].trim();
   const threadTitle = input.threadTitle.trim().replace(/\s+/g, " ");
+  const cleanDetail = notificationPlainExcerpt(input.detail ?? "", BODY_MAX_LENGTH);
+  const hasDistinctDetail =
+    cleanDetail !== "" && cleanDetail.toLowerCase() !== threadTitle.toLowerCase();
+  const subtitle =
+    hasDistinctDetail && threadTitle !== "" ? shorten(threadTitle, TITLE_MAX_LENGTH) : undefined;
+  const body = hasDistinctDetail
+    ? cleanDetail
+    : shorten(threadTitle === "" ? "AgentDock" : threadTitle, BODY_MAX_LENGTH);
   return {
     title: shorten(label === "" ? DEFAULT_APNS_LABELS[input.kind] : label, TITLE_MAX_LENGTH),
-    body: shorten(threadTitle === "" ? "AgentDock" : threadTitle, BODY_MAX_LENGTH),
+    ...(subtitle === undefined ? {} : { subtitle }),
+    body,
     environmentId: input.environmentId,
     threadId: input.threadId,
   };
@@ -116,7 +128,11 @@ const apnsThreadDeepLink = (environmentId: string, threadId: string): string =>
 export function apnsPayload(alert: ApnsAlert): string {
   return JSON.stringify({
     aps: {
-      alert: { title: alert.title, body: alert.body },
+      alert: {
+        title: alert.title,
+        ...(alert.subtitle === undefined ? {} : { subtitle: alert.subtitle }),
+        body: alert.body,
+      },
       sound: "default",
       // Groups a machine's alerts together, as the phone's local notifications do.
       "thread-id": alert.environmentId,

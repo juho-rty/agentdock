@@ -14,7 +14,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
-import { cn } from "../../lib/cn";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
 export type AssistantAddTaskSource =
@@ -23,8 +22,6 @@ export type AssistantAddTaskSource =
       readonly kind: "message";
       readonly messageId: string;
       readonly text: string;
-      /** Specific job picked from the message, or null to start blank for that message. */
-      readonly candidate?: AssistantTaskDraftCandidate | null;
       readonly nonce: number;
     };
 
@@ -82,25 +79,14 @@ function AssistantAddTaskSheetBody(props: {
   const { themeVariables } = useAppearancePreferences();
   const placeholderColor = themeVariables["--color-foreground-muted"] ?? "#8e8e93";
 
-  const explicitCandidate = props.source.kind === "message" ? props.source.candidate : undefined;
-  const parsed =
-    props.source.kind === "message" && explicitCandidate === undefined
-      ? buildAssistantTaskDraftFromMessage(props.source.text)
-      : null;
-  const candidates = parsed?.candidates ?? [];
   const initialDraft: AssistantTaskDraftCandidate =
-    explicitCandidate === null
-      ? { title: "", summary: "", description: "", steps: [] }
-      : (explicitCandidate ??
-        candidates[0] ??
-        parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] });
+    props.source.kind === "message"
+      ? buildAssistantTaskDraftFromMessage(props.source.text)
+      : { title: "", summary: "", description: "", steps: [] };
   const initialKey = initialDraft.title ? assistantTaskTitleCacheKey(initialDraft) : "";
   const initialShortTitle =
     (initialKey ? props.suggestedTitles?.[initialKey] : undefined) ?? initialDraft.title;
 
-  const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(
-    candidates.length > 0 ? 0 : -1,
-  );
   const [title, setTitle] = useState(initialShortTitle);
   const titleEditedRef = useRef(false);
   const [dueAt, setDueAt] = useState(initialDraft.dueAt ?? "");
@@ -133,17 +119,6 @@ function AssistantAddTaskSheetBody(props: {
   useEffect(() => {
     void refineInitialTitle();
   }, []);
-
-  const applyDraft = (draft: AssistantTaskDraftCandidate, index: number) => {
-    setSelectedCandidateIndex(index);
-    titleEditedRef.current = false;
-    const key = assistantTaskTitleCacheKey(draft);
-    setTitle(props.suggestedTitles?.[key] ?? draft.title);
-    setDueAt(draft.dueAt ?? "");
-    setSummary(draft.summary);
-    setDescription(draft.description);
-    setSteps(draft.steps);
-  };
 
   const addStep = () => {
     const trimmed = newStep.trim();
@@ -187,44 +162,6 @@ function AssistantAddTaskSheetBody(props: {
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-4 px-5 pt-4 pb-6"
       >
-        {candidates.length > 0 ? (
-          <View className="gap-2">
-            <Text className="text-xs font-t3-semibold tracking-wide text-foreground-muted uppercase">
-              {gt("Items from this message")}
-            </Text>
-            <View className="flex-row flex-wrap gap-2">
-              {candidates.map((candidate, index) => {
-                const selected = selectedCandidateIndex === index;
-                return (
-                  <Pressable
-                    // oxlint-disable-next-line react/no-array-index-key -- candidate list is static per open
-                    key={index}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected }}
-                    onPress={() => applyDraft(candidate, index)}
-                    className={cn(
-                      "max-w-full rounded-full border px-3 py-1.5 active:opacity-70",
-                      selected
-                        ? "border-prominent-action bg-prominent-action"
-                        : "border-border bg-grouped-card",
-                    )}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      className={cn(
-                        "text-xs font-t3-medium",
-                        selected ? "text-prominent-action-foreground" : "text-foreground",
-                      )}
-                    >
-                      {candidate.title}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        ) : null}
-
         <View className="gap-1.5">
           <Text className="text-xs font-t3-semibold tracking-wide text-foreground-muted uppercase">
             {gt("Title")}

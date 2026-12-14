@@ -4,6 +4,7 @@ import {
   makePeerAlertMemory,
   observePeerThreadAlert,
   peerLastAssistantMessage,
+  peerThreadAlertDetail,
   peerThreadPhase,
   stepPeerAlerts,
   type PeerAlertThread,
@@ -203,7 +204,12 @@ describe("stepPeerAlerts", () => {
       pendingRequest: { requestId: "r9", kind: "command" },
     });
     assert.deepStrictEqual(stepPeerAlerts(memory, [parent, child], 1_000, HOLD).alerts, [
-      { threadId: "thread-1", threadTitle: "Fix the build", kind: "approval" },
+      {
+        threadId: "thread-1",
+        threadTitle: "Fix the build",
+        kind: "approval",
+        detailThreadId: "child-1",
+      },
     ]);
     assert.deepStrictEqual(stepPeerAlerts(memory, [parent, child], 2_000, HOLD).alerts, []);
   });
@@ -259,5 +265,26 @@ describe("stepPeerAlerts", () => {
     assert.isNull(peerLastAssistantMessage({ items: [item("user_message", "Hi")] }));
     assert.isNull(peerLastAssistantMessage({ threads: [] }));
     assert.isNull(peerLastAssistantMessage(null));
+  });
+
+  it("extracts request prompts and failure errors from peer thread reads", () => {
+    assert.strictEqual(
+      peerThreadAlertDetail(
+        {
+          items: [{ type: "approval_request", prompt: "Run database migration script?" }],
+        },
+        "approval",
+      ),
+      "Run database migration script?",
+    );
+    assert.strictEqual(
+      peerThreadAlertDetail(
+        {
+          items: [{ type: "error", message: "Provider exited with code 1" }],
+        },
+        "failed",
+      ),
+      "Provider exited with code 1",
+    );
   });
 });

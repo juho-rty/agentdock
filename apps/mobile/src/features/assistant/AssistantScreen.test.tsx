@@ -279,6 +279,32 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({
+    accessibilityLabel,
+    actions,
+    onPressAction,
+    children,
+  }: {
+    accessibilityLabel?: string;
+    actions: ReadonlyArray<{ id: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    children?: ReactNode;
+  }) => (
+    <div data-testid="mobile-menu" aria-label={accessibilityLabel}>
+      {children}
+      {actions.map(({ id, title }) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => onPressAction({ nativeEvent: { event: id } })}
+        >
+          {title}
+        </button>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("../../components/ProviderIcon", () => ({
   ProviderIcon: () => null,
   ProviderInstanceIcon: () => null,
@@ -344,6 +370,7 @@ vi.mock("../../components/ui/List", () => ({
 vi.mock("./AssistantAvatar", () => ({ AssistantAvatar: () => null }));
 vi.mock("./AssistantArt", () => ({
   AssistantBoatArt: () => null,
+  AssistantGmailMark: () => null,
   AssistantWavyDivider: () => null,
 }));
 vi.mock("./AssistantComposerControls", () => ({
@@ -1172,9 +1199,28 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
   });
 
-  it("places the view toggle in the top-left AppBar slot and lets the user add each job from a reply separately", async () => {
+  it("places the view toggle in the top-left AppBar slot, hides heuristic chips, renders Duet inline task cards, and supports manual Add as task", async () => {
     ports.assistantTasks = {
-      tasks: [],
+      tasks: [
+        {
+          id: "task:inline-1",
+          title: "Submit exposure list",
+          summary: "Send six names to the office.",
+          description: "Department office deadline is Monday.",
+          priority: "important",
+          status: "suggested",
+          noticedAt: "2026-12-14T10:00:00.000Z",
+          steps: [
+            { id: "step:1", text: "Collect names", done: false },
+            { id: "step:2", text: "Email office", done: false },
+            { id: "step:3", text: "Confirm receipt", done: false },
+          ],
+          updates: [],
+          resources: [],
+          createdAt: "2026-12-14T10:00:00.000Z",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      ],
       reminders: { status: "ok", listName: "AgentDock" },
     };
     ports.visibleTurnItems = [
@@ -1185,6 +1231,21 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
           id: "item:reply-1",
           text: "1. **Submit exposure list**: Send six names to the office.\n   - Check Excel form\n2. **Enable GitHub 2FA**: Turn on two-factor authentication.",
           streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+      {
+        visibility: "visible",
+        item: {
+          type: "dynamic_tool",
+          id: "item:save-task-1",
+          toolName: "assistant_task_save",
+          status: "completed",
+          output: {
+            task: {
+              id: "task:inline-1",
+              title: "Submit exposure list",
+            },
+          },
         },
       } as unknown as OrchestrationV2ProjectedTurnItem,
     ];
@@ -1202,27 +1263,32 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     ) as HTMLButtonElement | null;
     expect(leadingToggle).toBeTruthy();
 
-    const addFirst = container.querySelector(
-      'button[aria-label="Add task: {title}"]',
-    ) as HTMLButtonElement | null;
-    const perJobButtons = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button[aria-label="Add task: {title}"]'),
-    );
-    expect(addFirst).toBeTruthy();
-    expect(perJobButtons.map((button) => button.textContent?.trim())).toEqual([
-      "Submit exposure list",
-      "Enable GitHub 2FA",
-    ]);
+    // No heuristic chip buttons appear under multi-bullet Assistant replies.
+    expect(container.querySelector('button[aria-label="Add task: {title}"]')).toBeNull();
+    expect(container.textContent).not.toContain("Add to tasks");
+    expect(container.textContent).not.toContain("Add another task");
+
+    // Inline saved-task renders the Duet card row without step counters.
+    expect(container.textContent).toContain("Submit exposure list");
+    expect(container.textContent).toContain("Send six names to the office.");
+    expect(container.textContent).not.toContain("steps");
+
+    const addAsTaskMenuButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-menu"] button'),
+    ).find((button) => button.textContent?.trim() === "Add as task");
+    expect(addAsTaskMenuButton).toBeTruthy();
 
     await act(async () => {
-      perJobButtons[1]!.click();
+      addAsTaskMenuButton!.click();
     });
 
     const dialog = container.querySelector('[role="dialog"][aria-label="Add as task"]');
     expect(dialog).toBeTruthy();
+    expect(dialog!.textContent).not.toContain("Items from this message");
     expect(dialog!.textContent).not.toContain("Whole message");
     const titleInput = dialog!.querySelector("input") as HTMLInputElement | null;
-    expect(titleInput?.value).toBe("Enable GitHub 2FA");
+    expect(titleInput?.value.trim().length).toBeGreaterThan(0);
+    const expectedTitle = titleInput!.value.trim();
 
     const confirmButton = Array.from(dialog!.querySelectorAll("button")).find(
       (button) => button.textContent?.trim() === "Add task",
@@ -1237,7 +1303,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(ports.createAssistantTask.mock.calls[0]?.[0]).toMatchObject({
       environmentId: EnvironmentId.make("mac"),
       input: {
-        title: "Enable GitHub 2FA",
+        title: expectedTitle,
         sourceMessageId: "item:reply-1",
       },
     });

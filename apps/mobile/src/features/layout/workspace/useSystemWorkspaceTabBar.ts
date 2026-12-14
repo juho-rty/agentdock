@@ -29,7 +29,7 @@ export function useSidebarWorkspaceTabs(): "picker" | "toolbar" | null {
 export function useCompactWorkspaceTabs() {
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
-  // The compact glass picker reserves the trailing edge for a separate compose button.
+  // Keep the compact floating picker centered uniformly across every tab.
   return (
     Platform.OS === "ios" &&
     deviceType !== "pad" &&
@@ -38,8 +38,8 @@ export function useCompactWorkspaceTabs() {
   );
 }
 
-/** The workspace tab bar floats with compose beside it. Before iOS 26 UITabBar is opaque and
- * full width, so it sits flush and compose stays in the header. */
+/** The floating workspace tab bar stays centered across tabs while compose stays in the header.
+ * Before iOS 26 UITabBar is opaque and full width, so it sits flush and compose stays in the header. */
 export function useFloatingWorkspaceTabs() {
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
