@@ -2400,6 +2400,9 @@ export const layerWsRpc = (
             Effect.andThen(assistantTasks.delete(input)),
           ),
         [WS_METHODS.assistantTasksSyncReminders]: (_input) => assistantTasks.syncReminders,
+        [WS_METHODS.assistantTasksSuggestTitles]: (input) => assistantTasks.suggestTitles(input),
+        [WS_METHODS.assistantTasksAnswerModelPick]: (input) =>
+          assistantTasks.answerModelPick(input),
         [WS_METHODS.serverProbe]: (_input) => Effect.succeed({}),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({

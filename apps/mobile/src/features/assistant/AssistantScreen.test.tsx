@@ -76,7 +76,9 @@ const ports = vi.hoisted(() => ({
   assistantTasks: null as {
     readonly tasks: ReadonlyArray<unknown>;
     readonly reminders: { readonly status: string; readonly listName: string };
+    readonly pendingModelPicks?: ReadonlyArray<unknown>;
   } | null,
+  extraProviders: [] as Array<Record<string, unknown>>,
   hasAssistantRoot: true,
   hasThreadDetail: true,
   connectionsReady: true,
@@ -101,6 +103,7 @@ const ports = vi.hoisted(() => ({
   interruptTurn: vi.fn(),
   createAssistantTask: vi.fn(),
   syncAssistantReminders: vi.fn(),
+  answerAssistantModelPick: vi.fn(),
   upsertScheduledTask: vi.fn(),
   setScheduledTaskEnabled: vi.fn(),
   runScheduledTaskNow: vi.fn(),
@@ -549,9 +552,21 @@ vi.mock("../../state/entities", () => ({
     ],
   }),
   useServerConfigs: () => {
+    const providerInstances = { ...DEFAULT_SERVER_SETTINGS.providerInstances };
+    for (const extra of ports.extraProviders) {
+      const id = extra.instanceId as ProviderInstanceId;
+      const existing = providerInstances[id];
+      providerInstances[id] = existing
+        ? { ...existing, enabled: Boolean(extra.enabled) }
+        : ({
+            driver: extra.driver,
+            enabled: Boolean(extra.enabled),
+            config: {},
+          } as (typeof providerInstances)[ProviderInstanceId]);
+    }
     const config = {
       environment: { environmentId: EnvironmentId.make("mac"), label: "Mac mini" },
-      settings: DEFAULT_SERVER_SETTINGS,
+      settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances },
       assistantOpus: true,
       ...(ports.hasAssistantRoot
         ? { assistantWorkspaceRoot: "/Users/me/.agentdock-next/assistant" }
@@ -560,11 +575,36 @@ vi.mock("../../state/entities", () => ({
         {
           instanceId: ProviderInstanceId.make("claudeAgent"),
           driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude",
           enabled: true,
+          installed: true,
           availability: "available",
           status: "ready",
-          models: [{ slug: "claude-opus-4-6", name: "Claude Opus 4.6", isDefault: true }],
+          auth: { status: "authenticated" },
+          models: [
+            {
+              slug: "claude-opus-4-6",
+              name: "Claude Opus 4.6",
+              isDefault: true,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    role: "reasoning",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "high", label: "High", isDefault: true },
+                      { id: "max", label: "Max" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
         },
+        ...ports.extraProviders,
       ],
     } as unknown as ServerConfig;
     return new Map([[EnvironmentId.make("mac"), config]]);
@@ -591,6 +631,8 @@ vi.mock("../../state/server", () => ({
     updateAssistantTask: { label: "updateAssistantTask" },
     deleteAssistantTask: { label: "deleteAssistantTask" },
     syncAssistantReminders: { label: "syncAssistantReminders" },
+    suggestAssistantTaskTitles: { label: "suggestAssistantTaskTitles" },
+    answerAssistantModelPick: { label: "answerAssistantModelPick" },
   },
 }));
 vi.mock("../../state/query", () => ({
@@ -645,6 +687,8 @@ vi.mock("../../state/use-atom-command", () => ({
         return ports.createAssistantTask;
       case "syncAssistantReminders":
         return ports.syncAssistantReminders;
+      case "answerAssistantModelPick":
+        return ports.answerAssistantModelPick;
       case "upsertScheduledTask":
         return ports.upsertScheduledTask;
       case "setScheduledTaskEnabled":
@@ -1208,6 +1252,12 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
 
     // Quick-adding a bulleted list in Tasks creates one separate task per job.
     ports.createAssistantTask.mockClear();
+    ports.answerAssistantModelPick.mockReset();
+    ports.answerAssistantModelPick.mockResolvedValue({
+      _tag: "Success",
+      value: { accepted: true },
+    });
+    ports.extraProviders = [];
     await act(async () => {
       ports.draft = { text: "- Clean disk\n- Send email", attachments: [] };
       for (const listener of ports.draftListeners) listener();
@@ -1222,6 +1272,124 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     });
     expect(ports.createAssistantTask.mock.calls[1]?.[0]).toMatchObject({
       input: { title: "Send email" },
+    });
+  });
+
+  it("renders the inline model & effort picker card, hides disabled providers, and submits the chosen target on Start", async () => {
+    const threadId = ThreadId.make("thread:assistant-1");
+    ports.extraProviders = [
+      {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: ProviderDriverKind.make("antigravity"),
+        displayName: "Antigravity",
+        enabled: true,
+        installed: true,
+        availability: "available",
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isDefault: true,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thought level",
+                  type: "select",
+                  role: "reasoning",
+                  options: [
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High", isDefault: true },
+                    { id: "xhigh", label: "Extra High" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        instanceId: ProviderInstanceId.make("cursor"),
+        driver: ProviderDriverKind.make("cursor"),
+        displayName: "Cursor",
+        enabled: false,
+        installed: true,
+        availability: "available",
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [{ slug: "cursor-fast", name: "Cursor Fast", isDefault: true }],
+      },
+    ];
+    ports.assistantTasks = {
+      tasks: [],
+      reminders: { status: "ok", listName: "AgentDock" },
+      pendingModelPicks: [
+        {
+          id: "mpick:1",
+          threadId,
+          summary: "Refactor Assistant model picker",
+          recommended: {
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+          createdAt: "2026-12-14T10:00:00.000Z",
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+    expect(container.textContent).toContain("Choose model & effort");
+    expect(container.textContent).toContain("Refactor Assistant model picker");
+    expect(container.textContent).toContain("Gemini 4 Neon");
+
+    // Expand model picker and verify disabled Cursor provider is hidden.
+    const modelButton = container.querySelector(
+      'button[aria-label="Choose model"]',
+    ) as HTMLButtonElement | null;
+    expect(modelButton).toBeTruthy();
+    await act(async () => {
+      modelButton!.click();
+    });
+    expect(container.textContent).toContain("Claude Opus 4.6");
+    expect(container.textContent).not.toContain("Cursor Fast");
+
+    // Collapse model list and switch Antigravity effort to Extra High.
+    await act(async () => {
+      modelButton!.click();
+    });
+    const xhighButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Extra High",
+    );
+    expect(xhighButton).toBeTruthy();
+    await act(async () => {
+      xhighButton!.click();
+    });
+
+    const startButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Start",
+    );
+    expect(startButton).toBeTruthy();
+    await act(async () => {
+      startButton!.click();
+    });
+
+    expect(ports.answerAssistantModelPick).toHaveBeenCalledTimes(1);
+    expect(ports.answerAssistantModelPick.mock.calls[0]?.[0]).toEqual({
+      environmentId: EnvironmentId.make("mac"),
+      input: {
+        id: "mpick:1",
+        decision: {
+          type: "pick",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "xhigh" }],
+        },
+      },
     });
   });
 });

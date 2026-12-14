@@ -542,3 +542,13 @@ export const OnePasswordIcon: Icon = (props) => (
     />
   </svg>
 );
+
+export const GmailIcon: Icon = (props) => (
+  <svg aria-hidden {...props} viewBox="0 0 24 24" fill="none">
+    <path d="M3.5 18.5V8.6L8 12.1v6.4H5.2c-.94 0-1.7-.76-1.7-1.7Z" fill="#4285F4" />
+    <path d="M20.5 18.5V8.6L16 12.1v6.4h2.8c.94 0 1.7-.76 1.7-1.7Z" fill="#34A853" />
+    <path d="M16 12.1V6.8l2.58-1.93c1.02-.77 2.42-.04 2.42 1.24V8.6L16 12.1Z" fill="#FBBC04" />
+    <path d="M8 12.1V6.8L12 9.85 16 6.8v5.3l-4 3.05L8 12.1Z" fill="#EA4335" />
+    <path d="M3.5 8.6V6.11c0-1.28 1.4-2.01 2.42-1.24L8 6.8v5.3L3.5 8.6Z" fill="#C5221F" />
+  </svg>
+);

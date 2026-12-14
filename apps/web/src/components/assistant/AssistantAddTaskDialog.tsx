@@ -1,12 +1,14 @@
 import type { AssistantTaskCreateInput } from "@t3tools/contracts";
 import {
+  assistantTaskTitleCacheKey,
   buildAssistantTaskDraftFromMessage,
+  shouldRefineAssistantTaskTitle,
   summarizeAssistantTaskText,
   type AssistantTaskDraftCandidate,
 } from "@t3tools/shared/assistantTaskDraft";
 import { useGT } from "gt-react";
 import { CircleDashedIcon, PlusIcon, XIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -37,6 +39,10 @@ export type AssistantAddTaskSource =
 export function AssistantAddTaskDialog(props: {
   readonly source: AssistantAddTaskSource | null;
   readonly busy: boolean;
+  readonly suggestedTitles?: Readonly<Record<string, string>>;
+  readonly suggestTaskTitles?: (
+    candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+  ) => Promise<Readonly<Record<string, string>>>;
   readonly onClose: () => void;
   readonly onCreate: (
     input: AssistantTaskCreateInput,
@@ -55,6 +61,8 @@ export function AssistantAddTaskDialog(props: {
           key={`${props.source.kind}:${props.source.nonce}`}
           source={props.source}
           busy={props.busy}
+          suggestedTitles={props.suggestedTitles}
+          suggestTaskTitles={props.suggestTaskTitles}
           onClose={props.onClose}
           onCreate={props.onCreate}
         />
@@ -66,6 +74,12 @@ export function AssistantAddTaskDialog(props: {
 function AssistantAddTaskForm(props: {
   readonly source: AssistantAddTaskSource;
   readonly busy: boolean;
+  readonly suggestedTitles?: Readonly<Record<string, string>> | undefined;
+  readonly suggestTaskTitles?:
+    | ((
+        candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+      ) => Promise<Readonly<Record<string, string>>>)
+    | undefined;
   readonly onClose: () => void;
   readonly onCreate: (
     input: AssistantTaskCreateInput,
@@ -74,6 +88,7 @@ function AssistantAddTaskForm(props: {
 }) {
   const gt = useGT();
   const titleId = useId();
+  const dueAtId = useId();
   const notesId = useId();
   const stepInputId = useId();
 
@@ -89,19 +104,52 @@ function AssistantAddTaskForm(props: {
       : (explicitCandidate ??
         candidates[0] ??
         parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] });
+  const initialKey = initialDraft.title ? assistantTaskTitleCacheKey(initialDraft) : "";
+  const initialShortTitle =
+    (initialKey ? props.suggestedTitles?.[initialKey] : undefined) ?? initialDraft.title;
 
   const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(
     candidates.length > 0 ? 0 : -1,
   );
-  const [title, setTitle] = useState(initialDraft.title);
+  const [title, setTitle] = useState(initialShortTitle);
+  const titleEditedRef = useRef(false);
+  const [dueAt, setDueAt] = useState(initialDraft.dueAt ?? "");
   const [summary, setSummary] = useState(initialDraft.summary);
   const [description, setDescription] = useState(initialDraft.description);
   const [steps, setSteps] = useState<ReadonlyArray<string>>(initialDraft.steps);
   const [newStep, setNewStep] = useState("");
 
+  const refineInitialTitle = useEffectEvent(() => {
+    const suggest = props.suggestTaskTitles;
+    if (!suggest || !initialDraft.title) return;
+    const sourceTitle = initialDraft.rawTitle ?? initialDraft.title;
+    if (
+      !shouldRefineAssistantTaskTitle(sourceTitle, initialDraft.title, initialDraft.description)
+    ) {
+      return;
+    }
+    const key = assistantTaskTitleCacheKey(initialDraft);
+    if (props.suggestedTitles?.[key]) return;
+    return suggest([initialDraft]).then((map) => {
+      if (titleEditedRef.current) return;
+      const refined = map[key];
+      if (refined && refined !== initialDraft.title) {
+        setTitle(refined);
+      }
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server's text generator to refine a long/dated initial draft title on dialog open
+  useEffect(() => {
+    void refineInitialTitle();
+  }, []);
+
   const applyDraft = (draft: AssistantTaskDraftCandidate, index: number) => {
     setSelectedCandidateIndex(index);
-    setTitle(draft.title);
+    titleEditedRef.current = false;
+    const key = assistantTaskTitleCacheKey(draft);
+    setTitle(props.suggestedTitles?.[key] ?? draft.title);
+    setDueAt(draft.dueAt ?? "");
     setSummary(draft.summary);
     setDescription(draft.description);
     setSteps(draft.steps);
@@ -125,11 +173,13 @@ function AssistantAddTaskForm(props: {
       .map((text) => text.trim())
       .filter((text) => text.length > 0)
       .slice(0, 6);
+    const cleanDueAt = /^\d{4}-\d{2}-\d{2}$/.test(dueAt.trim()) ? dueAt.trim() : "";
     const created = await props.onCreate(
       {
         title: cleanTitle,
         ...(cleanSummary ? { summary: cleanSummary } : {}),
         ...(cleanDescription ? { description: cleanDescription } : {}),
+        ...(cleanDueAt ? { dueAt: cleanDueAt } : {}),
         ...(finalSteps.length > 0 ? { steps: finalSteps.map((text) => ({ text })) } : {}),
         ...(props.source.kind === "message" ? { sourceMessageId: props.source.messageId } : {}),
       },
@@ -186,13 +236,28 @@ function AssistantAddTaskForm(props: {
             id={titleId}
             value={title}
             placeholder={gt("What needs to get done?")}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              titleEditedRef.current = true;
+              setTitle(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void submit(false);
               }
             }}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor={dueAtId} className="block text-xs font-medium text-muted-foreground">
+            {gt("Due date")}
+          </label>
+          <Input
+            id={dueAtId}
+            type="date"
+            value={dueAt}
+            onChange={(event) => setDueAt(event.target.value)}
           />
         </div>
 

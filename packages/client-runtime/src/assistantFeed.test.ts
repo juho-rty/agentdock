@@ -3,7 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   assistantPendingMessages,
   assistantTaskCalendarMessage,
+  assistantTaskSourceKind,
   assistantTaskStartMessage,
+  groupAssistantTasksForDuetView,
   isAssistantBackgroundThread,
   latestAssistantTaskItemIds,
   parseAssistantTaskMessage,
@@ -159,5 +161,91 @@ describe("selectAssistantConversationThreads", () => {
         [{ threadId: "only", threadMode: "fresh_session" }],
       ).map((thread) => thread.id),
     ).toEqual(["only"]);
+  });
+});
+
+describe("groupAssistantTasksForDuetView", () => {
+  const nowMs = Date.parse("2026-12-14T10:00:00.000Z");
+  const makeTask = (overrides: {
+    id: string;
+    title: string;
+    status?: string;
+    priority?: "important" | "suggested";
+    dueAt?: string;
+    summary?: string;
+    resources?: ReadonlyArray<{ kind: string }>;
+    updates?: ReadonlyArray<{ kind: string }>;
+    updatedAt?: string;
+  }) => ({
+    id: overrides.id,
+    title: overrides.title,
+    summary: overrides.summary,
+    description: "",
+    status: overrides.status ?? "suggested",
+    priority: overrides.priority,
+    dueAt: overrides.dueAt,
+    steps: [],
+    updates: overrides.updates ?? [],
+    resources: overrides.resources ?? [],
+    updatedAt: overrides.updatedAt ?? "2026-12-14T09:00:00.000Z",
+  });
+
+  it("splits Important vs Suggested, detects source icons, and filters by search and mode", () => {
+    const dueSoon = makeTask({
+      id: "t-due",
+      title: "노출도 명단 제출",
+      dueAt: "2026-12-15",
+      resources: [{ kind: "email" }],
+      updatedAt: "2026-12-14T09:30:00.000Z",
+    });
+    const explicitImp = makeTask({
+      id: "t-imp",
+      title: "NML 리비전 계획",
+      priority: "important",
+      dueAt: "2026-12-31",
+      updates: [{ kind: "mail" }],
+      updatedAt: "2026-12-14T09:10:00.000Z",
+    });
+    const suggested = makeTask({
+      id: "t-sug",
+      title: "세미나 슬라이드 업로드",
+      dueAt: "2026-12-21",
+      resources: [{ kind: "event" }],
+    });
+    const done = makeTask({
+      id: "t-done",
+      title: "백업 디스크 정리",
+      status: "done",
+    });
+
+    expect(assistantTaskSourceKind(dueSoon)).toBe("email");
+    expect(assistantTaskSourceKind(explicitImp)).toBe("email");
+    expect(assistantTaskSourceKind(suggested)).toBe("calendar");
+    expect(assistantTaskSourceKind(done)).toBe("task");
+
+    const grouped = groupAssistantTasksForDuetView({
+      tasks: [suggested, explicitImp, dueSoon, done],
+      nowMs,
+    });
+    expect(grouped.important.map((t) => t.id)).toEqual(["t-due", "t-imp"]);
+    expect(grouped.suggested.map((t) => t.id)).toEqual(["t-sug"]);
+    expect(grouped.done.map((t) => t.id)).toEqual(["t-done"]);
+
+    const searched = groupAssistantTasksForDuetView({
+      tasks: [suggested, explicitImp, dueSoon, done],
+      query: "nml",
+      nowMs,
+    });
+    expect(searched.important.map((t) => t.id)).toEqual(["t-imp"]);
+    expect(searched.suggested).toEqual([]);
+
+    const onlySuggested = groupAssistantTasksForDuetView({
+      tasks: [suggested, explicitImp, dueSoon, done],
+      filter: "suggested",
+      nowMs,
+    });
+    expect(onlySuggested.important).toEqual([]);
+    expect(onlySuggested.suggested.map((t) => t.id)).toEqual(["t-sug"]);
+    expect(onlySuggested.done).toEqual([]);
   });
 });

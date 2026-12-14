@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import {
+  extractAssistantTaskCandidates,
   planAssistantMessageTaskActions,
   type AssistantTaskDraftCandidate,
 } from "@t3tools/shared/assistantTaskDraft";
@@ -29,7 +30,7 @@ import {
   SunIcon,
   XIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -45,6 +46,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { AssistantAddTaskDialog, type AssistantAddTaskSource } from "./AssistantAddTaskDialog";
+import { WebAssistantModelPickCard } from "./AssistantModelPickCard";
 import {
   AssistantBriefingCard,
   AssistantFloatingHeader,
@@ -223,6 +225,33 @@ export function AssistantPage() {
     taskByChildKey: assistant.taskByChildKey,
     pending: assistant.pendingMessages,
   });
+
+  const recentCandidateTrigger = rows
+    .filter((row) => row.kind === "assistant" && !row.streaming && row.briefing === null)
+    .slice(-3)
+    .map((row) => row.id)
+    .join(",");
+  const requestRecentChipTitles = useEffectEvent(() => {
+    if (assistant.assistantTasks === null) {
+      return;
+    }
+    const recentRows = rows
+      .filter((row) => row.kind === "assistant" && !row.streaming && row.briefing === null)
+      .slice(-3);
+    const candidates = recentRows.flatMap((row) =>
+      row.kind === "assistant" ? extractAssistantTaskCandidates(row.text) : [],
+    );
+    if (candidates.length > 0) {
+      void assistant.suggestTaskTitles(candidates);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server's text generator to refine multi-job chip labels for newly finished replies
+  useEffect(() => {
+    if (!assistant.environmentId || !recentCandidateTrigger) {
+      return;
+    }
+    requestRecentChipTitles();
+  }, [assistant.environmentId, recentCandidateTrigger]);
   const lastConversationRow = rows.findLast((row) => row.kind !== "pending");
   // Shown in a fixed-height slot after the rows, so it coming and going between streamed
   // messages and tool calls never changes the list height.
@@ -405,7 +434,9 @@ export function AssistantPage() {
 
   const tasksAvailable = assistant.assistantTasks !== null;
   const waitingOnUser =
-    assistant.pendingApprovals.length > 0 || assistant.pendingUserInputs.length > 0;
+    assistant.pendingApprovals.length > 0 ||
+    assistant.pendingUserInputs.length > 0 ||
+    assistant.pendingModelPicks.length > 0;
   const composerPlaceholder =
     assistant.view === "tasks" && tasksAvailable
       ? gt("Add a task…")
@@ -520,6 +551,7 @@ export function AssistantPage() {
                 messageId: row.id,
                 text: row.text,
                 savedTasks,
+                suggestedTitles: assistant.suggestedTitles,
               })
             : null;
         const showTaskBar =
@@ -769,6 +801,14 @@ export function AssistantPage() {
       onAddTodo={openManualAddTask}
       onSyncReminders={() => void assistant.syncReminders()}
       onOpenTodo={(task) => openDetail({ task: task.id })}
+      onStartTodo={(task) => {
+        if (task.status === "started") {
+          assistant.setView("chat");
+        } else {
+          assistant.setView("chat");
+          void assistant.startTask(assistantTaskDetailFromTask(task));
+        }
+      }}
       onSetTodoDone={(task, done) => void assistant.setTaskDone(task, done)}
       onDeleteTodo={setDeletingTask}
       tasks={assistant.tasks}
@@ -887,6 +927,25 @@ export function AssistantPage() {
                     />
                   ))
                 : null}
+              {assistant.view === "chat"
+                ? assistant.pendingModelPicks.map((modelPick) => {
+                    const targetEnvId = modelPick.targetEnvironmentId ?? assistant.environmentId!;
+                    const targetConfig =
+                      assistant.configs.get(targetEnvId) ?? assistant.serverConfig;
+                    const targetProviders = assistant.providersByEnvironment.get(targetEnvId) ?? [];
+                    return (
+                      <WebAssistantModelPickCard
+                        key={modelPick.id}
+                        request={modelPick}
+                        environmentId={targetEnvId}
+                        serverConfig={targetConfig}
+                        providers={targetProviders}
+                        submitting={assistant.respondingModelPickId === modelPick.id}
+                        onAnswer={assistant.answerModelPick}
+                      />
+                    );
+                  })
+                : null}
               <AssistantComposer
                 environmentId={assistant.environmentId}
                 projectId={assistant.assistantProject?.id ?? null}
@@ -936,6 +995,8 @@ export function AssistantPage() {
       <AssistantAddTaskDialog
         source={addTaskSource}
         busy={assistant.creatingTask}
+        suggestedTitles={assistant.suggestedTitles}
+        suggestTaskTitles={assistant.suggestTaskTitles}
         onClose={() => setAddTaskSource(null)}
         onCreate={handleCreateTask}
       />

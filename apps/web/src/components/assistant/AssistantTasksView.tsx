@@ -1,3 +1,9 @@
+import {
+  assistantTaskSourceKind,
+  groupAssistantTasksForDuetView,
+  type AssistantTaskSourceBadgeKind,
+  type AssistantTasksFilterMode,
+} from "@t3tools/client-runtime/assistant-feed";
 import type {
   AssistantRemindersSyncState,
   AssistantTask,
@@ -12,30 +18,35 @@ import {
   matchAssistantRoutinePreset,
 } from "@t3tools/shared/assistantRoutines";
 import * as DateTime from "effect/DateTime";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT } from "gt-react";
 import {
   BellIcon,
   CalendarClockIcon,
+  CalendarIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   CircleCheckIcon,
   CircleDashedIcon,
+  FileTextIcon,
   LaptopIcon,
+  LinkIcon,
+  ListFilterIcon,
+  MessageSquareIcon,
   PlayIcon,
-  PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
   SquareIcon,
   SunIcon,
   Trash2Icon,
   XCircleIcon,
+  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { cn } from "../../lib/utils";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { ComposerPendingApprovalActions } from "../chat/ComposerPendingApprovalActions";
 import {
   AlertDialog,
@@ -51,8 +62,9 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
+import { GmailIcon } from "../Icons";
 import { AssistantHeaderSpacer } from "./AssistantChrome";
-import { groupAssistantTodos, type WebAssistantTaskEntry } from "./assistantPage.logic";
+import type { WebAssistantTaskEntry } from "./assistantPage.logic";
 
 function formatElapsed(
   startedAt: DateTime.Utc | string | null | undefined,
@@ -268,74 +280,121 @@ export function assistantRemindersNotice(reminders: AssistantRemindersSyncState 
     : null;
 }
 
+const SUGGESTED_PREVIEW_COUNT = 3;
+
+function TaskSourceBadge(props: { readonly kind: AssistantTaskSourceBadgeKind }) {
+  switch (props.kind) {
+    case "email":
+      return <GmailIcon className="size-5 shrink-0" />;
+    case "calendar":
+      return <CalendarIcon aria-hidden className="size-4.5 text-primary" />;
+    case "reminder":
+      return <BellIcon aria-hidden className="size-4.5 text-warning" />;
+    case "thread":
+      return <MessageSquareIcon aria-hidden className="size-4.5 text-muted-foreground" />;
+    case "file":
+      return <FileTextIcon aria-hidden className="size-4.5 text-muted-foreground" />;
+    case "link":
+      return <LinkIcon aria-hidden className="size-4.5 text-muted-foreground" />;
+    case "task":
+      return <CircleDashedIcon aria-hidden className="size-4.5 text-muted-foreground" />;
+  }
+}
+
 function AssistantTodoRow(props: {
   readonly task: AssistantTask;
   readonly busy: boolean;
-  readonly nowMs: number;
   readonly onOpen: (task: AssistantTask) => void;
+  readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
   readonly onDelete: (task: AssistantTask) => void;
 }) {
   const gt = useGT();
-  const messages = useMessages();
   const { task } = props;
   const done = task.status === "done";
-  const detail = task.summary ?? (task.status === "started" ? gt("Started") : gt("Suggested"));
-  const doneSteps = task.steps.filter((step) => step.done).length;
-  const totalSteps = task.steps.length;
+  const started = task.status === "started";
+  const sourceKind = assistantTaskSourceKind(task);
+  const subtitle =
+    task.summary?.trim() ||
+    task.description.split("\n")[0]?.trim() ||
+    (started ? gt("Started") : gt("Suggested"));
+
   return (
-    <li className="group/todo flex items-start gap-3 py-2">
+    <li className="group/todo flex items-center gap-3 py-2.5">
       <button
         type="button"
         disabled={props.busy}
         aria-label={done ? gt("Reopen") : gt("Mark as done")}
         aria-pressed={done}
         onClick={() => props.onSetDone(task, !done)}
-        className="mt-0.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-60"
+        className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-60"
       >
-        <AssistantCheckCircle done={done} />
+        {done ? <AssistantCheckCircle done /> : <TaskSourceBadge kind={sourceKind} />}
       </button>
       <button
         type="button"
         onClick={() => props.onOpen(task)}
-        className="min-w-0 flex-1 cursor-pointer rounded-md py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="min-w-0 flex-1 cursor-pointer rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         <span
           className={cn(
-            "block truncate text-sm font-medium",
+            "block overflow-hidden whitespace-nowrap text-base leading-snug font-semibold [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]",
             done ? "text-muted-foreground line-through" : "text-foreground",
           )}
         >
           {task.title}
         </span>
-        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="truncate">{detail}</span>
-          {totalSteps > 0 ? (
-            <>
-              <span aria-hidden>·</span>
-              <span className="shrink-0 tabular-nums">
-                {gt("{done}/{total} steps", { done: doneSteps, total: totalSteps })}
-              </span>
-            </>
-          ) : null}
-          <span aria-hidden>·</span>
-          <span className="shrink-0 tabular-nums">
-            {formatRelativeTimeLabel(task.completedAt ?? task.updatedAt, props.nowMs, messages)}
-          </span>
+        <span className="mt-0.5 block overflow-hidden whitespace-nowrap text-sm leading-snug text-muted-foreground [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]">
+          {subtitle}
         </span>
       </button>
-      <span className="mt-1 opacity-0 transition-opacity group-hover/todo:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-        <Button
-          size="icon-xs"
-          variant="ghost-destructive"
-          aria-label={gt("Delete task")}
+      <div className="flex shrink-0 items-center gap-1">
+        <span className="opacity-0 transition-opacity group-hover/todo:opacity-100 focus-within:opacity-100">
+          <Button
+            size="icon-xs"
+            variant="ghost-destructive"
+            aria-label={gt("Delete task")}
+            disabled={props.busy}
+            onClick={() => props.onDelete(task)}
+          >
+            <Trash2Icon />
+          </Button>
+        </span>
+        <button
+          type="button"
           disabled={props.busy}
-          onClick={() => props.onDelete(task)}
+          onClick={() => (done ? props.onSetDone(task, false) : props.onStart(task))}
+          className="h-8 cursor-pointer rounded-full border border-border/80 bg-card px-4 text-sm font-medium text-foreground shadow-2xs transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:opacity-50"
         >
-          <Trash2Icon />
-        </Button>
-      </span>
+          {done ? gt("Reopen") : started ? gt("Open") : gt("Start")}
+        </button>
+      </div>
     </li>
+  );
+}
+
+function DuetTaskGroupHeader(props: {
+  readonly label: string;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={props.expanded}
+      onClick={props.onToggle}
+      className="flex cursor-pointer items-center gap-1.5 rounded-md py-1 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      <span>{props.label}</span>
+      <span aria-hidden>·</span>
+      <span className="tabular-nums">{props.count}</span>
+      {props.expanded ? (
+        <ChevronDownIcon aria-hidden className="size-3.5" />
+      ) : (
+        <ChevronRightIcon aria-hidden className="size-3.5" />
+      )}
+    </button>
   );
 }
 
@@ -344,48 +403,142 @@ function AssistantTodosSection(props: {
   readonly reminders: AssistantRemindersSyncState | null;
   readonly syncingReminders: boolean;
   readonly busyId: string | null;
-  readonly onAddTodo: () => void;
   readonly onSyncReminders: () => void;
   readonly onOpen: (task: AssistantTask) => void;
+  readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
   readonly onDelete: (task: AssistantTask) => void;
 }) {
   const gt = useGT();
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filter, setFilter] = useState<AssistantTasksFilterMode>("all");
+  const [importantExpanded, setImportantExpanded] = useState(true);
+  const [suggestedExpanded, setSuggestedExpanded] = useState(true);
+  const [showAllSuggested, setShowAllSuggested] = useState(false);
   const [showDone, setShowDone] = useState(false);
-  const { open, done } = groupAssistantTodos(props.tasks);
+
+  const grouped = groupAssistantTasksForDuetView({
+    tasks: props.tasks,
+    query,
+    filter,
+    nowMs,
+  });
+  const visibleSuggested =
+    showAllSuggested || query.trim().length > 0
+      ? grouped.suggested
+      : grouped.suggested.slice(0, SUGGESTED_PREVIEW_COUNT);
+  const hiddenSuggestedCount = grouped.suggested.length - visibleSuggested.length;
   const notice = assistantRemindersNotice(props.reminders);
   const canRetrySync = props.reminders?.status === "pending" || props.reminders?.status === "error";
-  const row = (task: AssistantTask) => (
+  const hasAnyVisible =
+    grouped.important.length > 0 || grouped.suggested.length > 0 || grouped.done.length > 0;
+
+  const renderRow = (task: AssistantTask) => (
     <AssistantTodoRow
       key={task.id}
       task={task}
       busy={props.busyId === task.id}
-      nowMs={nowMs}
       onOpen={props.onOpen}
+      onStart={props.onStart}
       onSetDone={props.onSetDone}
       onDelete={props.onDelete}
     />
   );
+
+  const filterOptions: ReadonlyArray<{
+    readonly id: AssistantTasksFilterMode;
+    readonly label: string;
+  }> = [
+    { id: "all", label: gt("All") },
+    { id: "important", label: gt("Important") },
+    { id: "suggested", label: gt("Suggested") },
+    { id: "done", label: gt("Done") },
+  ];
+
   return (
-    <section className="space-y-1.5">
+    <section className="space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            <T>To-dos</T>
-          </h2>
-          {open.length > 0 ? (
-            <Badge variant="secondary" size="sm">
-              {open.length}
-            </Badge>
+        <h2 className="text-xl leading-tight font-semibold tracking-tight text-foreground">
+          {gt("All tasks")}
+        </h2>
+        <div className="flex items-center gap-1">
+          <Button
+            size="icon-sm"
+            variant={searchOpen || query ? "secondary" : "ghost"}
+            aria-label={gt("Search tasks")}
+            aria-pressed={searchOpen}
+            onClick={() => {
+              setSearchOpen((open) => {
+                if (open) setQuery("");
+                return !open;
+              });
+            }}
+          >
+            <SearchIcon className="size-4.5" />
+          </Button>
+          <Button
+            size="icon-sm"
+            variant={filterOpen || filter !== "all" ? "secondary" : "ghost"}
+            aria-label={gt("Filter tasks")}
+            aria-pressed={filterOpen}
+            onClick={() => setFilterOpen((open) => !open)}
+          >
+            <ListFilterIcon className="size-4.5" />
+          </Button>
+        </div>
+      </div>
+
+      {searchOpen ? (
+        <div className="flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5">
+          <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={gt("Search tasks…")}
+            className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          />
+          {query ? (
+            <button
+              type="button"
+              aria-label={gt("Clear search")}
+              onClick={() => setQuery("")}
+              className="cursor-pointer rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </button>
           ) : null}
         </div>
-        <Button size="xs" variant="ghost" onClick={props.onAddTodo}>
-          <PlusIcon className="size-3.5" />
-          <T>Add task</T>
-        </Button>
-      </div>
+      ) : null}
+
+      {filterOpen ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filterOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={filter === opt.id}
+              onClick={() => {
+                setFilter(opt.id);
+                if (opt.id === "done") setShowDone(true);
+              }}
+              className={cn(
+                "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                filter === opt.id
+                  ? "border-foreground bg-foreground text-background"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {notice ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{notice}</span>
@@ -402,29 +555,73 @@ function AssistantTodosSection(props: {
           ) : null}
         </div>
       ) : null}
-      {open.length > 0 ? (
-        <ul className="divide-y divide-border/60">{open.map(row)}</ul>
-      ) : (
+
+      {grouped.important.length > 0 ? (
+        <div className="space-y-1">
+          <DuetTaskGroupHeader
+            label={gt("Important")}
+            count={grouped.important.length}
+            expanded={importantExpanded}
+            onToggle={() => setImportantExpanded((current) => !current)}
+          />
+          {importantExpanded ? (
+            <ul className="space-y-0.5">{grouped.important.map(renderRow)}</ul>
+          ) : null}
+        </div>
+      ) : null}
+
+      {grouped.suggested.length > 0 ? (
+        <div className="space-y-1">
+          <DuetTaskGroupHeader
+            label={gt("Suggested")}
+            count={grouped.suggested.length}
+            expanded={suggestedExpanded}
+            onToggle={() => setSuggestedExpanded((current) => !current)}
+          />
+          {suggestedExpanded ? (
+            <>
+              <ul className="space-y-0.5">{visibleSuggested.map(renderRow)}</ul>
+              {hiddenSuggestedCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSuggested(true)}
+                  className="mt-1 cursor-pointer ps-10 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  {gt("Show {count} more", { count: hiddenSuggestedCount })}
+                </button>
+              ) : showAllSuggested && grouped.suggested.length > SUGGESTED_PREVIEW_COUNT ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSuggested(false)}
+                  className="mt-1 cursor-pointer ps-10 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                >
+                  {gt("Show less")}
+                </button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!hasAnyVisible ? (
         <p className="py-2 text-sm text-muted-foreground">
-          <T>No to-dos right now. Add one below, or start one from a briefing.</T>
+          {query.trim()
+            ? gt("No tasks match your search.")
+            : gt("No tasks right now. Add one below, or start one from a briefing.")}
         </p>
-      )}
-      {done.length > 0 ? (
-        <div>
-          <button
-            type="button"
-            aria-expanded={showDone}
-            onClick={() => setShowDone((current) => !current)}
-            className="flex cursor-pointer items-center gap-1 rounded-md py-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          >
-            {showDone ? (
-              <ChevronDownIcon className="size-3.5" />
-            ) : (
-              <ChevronRightIcon className="size-3.5" />
-            )}
-            {gt("Done · {count}", { count: done.length })}
-          </button>
-          {showDone ? <ul className="divide-y divide-border/60">{done.map(row)}</ul> : null}
+      ) : null}
+
+      {grouped.done.length > 0 ? (
+        <div className="space-y-1">
+          <DuetTaskGroupHeader
+            label={gt("Done")}
+            count={grouped.done.length}
+            expanded={showDone || filter === "done"}
+            onToggle={() => setShowDone((current) => !current)}
+          />
+          {showDone || filter === "done" ? (
+            <ul className="space-y-0.5">{grouped.done.map(renderRow)}</ul>
+          ) : null}
         </div>
       ) : null}
     </section>
@@ -507,6 +704,7 @@ export function TasksAndRoutinesView(props: {
   readonly onAddTodo: () => void;
   readonly onSyncReminders: () => void;
   readonly onOpenTodo: (task: AssistantTask) => void;
+  readonly onStartTodo: (task: AssistantTask) => void;
   readonly onSetTodoDone: (task: AssistantTask, done: boolean) => void;
   readonly onDeleteTodo: (task: AssistantTask) => void;
   readonly tasks: ReadonlyArray<WebAssistantTaskEntry>;
@@ -556,9 +754,9 @@ export function TasksAndRoutinesView(props: {
             reminders={props.reminders}
             syncingReminders={props.syncingReminders}
             busyId={props.todoBusyId}
-            onAddTodo={props.onAddTodo}
             onSyncReminders={props.onSyncReminders}
             onOpen={props.onOpenTodo}
+            onStart={props.onStartTodo}
             onSetDone={props.onSetTodoDone}
             onDelete={props.onDeleteTodo}
           />

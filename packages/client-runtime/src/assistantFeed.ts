@@ -174,3 +174,129 @@ export function selectAssistantConversationThreads<T extends AssistantConversati
 
   return eligible;
 }
+
+export type AssistantTaskSourceBadgeKind =
+  | "email"
+  | "calendar"
+  | "thread"
+  | "reminder"
+  | "file"
+  | "link"
+  | "task";
+
+export type AssistantTasksFilterMode = "all" | "important" | "suggested" | "done";
+
+export interface AssistantDuetTaskLike {
+  readonly id: string;
+  readonly title: string;
+  readonly summary?: string | undefined;
+  readonly description: string;
+  readonly status: string;
+  readonly priority?: "important" | "suggested" | undefined;
+  readonly dueAt?: string | undefined;
+  readonly steps: ReadonlyArray<{ readonly text: string }>;
+  readonly updates: ReadonlyArray<{ readonly kind: string }>;
+  readonly resources: ReadonlyArray<{ readonly kind: string }>;
+  readonly updatedAt: string;
+  readonly completedAt?: string | undefined;
+}
+
+/** Picks the primary source icon shown beside a task row in the Claude Duet Tasks list. */
+export function assistantTaskSourceKind(
+  task: Pick<AssistantDuetTaskLike, "resources" | "updates">,
+): AssistantTaskSourceBadgeKind {
+  const resourceKind = task.resources[0]?.kind;
+  if (resourceKind === "email") return "email";
+  if (resourceKind === "event") return "calendar";
+  if (resourceKind === "thread") return "thread";
+  if (resourceKind === "reminder") return "reminder";
+  if (resourceKind === "file") return "file";
+  if (resourceKind === "link") return "link";
+
+  const updateKind = task.updates[0]?.kind;
+  if (updateKind === "mail") return "email";
+  if (updateKind === "calendar") return "calendar";
+  if (updateKind === "thread") return "thread";
+  if (updateKind === "reminder") return "reminder";
+  return "task";
+}
+
+function parseDueAtEpochMs(dueAt: string | undefined): number | null {
+  if (!dueAt) return null;
+  const plain = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dueAt.trim());
+  if (plain) {
+    return Date.UTC(Number(plain[1]), Number(plain[2]) - 1, Number(plain[3]), 23, 59, 59);
+  }
+  const parsed = Date.parse(dueAt);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+const IMPORTANT_DUE_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * Classifies an open Assistant task as "Important" vs "Suggested" for the Duet Tasks view:
+ * explicit `priority === "important"`, already started, or due within 48 hours / overdue.
+ */
+function isImportantAssistantTask(
+  task: Pick<AssistantDuetTaskLike, "status" | "priority" | "dueAt">,
+  nowMs: number,
+): boolean {
+  if (task.priority === "important") return true;
+  if (task.priority === "suggested") return false;
+  if (task.status === "started") return true;
+  const dueMs = parseDueAtEpochMs(task.dueAt);
+  return dueMs !== null && dueMs - nowMs <= IMPORTANT_DUE_WINDOW_MS;
+}
+
+function taskTimestamp(value: string | undefined): number {
+  return value === undefined ? 0 : Date.parse(value) || 0;
+}
+
+function matchesTaskQuery(task: AssistantDuetTaskLike, query: string): boolean {
+  if (!query) return true;
+  if (task.title.toLowerCase().includes(query)) return true;
+  if (task.summary?.toLowerCase().includes(query)) return true;
+  if (task.description.toLowerCase().includes(query)) return true;
+  return task.steps.some((step) => step.text.toLowerCase().includes(query));
+}
+
+/**
+ * Groups Assistant tasks into Claude Duet's `Important`, `Suggested`, and `Done` sections,
+ * applying search and filter controls identically on mobile and web.
+ */
+export function groupAssistantTasksForDuetView<T extends AssistantDuetTaskLike>(input: {
+  readonly tasks: ReadonlyArray<T>;
+  readonly query?: string | undefined;
+  readonly filter?: AssistantTasksFilterMode | undefined;
+  readonly nowMs: number;
+  readonly doneLimit?: number | undefined;
+}): {
+  readonly important: ReadonlyArray<T>;
+  readonly suggested: ReadonlyArray<T>;
+  readonly done: ReadonlyArray<T>;
+} {
+  const query = (input.query ?? "").trim().toLowerCase();
+  const filter = input.filter ?? "all";
+  const doneLimit = input.doneLimit ?? 15;
+
+  const filtered = input.tasks.filter((task) => matchesTaskQuery(task, query));
+  const open = filtered
+    .filter((task) => task.status === "suggested" || task.status === "started")
+    .sort((a, b) => taskTimestamp(b.updatedAt) - taskTimestamp(a.updatedAt));
+
+  const importantAll = open.filter((task) => isImportantAssistantTask(task, input.nowMs));
+  const suggestedAll = open.filter((task) => !isImportantAssistantTask(task, input.nowMs));
+  const doneAll = filtered
+    .filter((task) => task.status === "done")
+    .sort(
+      (a, b) =>
+        taskTimestamp(b.completedAt ?? b.updatedAt) - taskTimestamp(a.completedAt ?? a.updatedAt),
+    )
+    .slice(0, doneLimit);
+
+  return {
+    important: filter === "all" || filter === "important" ? importantAll : [],
+    suggested: filter === "all" || filter === "suggested" ? suggestedAll : [],
+    done: filter === "all" || filter === "done" ? doneAll : [],
+  };
+}

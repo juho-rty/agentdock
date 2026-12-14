@@ -21,6 +21,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  extractAssistantTaskCandidates,
   planAssistantMessageTaskActions,
   type AssistantTaskDraftCandidate,
 } from "@t3tools/shared/assistantTaskDraft";
@@ -30,6 +31,7 @@ import {
   type ComponentPropsWithRef,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -176,6 +178,10 @@ export function AssistantFeed(props: {
   readonly busy: boolean;
   readonly doneTaskIds: ReadonlySet<string>;
   readonly savedTasks: ReadonlyArray<AssistantTask>;
+  readonly suggestedTitles?: Readonly<Record<string, string>>;
+  readonly onSuggestTaskTitles?: (
+    candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+  ) => Promise<unknown>;
   readonly canAddTask: boolean;
   readonly canOperateTasks: boolean;
   /** Room for the bar the feed scrolls under. */
@@ -272,6 +278,35 @@ export function AssistantFeed(props: {
       props.busy,
     ],
   );
+  const recentCandidateTrigger = useMemo(
+    () =>
+      rows
+        .filter((row) => row.kind === "assistant" && !row.streaming && row.briefing === null)
+        .slice(-3)
+        .map((row) => row.id)
+        .join(","),
+    [rows],
+  );
+  const requestRecentChipTitles = useEffectEvent(() => {
+    const suggest = props.onSuggestTaskTitles;
+    if (!suggest) return;
+    const recentRows = rows
+      .filter((row) => row.kind === "assistant" && !row.streaming && row.briefing === null)
+      .slice(-3);
+    const candidates = recentRows.flatMap((row) =>
+      row.kind === "assistant" ? extractAssistantTaskCandidates(row.text) : [],
+    );
+    if (candidates.length > 0) {
+      void suggest(candidates);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server's text generator to refine multi-job chip labels for newly finished replies
+  useEffect(() => {
+    if (!props.canAddTask || !props.environmentId || !recentCandidateTrigger) {
+      return;
+    }
+    requestRecentChipTitles();
+  }, [props.canAddTask, props.environmentId, recentCandidateTrigger]);
   const statusLabel = props.busy ? liveActivityLabel(props.items, gt) : "";
   const savedTaskById = useMemo(
     () => new Map(props.savedTasks.map((task) => [task.id, task] as const)),
@@ -438,6 +473,7 @@ export function AssistantFeed(props: {
                       messageId: item.id,
                       text: item.text,
                       savedTasks: props.savedTasks,
+                      suggestedTitles: props.suggestedTitles,
                     })
                   : null;
               const showTaskBar =

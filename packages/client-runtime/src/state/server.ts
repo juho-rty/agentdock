@@ -1891,6 +1891,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:assistant-task:sync-reminders",
       tag: WS_METHODS.assistantTasksSyncReminders,
     }),
+    suggestAssistantTaskTitles: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-task:suggest-titles",
+      tag: WS_METHODS.assistantTasksSuggestTitles,
+    }),
+    answerAssistantModelPick: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:assistant-task:answer-model-pick",
+      tag: WS_METHODS.assistantTasksAnswerModelPick,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,

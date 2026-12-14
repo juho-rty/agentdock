@@ -15,7 +15,7 @@ const notAssistant = new OrchestratorMcpFailure({
 });
 
 /** The tasks belong to the Assistant; its threads live in the Assistant project. */
-const requireAssistantThread = Effect.gen(function* () {
+const requireAssistantContext = Effect.gen(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (scope.thread === undefined) return yield* notAssistant;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -26,8 +26,11 @@ const requireAssistantThread = Effect.gen(function* () {
   if (shell === null || !(yield* folders.isAssistantProject(shell.projectId))) {
     return yield* notAssistant;
   }
-  return yield* AssistantTaskService.AssistantTaskService;
+  const tasks = yield* AssistantTaskService.AssistantTaskService;
+  return { tasks, threadId: scope.thread.threadId };
 });
+
+const requireAssistantThread = requireAssistantContext.pipe(Effect.map(({ tasks }) => tasks));
 
 const taskFailure = (error: AssistantTaskError) =>
   error.cause === undefined
@@ -56,6 +59,29 @@ const handlers = {
   ),
   assistant_reminders_due: McpToolAccess.readsAsCaller(({ days }) =>
     requireAssistantThread.pipe(Effect.flatMap((tasks) => tasks.remindersDue(days ?? 7))),
+  ),
+  assistant_pick_model: McpToolAccess.readsAsCaller((input) =>
+    requireAssistantContext.pipe(
+      Effect.flatMap(({ tasks, threadId }) =>
+        tasks.requestModelPick({
+          threadId,
+          summary: input.summary,
+          ...(input.recommended
+            ? {
+                recommended: {
+                  ...(input.recommended.providerInstanceId
+                    ? { providerInstanceId: input.recommended.providerInstanceId }
+                    : {}),
+                  ...(input.recommended.model ? { model: input.recommended.model } : {}),
+                  ...(input.recommended.options ? { options: input.recommended.options } : {}),
+                },
+              }
+            : {}),
+          ...(input.targetEnvironmentId ? { targetEnvironmentId: input.targetEnvironmentId } : {}),
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+        }),
+      ),
+    ),
   ),
 } satisfies McpToolAccess.Handlers<typeof AssistantToolkit.tools>;
 

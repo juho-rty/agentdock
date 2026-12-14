@@ -123,7 +123,9 @@ export function AssistantTaskDetail(props: {
             <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background">
               <FileTextIcon aria-hidden className="size-3.5 text-muted-foreground" />
             </span>
-            <span className="min-w-0 truncate text-sm font-semibold">{detail.title}</span>
+            <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-sm font-semibold [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent_100%)]">
+              {detail.title}
+            </span>
           </AssistantGlassPill>
           {task ? (
             <div className="flex items-center gap-2">
@@ -165,7 +167,7 @@ export function AssistantTaskDetail(props: {
       <div className="min-h-0 flex-1 overflow-y-auto px-4 scrollbar-gutter-both sm:px-6">
         <AssistantHeaderSpacer />
         <article className="mx-auto w-full max-w-[45rem] pt-4 pb-8">
-          <h1 className="text-2xl leading-tight font-semibold tracking-tight text-foreground">
+          <h1 className="text-2xl leading-tight font-bold tracking-tight text-foreground">
             {detail.title}
           </h1>
           {detail.description ? (
@@ -173,57 +175,67 @@ export function AssistantTaskDetail(props: {
               {detail.description}
             </p>
           ) : null}
-          {detail.noticedAt ? (
-            <p className="mt-2 text-sm text-muted-foreground">
-              {gt("Noticed {time}", {
-                time: formatWeekdayTimestamp(detail.noticedAt, timestampFormat, nowMs),
-              })}
-            </p>
+          {detail.noticedAt || task?.dueAt ? (
+            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-foreground">
+              {detail.noticedAt ? (
+                <span>
+                  {gt("Noticed {time}", {
+                    time: formatWeekdayTimestamp(detail.noticedAt, timestampFormat, nowMs),
+                  })}
+                </span>
+              ) : null}
+              {task?.dueAt ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground/80">
+                  <CalendarIcon aria-hidden className="size-3" />
+                  {formatCalendarDate(task.dueAt, timestampFormat, nowMs)}
+                </span>
+              ) : null}
+            </div>
           ) : null}
 
           {detail.steps.length > 0 ? (
             <DetailSection title={gt("Suggested steps")}>
               {detail.steps.map((step) => (
-                <li key={step.id} className="flex items-start gap-3 py-1.5">
+                <li key={step.id} className="flex items-start gap-2.5 py-1.5">
                   <button
                     type="button"
                     aria-label={step.done ? gt("Mark step as not done") : gt("Mark step as done")}
                     aria-pressed={step.done}
                     disabled={!task || props.busy}
                     onClick={() => task && props.onToggleStep(task, step)}
-                    className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:hover:bg-transparent"
+                    className="group/step flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-xl py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default"
                   >
-                    <AssistantCheckCircle done={step.done} />
-                  </button>
-                  <div className="min-w-0 flex-1 pt-0.5">
-                    <p
+                    <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full transition-colors group-hover/step:bg-accent">
+                      <AssistantCheckCircle done={step.done} />
+                    </span>
+                    <span
                       className={cn(
-                        "text-base leading-relaxed",
+                        "min-w-0 flex-1 pt-0.5 text-base leading-relaxed",
                         step.done ? "text-muted-foreground line-through" : "text-foreground",
                       )}
                     >
                       {step.text}
-                    </p>
-                    {step.date ? (
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                          <CalendarIcon aria-hidden className="size-3.5" />
-                          {formatCalendarDate(step.date, timestampFormat, nowMs)}
-                        </span>
-                        {task && !step.done ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={!props.ready}
-                            onClick={() => props.onAddToCalendar(task, step)}
-                          >
-                            <CalendarPlusIcon />
-                            {gt("Add to calendar")}
-                          </Button>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
+                    </span>
+                  </button>
+                  {step.date ? (
+                    <div className="mt-1 flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1">
+                        <CalendarIcon aria-hidden className="size-3.5" />
+                        {formatCalendarDate(step.date, timestampFormat, nowMs)}
+                      </span>
+                      {task && !step.done ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={!props.ready}
+                          onClick={() => props.onAddToCalendar(task, step)}
+                        >
+                          <CalendarPlusIcon />
+                          {gt("Add to calendar")}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </li>
               ))}
             </DetailSection>
@@ -315,7 +327,7 @@ export function AssistantTaskDetail(props: {
                 type="button"
                 disabled={!props.ready && !detail.started}
                 onClick={detail.started ? props.onOpenChat : props.onStart}
-                className="h-12 w-full cursor-pointer rounded-full bg-foreground text-base font-semibold text-background outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-50 sm:h-11"
+                className="h-13 w-full cursor-pointer rounded-full bg-foreground text-base font-semibold text-background outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-50"
               >
                 {detail.started ? gt("Open chat") : gt("Start task")}
               </button>

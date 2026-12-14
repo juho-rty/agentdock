@@ -144,19 +144,31 @@ export function AssistantTaskDetailView(props: {
       >
         <Text
           accessibilityRole="header"
-          className="text-[26px] leading-8 font-t3-semibold text-foreground"
+          className="text-[26px] leading-[33px] font-t3-bold text-foreground"
         >
           {detail.title}
         </Text>
         {detail.description ? (
-          <Text selectable className="mt-3 text-base leading-6 text-foreground">
+          <Text selectable className="mt-3 text-[15.5px] leading-[23px] text-foreground">
             {detail.description}
           </Text>
         ) : null}
-        {noticed ? (
-          <Text className="mt-1.5 text-sm text-foreground-muted">
-            {gt("Noticed {time}", { time: noticed })}
-          </Text>
+        {noticed || detail.task?.dueAt ? (
+          <View className="mt-2 flex-row flex-wrap items-center gap-2">
+            {noticed ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Noticed {time}", { time: noticed })}
+              </Text>
+            ) : null}
+            {detail.task?.dueAt ? (
+              <View className="flex-row items-center gap-1 rounded-full border border-border/70 bg-grouped-card px-2 py-0.5">
+                <SymbolView name="calendar" size={11} tintColorClassName="accent-icon-muted" />
+                <Text className="text-xs font-t3-medium text-foreground-secondary">
+                  {formats.date(detail.task.dueAt)}
+                </Text>
+              </View>
+            ) : null}
+          </View>
         ) : null}
 
         {detail.steps.length > 0 ? (
@@ -168,57 +180,58 @@ export function AssistantTaskDetailView(props: {
               const done = stepOverrides[step.id] ?? step.done;
               const date = step.date;
               return (
-                <View key={step.id} className="flex-row items-start gap-3 py-1.5">
+                <View key={step.id} className="gap-1.5 py-1.5">
                   <Pressable
                     accessibilityRole="checkbox"
                     accessibilityLabel={step.text}
                     accessibilityState={{ checked: done, disabled: detail.task === null }}
                     disabled={detail.task === null}
-                    hitSlop={8}
+                    hitSlop={6}
                     onPress={() => toggleStep(step, !done)}
-                    className="pt-0.5 active:opacity-60"
+                    className="flex-row items-start gap-3 active:opacity-65"
                   >
-                    <SymbolView
-                      name={done ? "checkmark.circle.fill" : "circle.dashed"}
-                      size={20}
-                      tintColorClassName={done ? "accent-icon" : "accent-icon-muted"}
-                    />
-                  </Pressable>
-                  <View className="min-w-0 flex-1 gap-1.5">
+                    <View className="pt-0.5">
+                      <SymbolView
+                        name={done ? "checkmark.circle.fill" : "circle.dashed"}
+                        size={20}
+                        tintColorClassName={done ? "accent-icon" : "accent-icon-muted"}
+                      />
+                    </View>
                     <Text
                       className={
                         done
-                          ? "text-base leading-6 text-foreground-muted"
-                          : "text-base leading-6 text-foreground"
+                          ? "min-w-0 flex-1 text-[15.5px] leading-[23px] text-foreground-muted"
+                          : "min-w-0 flex-1 text-[15.5px] leading-[23px] text-foreground"
                       }
+                      style={done ? { textDecorationLine: "line-through" } : undefined}
                     >
                       {step.text}
                     </Text>
-                    {date ? (
-                      <View className="flex-row flex-wrap items-center gap-2">
-                        <Text className="text-sm text-foreground-muted">{formats.date(date)}</Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityHint={gt(
-                            "Asks the Assistant to add this step to your calendar",
-                          )}
-                          disabled={!props.canStart}
-                          onPress={() => props.onAddToCalendar({ ...step, date })}
-                          className="flex-row items-center gap-1 rounded-full border border-border px-2.5 py-1 active:opacity-60"
-                          style={{ opacity: props.canStart ? 1 : 0.5 }}
-                        >
-                          <SymbolView
-                            name="calendar"
-                            size={12}
-                            tintColorClassName="accent-icon-muted"
-                          />
-                          <Text className="text-xs font-t3-medium text-foreground">
-                            {gt("Add to calendar")}
-                          </Text>
-                        </Pressable>
-                      </View>
-                    ) : null}
-                  </View>
+                  </Pressable>
+                  {date ? (
+                    <View className="flex-row flex-wrap items-center gap-2 pl-8">
+                      <Text className="text-sm text-foreground-muted">{formats.date(date)}</Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityHint={gt(
+                          "Asks the Assistant to add this step to your calendar",
+                        )}
+                        disabled={!props.canStart}
+                        onPress={() => props.onAddToCalendar({ ...step, date })}
+                        className="flex-row items-center gap-1 rounded-full border border-border px-2.5 py-1 active:opacity-60"
+                        style={{ opacity: props.canStart ? 1 : 0.5 }}
+                      >
+                        <SymbolView
+                          name="calendar"
+                          size={12}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                        <Text className="text-xs font-t3-medium text-foreground">
+                          {gt("Add to calendar")}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </View>
               );
             })}

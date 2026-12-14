@@ -1,12 +1,15 @@
 import * as Schema from "effect/Schema";
 
 import {
+  EnvironmentId,
   ForwardCompatibleArray,
   IsoDateTime,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ProviderOptionSelection } from "./model.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const AssistantTaskId = TrimmedNonEmptyString.pipe(Schema.brand("AssistantTaskId"));
 export type AssistantTaskId = typeof AssistantTaskId.Type;
@@ -17,6 +20,9 @@ export type AssistantTaskId = typeof AssistantTaskId.Type;
  */
 export const AssistantTaskStatus = Schema.Literals(["suggested", "started", "done", "dismissed"]);
 export type AssistantTaskStatus = typeof AssistantTaskStatus.Type;
+
+export const AssistantTaskPriority = Schema.Literals(["important", "suggested"]);
+export type AssistantTaskPriority = typeof AssistantTaskPriority.Type;
 
 export const AssistantTaskStep = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -85,6 +91,7 @@ export const AssistantTask = Schema.Struct({
   summary: Schema.optional(TrimmedNonEmptyString),
   description: Schema.String,
   status: AssistantTaskStatus,
+  priority: Schema.optional(AssistantTaskPriority),
   /** When the Assistant noticed the need, such as the time of the email that raised it. */
   noticedAt: IsoDateTime,
   /** YYYY-MM-DD or an ISO date-time. Becomes the reminder's due date. */
@@ -125,12 +132,60 @@ export const AssistantRemindersSyncState = Schema.Struct({
 });
 export type AssistantRemindersSyncState = typeof AssistantRemindersSyncState.Type;
 
+export const AssistantModelPickId = TrimmedNonEmptyString.pipe(
+  Schema.brand("AssistantModelPickId"),
+);
+export type AssistantModelPickId = typeof AssistantModelPickId.Type;
+
+export const AssistantModelPickRecommended = Schema.Struct({
+  providerInstanceId: Schema.optional(ProviderInstanceId),
+  model: Schema.optional(TrimmedNonEmptyString),
+  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+});
+export type AssistantModelPickRecommended = typeof AssistantModelPickRecommended.Type;
+
+/** Pending inline model & effort picker requested by the Assistant before delegating work. */
+export const AssistantModelPickRequest = Schema.Struct({
+  id: AssistantModelPickId,
+  threadId: ThreadId,
+  summary: TrimmedNonEmptyString,
+  recommended: Schema.optional(AssistantModelPickRecommended),
+  /** Optional target environment when delegating to a linked machine. */
+  targetEnvironmentId: Schema.optional(EnvironmentId),
+  /** Optional target project so project-level provider overrides are applied. */
+  projectId: Schema.optional(ProjectId),
+  createdAt: IsoDateTime,
+});
+export type AssistantModelPickRequest = typeof AssistantModelPickRequest.Type;
+
+export const AssistantModelPickAnswerInput = Schema.Struct({
+  id: AssistantModelPickId,
+  decision: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("pick"),
+      providerInstanceId: ProviderInstanceId,
+      model: TrimmedNonEmptyString,
+      options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+    }),
+    Schema.Struct({
+      type: Schema.Literal("cancel"),
+    }),
+  ]),
+});
+export type AssistantModelPickAnswerInput = typeof AssistantModelPickAnswerInput.Type;
+
+export const AssistantModelPickAnswerResult = Schema.Struct({
+  accepted: Schema.Boolean,
+});
+export type AssistantModelPickAnswerResult = typeof AssistantModelPickAnswerResult.Type;
+
 export const AssistantTaskListInput = Schema.Struct({});
 export type AssistantTaskListInput = typeof AssistantTaskListInput.Type;
 
 export const AssistantTaskListResult = Schema.Struct({
   tasks: ForwardCompatibleArray(AssistantTask),
   reminders: AssistantRemindersSyncState,
+  pendingModelPicks: Schema.optional(ForwardCompatibleArray(AssistantModelPickRequest)),
 });
 export type AssistantTaskListResult = typeof AssistantTaskListResult.Type;
 
@@ -140,6 +195,7 @@ export const AssistantTaskCreateInput = Schema.Struct({
   summary: Schema.optional(TrimmedNonEmptyString),
   description: Schema.optional(Schema.String),
   status: Schema.optional(AssistantTaskStatus),
+  priority: Schema.optional(AssistantTaskPriority),
   dueAt: Schema.optional(TrimmedNonEmptyString),
   steps: Schema.optional(
     Schema.Array(
@@ -191,6 +247,23 @@ export type AssistantTaskDeleteResult = typeof AssistantTaskDeleteResult.Type;
 
 export const AssistantRemindersSyncInput = Schema.Struct({});
 export type AssistantRemindersSyncInput = typeof AssistantRemindersSyncInput.Type;
+
+export const AssistantTaskTitleSuggestItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+});
+export type AssistantTaskTitleSuggestItem = typeof AssistantTaskTitleSuggestItem.Type;
+
+export const AssistantTaskSuggestTitlesInput = Schema.Struct({
+  items: Schema.Array(AssistantTaskTitleSuggestItem),
+});
+export type AssistantTaskSuggestTitlesInput = typeof AssistantTaskSuggestTitlesInput.Type;
+
+export const AssistantTaskSuggestTitlesResult = Schema.Struct({
+  titles: Schema.Record(Schema.String, TrimmedNonEmptyString),
+});
+export type AssistantTaskSuggestTitlesResult = typeof AssistantTaskSuggestTitlesResult.Type;
 
 export class AssistantTaskError extends Schema.TaggedError<AssistantTaskError>()(
   "AssistantTaskError",

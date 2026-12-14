@@ -1,48 +1,56 @@
 import { useState } from "react";
 import { View } from "react-native";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
 const ThemedPath = withUniwind(Path);
-const ThemedCircle = withUniwind(Circle);
 
 const INK = {
   colorClassName: "accent-foreground",
   stroke: "currentColor",
-  strokeWidth: 1.6,
+  strokeWidth: 1.55,
   strokeLinecap: "round",
   strokeLinejoin: "round",
 } as const;
 
-/** The briefing's line drawing: a paper boat on the water under the sun or the moon. */
-export function AssistantBoatArt(props: { readonly evening: boolean; readonly size?: number }) {
-  const size = props.size ?? 48;
+/** Claude Duet-style hand-drawn lined notepad with a small leaf beside it. */
+export function AssistantBoatArt(props: { readonly evening?: boolean; readonly size?: number }) {
+  const height = props.size ?? 44;
+  const width = Math.round((height * 52) / 44);
   return (
-    <Svg width={size} height={size} viewBox="0 0 48 48" accessible={false}>
-      {props.evening ? (
-        <ThemedPath
-          d="M37 4 A6 6 0 1 0 42.54 12.31 A5 5 0 0 1 37 4 Z"
-          fill="currentColor"
-          fillOpacity={0.12}
-          {...INK}
-        />
-      ) : (
-        <>
-          <ThemedCircle cx={38} cy={10} r={4.2} fill="currentColor" fillOpacity={0.12} {...INK} />
-          <ThemedPath
-            d="M38 2.4v1.6M38 16v1.6M30.4 10H32M44 10h1.6M32.7 4.7l1.1 1.1M42.2 14.2l1.1 1.1M43.3 4.7l-1.1 1.1"
-            fill="none"
-            {...INK}
-          />
-        </>
-      )}
+    <Svg width={width} height={height} viewBox="0 0 52 44" accessible={false}>
       <ThemedPath
-        d="M7 26 H17 L24 13 L31 26 H41 L34.5 34.5 H13.5 Z M24 13 V26"
-        fill="none"
+        d="M5.5 6.5c6.8-.5 14.5-.6 21.8-.2.4 9.5.3 19.6-.2 29.8-7.4.3-14.8.4-21.5-.1-.4-9.6-.3-19.8-.1-29.5Z"
+        fill="currentColor"
+        fillOpacity={0.05}
         {...INK}
       />
-      <ThemedPath d="M5 38.5 q3 -2.4 6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0" fill="none" {...INK} />
-      <ThemedPath d="M12 43.5 q3 -2.4 6 0 t6 0 t6 0 t6 0" fill="none" {...INK} />
+      <ThemedPath d="M9.5 13.5q2.4-2.2 4.6 0t4.6 0 4.6 0" fill="none" {...INK} strokeWidth={1.45} />
+      <ThemedPath d="M9.5 21.5q2.4-2.2 4.6 0t4.6 0 4.6 0" fill="none" {...INK} strokeWidth={1.45} />
+      <ThemedPath d="M9.5 29.5q2.4-2.2 4.6 0t4.6 0 4.6 0" fill="none" {...INK} strokeWidth={1.45} />
+      <ThemedPath d="M35.5 35.5c-.2-6.5.8-12.8 3.2-17.8" fill="none" {...INK} strokeWidth={1.4} />
+      <ThemedPath
+        d="M35.4 29.5c-3.8-3.8-4.2-9.6-1.2-13.6 3.5-2.6 8.2-1.8 10.6 1.5 1.8 3.6.3 8.8-3.4 11.4-2.2 1.5-4.3 1.7-6 .7Z"
+        fill="currentColor"
+        fillOpacity={0.08}
+        {...INK}
+        strokeWidth={1.45}
+      />
+      <ThemedPath d="M36.3 25.5c2.2-2.2 4.3-4.6 6.2-7.2" fill="none" {...INK} strokeWidth={1.25} />
+    </Svg>
+  );
+}
+
+/** Crisp Gmail-inspired multi-color M icon for email-sourced tasks (matches Duet Tasks rows). */
+export function AssistantGmailMark(props: { readonly size?: number }) {
+  const size = props.size ?? 20;
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" accessible={false}>
+      <Path d="M3.5 18.5V8.6L8 12.1v6.4H5.2c-.94 0-1.7-.76-1.7-1.7Z" fill="#4285F4" />
+      <Path d="M20.5 18.5V8.6L16 12.1v6.4h2.8c.94 0 1.7-.76 1.7-1.7Z" fill="#34A853" />
+      <Path d="M16 12.1V6.8l2.58-1.93c1.02-.77 2.42-.04 2.42 1.24V8.6L16 12.1Z" fill="#FBBC04" />
+      <Path d="M8 12.1V6.8L12 9.85 16 6.8v5.3l-4 3.05L8 12.1Z" fill="#EA4335" />
+      <Path d="M3.5 8.6V6.11c0-1.28 1.4-2.01 2.42-1.24L8 6.8v5.3L3.5 8.6Z" fill="#C5221F" />
     </Svg>
   );
 }
@@ -60,7 +68,7 @@ export function AssistantWavyDivider() {
   return (
     <View
       accessible={false}
-      className="h-2 self-stretch overflow-hidden"
+      className="h-2.5 self-stretch overflow-hidden"
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
       {path ? (
@@ -70,7 +78,7 @@ export function AssistantWavyDivider() {
             colorClassName="accent-icon-muted"
             stroke="currentColor"
             strokeOpacity={0.5}
-            strokeWidth={1.2}
+            strokeWidth={1.25}
             strokeLinecap="round"
             fill="none"
           />

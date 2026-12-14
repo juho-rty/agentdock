@@ -102,23 +102,29 @@ export function AssistantTopBar(props: {
           {props.tasksActive ? <ListChecksIcon /> : <MessageCircleIcon />}
         </Button>
       </div>
-      <Button
-        variant="glass"
-        size="icon-xl"
-        aria-label={props.working ? gt("Assistant is working") : gt("Assistant")}
-        onClick={props.onAvatarPress}
-      >
-        <AgentDockMark className="size-5 text-foreground" />
-        {props.working || props.attention ? (
-          <span
-            aria-hidden
-            className={cn(
-              "absolute right-0.5 bottom-0.5 size-2.5 rounded-full ring-2 ring-background",
-              props.attention ? "bg-warning" : "bg-foreground",
-            )}
-          />
-        ) : null}
-      </Button>
+      {props.tasksActive ? (
+        <span className="text-base font-semibold tracking-tight text-foreground">
+          {gt("Tasks")}
+        </span>
+      ) : (
+        <Button
+          variant="glass"
+          size="icon-xl"
+          aria-label={props.working ? gt("Assistant is working") : gt("Assistant")}
+          onClick={props.onAvatarPress}
+        >
+          <AgentDockMark className="size-5 text-foreground" />
+          {props.working || props.attention ? (
+            <span
+              aria-hidden
+              className={cn(
+                "absolute right-0.5 bottom-0.5 size-2.5 rounded-full ring-2 ring-background",
+                props.attention ? "bg-warning" : "bg-foreground",
+              )}
+            />
+          ) : null}
+        </Button>
+      )}
       <div className="flex justify-end">
         <AssistantGlassPill>
           <PillIconButton
@@ -181,9 +187,9 @@ export function AssistantBriefingCard(props: {
   return (
     <section className="rounded-3xl bg-message px-5 py-5 text-message-foreground sm:px-7 sm:py-6">
       <AssistantBriefingIllustration evening={evening} />
-      <h2 className="mt-3 text-base font-semibold tracking-tight">{greeting}</h2>
+      <h2 className="mt-3 text-base leading-6 font-bold tracking-tight">{greeting}</h2>
       {props.briefing.summary ? (
-        <p className="mt-1 text-base leading-relaxed">{props.briefing.summary}</p>
+        <p className="mt-1.5 text-base leading-relaxed">{props.briefing.summary}</p>
       ) : null}
       {props.briefing.suggestions.length > 0 ? (
         <ul className="mt-4 flex list-disc flex-col gap-4 ps-5">
@@ -191,7 +197,7 @@ export function AssistantBriefingCard(props: {
             const done = suggestion.taskId !== null && props.doneTaskIds.has(suggestion.taskId);
             const Icon = done ? CircleCheckIcon : MessageCircleIcon;
             return (
-              <li key={suggestion.title}>
+              <li key={suggestion.taskId ?? suggestion.title}>
                 <button
                   type="button"
                   onClick={() => props.onOpenSuggestion(suggestion)}
@@ -199,14 +205,14 @@ export function AssistantBriefingCard(props: {
                     "cursor-pointer text-left text-base leading-snug font-medium underline underline-offset-4 outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     done
                       ? "text-muted-foreground line-through decoration-muted-foreground/60"
-                      : "text-primary decoration-primary/40 hover:decoration-primary",
+                      : "text-primary decoration-primary/55 hover:decoration-primary",
                   )}
                 >
                   <Icon aria-hidden className="-mt-0.5 me-1.5 inline-block size-4 align-middle" />
                   {suggestion.title}
                 </button>
                 {suggestion.detail ? (
-                  <p className="mt-1 line-clamp-4 text-sm leading-relaxed text-message-foreground/80">
+                  <p className="mt-1 line-clamp-4 text-sm leading-relaxed text-message-foreground/90">
                     {suggestion.detail}
                   </p>
                 ) : null}

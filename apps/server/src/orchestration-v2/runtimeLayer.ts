@@ -314,7 +314,12 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   ),
 );
 const layerAssistantTasksProvided = AssistantTaskService.layer.pipe(
-  Layer.provide(RemindersHelper.layer.pipe(Layer.provide(ProcessRunner.layer))),
+  Layer.provide(
+    Layer.mergeAll(
+      RemindersHelper.layer.pipe(Layer.provide(ProcessRunner.layer)),
+      TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
+    ),
+  ),
 );
 const layerScratchThreadPromotionProvided = ScratchThreadPromotion.layer.pipe(
   Layer.provide(

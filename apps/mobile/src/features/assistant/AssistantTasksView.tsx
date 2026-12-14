@@ -1,3 +1,9 @@
+import {
+  assistantTaskSourceKind,
+  groupAssistantTasksForDuetView,
+  type AssistantTaskSourceBadgeKind,
+  type AssistantTasksFilterMode,
+} from "@t3tools/client-runtime/assistant-feed";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
   AssistantRemindersSyncStatus,
@@ -14,9 +20,9 @@ import {
   matchAssistantRoutinePreset,
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useState } from "react";
-import { Alert, Pressable, View } from "react-native";
+import { Alert, Pressable, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -24,9 +30,10 @@ import { Button } from "../../components/ui/Button";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { cn } from "../../lib/cn";
 import type { PendingApproval } from "../../lib/threadActivity";
-import { relativeTime } from "../../lib/time";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { AssistantApprovalCard } from "./AssistantApprovalCard";
+import { AssistantGmailMark } from "./AssistantArt";
 import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
 import { confirmDeleteAssistantTask } from "./AssistantTaskDetailView";
 
@@ -43,17 +50,15 @@ export function AssistantTasksView(props: {
   readonly topInset: number;
   readonly bottomInset: number;
   readonly canOperate: boolean;
-  /** Null when the host has no Assistant tasks; the To-dos section is left out. */
-  readonly todos: {
-    readonly open: ReadonlyArray<AssistantTask>;
-    readonly done: ReadonlyArray<AssistantTask>;
-  } | null;
+  /** Null when the host has no Assistant tasks; the All tasks section is left out. */
+  readonly todos: ReadonlyArray<AssistantTask> | null;
   readonly remindersStatus: AssistantRemindersSyncStatus | null;
   readonly remindersMessage: string | null;
   readonly syncingReminders: boolean;
   readonly onAddTodo: () => void;
   readonly onSyncReminders: () => void;
   readonly onOpenTodo: (task: AssistantTask) => void;
+  readonly onStartTodo: (task: AssistantTask) => void;
   readonly onSetTodoDone: (task: AssistantTask, done: boolean) => void;
   readonly onDeleteTodo: (task: AssistantTask, deleteReminder: boolean) => void;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
@@ -108,14 +113,14 @@ export function AssistantTasksView(props: {
     >
       {props.todos ? (
         <TodosSection
-          todos={props.todos}
+          tasks={props.todos}
           remindersStatus={props.remindersStatus}
           remindersMessage={props.remindersMessage}
           syncingReminders={props.syncingReminders}
           canOperate={props.canOperate}
-          onAdd={props.onAddTodo}
           onSyncReminders={props.onSyncReminders}
           onOpen={props.onOpenTodo}
+          onStart={props.onStartTodo}
           onSetDone={props.onSetTodoDone}
           onDelete={props.onDeleteTodo}
         />
@@ -279,59 +284,234 @@ export function AssistantTasksView(props: {
   );
 }
 
+const SUGGESTED_PREVIEW_COUNT = 3;
+
+function MobileTaskSourceBadge(props: { readonly kind: AssistantTaskSourceBadgeKind }) {
+  switch (props.kind) {
+    case "email":
+      return <AssistantGmailMark size={20} />;
+    case "calendar":
+      return <SymbolView name="calendar" size={18} tintColorClassName="accent-primary" />;
+    case "reminder":
+      return <SymbolView name="bell" size={18} tintColorClassName="accent-warning-foreground" />;
+    case "thread":
+      return (
+        <SymbolView
+          name="bubble.left.and.bubble.right"
+          size={17}
+          tintColorClassName="accent-icon-muted"
+        />
+      );
+    case "file":
+      return <SymbolView name="doc.text" size={17} tintColorClassName="accent-icon-muted" />;
+    case "link":
+      return <SymbolView name="link" size={17} tintColorClassName="accent-icon-muted" />;
+    case "task":
+      return <SymbolView name="circle.dashed" size={20} tintColorClassName="accent-icon-muted" />;
+  }
+}
+
+function DuetGroupHeader(props: {
+  readonly label: string;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: props.expanded }}
+      onPress={props.onToggle}
+      className="flex-row items-center gap-1.5 self-start py-1 active:opacity-60"
+    >
+      <Text className="text-[14.5px] font-t3-medium text-foreground-muted">
+        {`${props.label} · ${props.count}`}
+      </Text>
+      <SymbolView
+        name={props.expanded ? "chevron.down" : "chevron.right"}
+        size={11}
+        tintColorClassName="accent-icon-muted"
+      />
+    </Pressable>
+  );
+}
+
 function TodosSection(props: {
-  readonly todos: {
-    readonly open: ReadonlyArray<AssistantTask>;
-    readonly done: ReadonlyArray<AssistantTask>;
-  };
+  readonly tasks: ReadonlyArray<AssistantTask>;
   readonly remindersStatus: AssistantRemindersSyncStatus | null;
   readonly remindersMessage: string | null;
   readonly syncingReminders: boolean;
   readonly canOperate: boolean;
-  readonly onAdd: () => void;
   readonly onSyncReminders: () => void;
   readonly onOpen: (task: AssistantTask) => void;
+  readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
   readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
 }) {
   const gt = useGT();
+  const { themeVariables } = useAppearancePreferences();
+  const placeholderColor = themeVariables["--color-foreground-muted"] ?? "#8e8e93";
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filter, setFilter] = useState<AssistantTasksFilterMode>("all");
+  const [importantExpanded, setImportantExpanded] = useState(true);
+  const [suggestedExpanded, setSuggestedExpanded] = useState(true);
+  const [showAllSuggested, setShowAllSuggested] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [now] = useState(Date.now);
-  const { open, done } = props.todos;
+
+  const grouped = groupAssistantTasksForDuetView({
+    tasks: props.tasks,
+    query,
+    filter,
+    nowMs: now,
+  });
+  const visibleSuggested =
+    showAllSuggested || query.trim().length > 0
+      ? grouped.suggested
+      : grouped.suggested.slice(0, SUGGESTED_PREVIEW_COUNT);
+  const hiddenSuggestedCount = grouped.suggested.length - visibleSuggested.length;
   const canRetrySync = props.remindersStatus === "pending" || props.remindersStatus === "error";
-  const rows = (tasks: ReadonlyArray<AssistantTask>) => (
-    <View className="overflow-hidden rounded-2xl bg-grouped-card">
-      {tasks.map((task, index) => (
+  const hasAnyVisible =
+    grouped.important.length > 0 || grouped.suggested.length > 0 || grouped.done.length > 0;
+
+  const filterOptions: ReadonlyArray<{
+    readonly id: AssistantTasksFilterMode;
+    readonly label: string;
+  }> = [
+    { id: "all", label: gt("All") },
+    { id: "important", label: gt("Important") },
+    { id: "suggested", label: gt("Suggested") },
+    { id: "done", label: gt("Done") },
+  ];
+
+  const renderRows = (tasks: ReadonlyArray<AssistantTask>) => (
+    <View className="gap-1">
+      {tasks.map((task) => (
         <TodoRow
           key={task.id}
           task={task}
-          first={index === 0}
-          now={now}
           canOperate={props.canOperate}
           onOpen={props.onOpen}
+          onStart={props.onStart}
           onSetDone={props.onSetDone}
           onDelete={props.onDelete}
         />
       ))}
     </View>
   );
+
   return (
-    <Section
-      title={gt("To-dos")}
-      count={open.length}
-      trailing={
-        <Pressable
-          accessibilityRole="button"
-          disabled={!props.canOperate}
-          onPress={props.onAdd}
-          className="flex-row items-center gap-1 rounded-full px-2 py-1 active:opacity-60"
-          style={{ opacity: props.canOperate ? 1 : 0.45 }}
+    <View className="gap-4">
+      <View className="flex-row items-center justify-between gap-2 px-1">
+        <Text
+          accessibilityRole="header"
+          className="text-[22px] leading-7 font-t3-semibold text-foreground"
         >
-          <SymbolView name="plus" size={12} tintColorClassName="accent-icon" />
-          <Text className="text-xs font-t3-medium text-foreground">{gt("Add task")}</Text>
-        </Pressable>
-      }
-    >
+          {gt("All tasks")}
+        </Text>
+        <View className="flex-row items-center gap-1">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Search tasks")}
+            accessibilityState={{ selected: searchOpen }}
+            hitSlop={6}
+            onPress={() => {
+              setSearchOpen((open) => {
+                if (open) setQuery("");
+                return !open;
+              });
+            }}
+            className={cn(
+              "size-9 items-center justify-center rounded-full active:opacity-60",
+              (searchOpen || query.length > 0) && "bg-subtle",
+            )}
+          >
+            <SymbolView name="magnifyingglass" size={18} tintColorClassName="accent-icon" />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Filter tasks")}
+            accessibilityState={{ selected: filterOpen }}
+            hitSlop={6}
+            onPress={() => setFilterOpen((open) => !open)}
+            className={cn(
+              "size-9 items-center justify-center rounded-full active:opacity-60",
+              (filterOpen || filter !== "all") && "bg-subtle",
+            )}
+          >
+            <SymbolView
+              name="line.3.horizontal.decrease"
+              size={18}
+              tintColorClassName="accent-icon"
+            />
+          </Pressable>
+        </View>
+      </View>
+
+      {searchOpen ? (
+        <View className="flex-row items-center gap-2 rounded-full border border-border bg-card px-3.5 py-2">
+          <SymbolView name="magnifyingglass" size={15} tintColorClassName="accent-icon-muted" />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={gt("Search tasks…")}
+            placeholderTextColor={placeholderColor}
+            returnKeyType="search"
+            className="min-w-0 flex-1 text-sm text-foreground"
+          />
+          {query.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Clear search")}
+              hitSlop={8}
+              onPress={() => setQuery("")}
+            >
+              <SymbolView
+                name="xmark.circle.fill"
+                size={16}
+                tintColorClassName="accent-icon-muted"
+              />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {filterOpen ? (
+        <View className="flex-row flex-wrap gap-1.5 px-1">
+          {filterOptions.map((opt) => {
+            const selected = filter === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                onPress={() => {
+                  setFilter(opt.id);
+                  if (opt.id === "done") setShowDone(true);
+                }}
+                className={cn(
+                  "rounded-full border px-3 py-1.5 active:opacity-70",
+                  selected
+                    ? "border-prominent-action bg-prominent-action"
+                    : "border-border bg-card",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-xs font-t3-medium",
+                    selected ? "text-prominent-action-foreground" : "text-foreground-muted",
+                  )}
+                >
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+
       {props.remindersMessage ? (
         <View className="flex-row flex-wrap items-center gap-2 px-1">
           <Text className="min-w-0 flex-1 text-xs leading-4 text-foreground-muted">
@@ -349,71 +529,103 @@ function TodosSection(props: {
           ) : null}
         </View>
       ) : null}
-      {open.length > 0 ? (
-        rows(open)
-      ) : (
-        <Text className="px-1 text-sm text-foreground-muted">
-          {gt("No to-dos right now. Add one below, or start one from a briefing.")}
-        </Text>
-      )}
-      {done.length > 0 ? (
-        <View className="gap-2">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showDone }}
-            onPress={() => setShowDone((current) => !current)}
-            className="flex-row items-center gap-1 self-start px-1 py-1 active:opacity-60"
-          >
-            <SymbolView
-              name={showDone ? "chevron.down" : "chevron.right"}
-              size={12}
-              tintColorClassName="accent-icon-muted"
-            />
-            <Text className="text-xs font-t3-medium text-foreground-muted">
-              {gt("Done · {count}", { count: done.length })}
-            </Text>
-          </Pressable>
-          {showDone ? rows(done) : null}
+
+      {grouped.important.length > 0 ? (
+        <View className="gap-2 px-1">
+          <DuetGroupHeader
+            label={gt("Important")}
+            count={grouped.important.length}
+            expanded={importantExpanded}
+            onToggle={() => setImportantExpanded((current) => !current)}
+          />
+          {importantExpanded ? renderRows(grouped.important) : null}
         </View>
       ) : null}
-    </Section>
+
+      {grouped.suggested.length > 0 ? (
+        <View className="gap-2 px-1">
+          <DuetGroupHeader
+            label={gt("Suggested")}
+            count={grouped.suggested.length}
+            expanded={suggestedExpanded}
+            onToggle={() => setSuggestedExpanded((current) => !current)}
+          />
+          {suggestedExpanded ? (
+            <>
+              {renderRows(visibleSuggested)}
+              {hiddenSuggestedCount > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setShowAllSuggested(true)}
+                  className="self-start py-1.5 pl-8 active:opacity-60"
+                >
+                  <Text className="text-[15px] font-t3-medium text-foreground-muted">
+                    {gt("Show {count} more", { count: hiddenSuggestedCount })}
+                  </Text>
+                </Pressable>
+              ) : showAllSuggested && grouped.suggested.length > SUGGESTED_PREVIEW_COUNT ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setShowAllSuggested(false)}
+                  className="self-start py-1.5 pl-8 active:opacity-60"
+                >
+                  <Text className="text-[15px] font-t3-medium text-foreground-muted">
+                    {gt("Show less")}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          ) : null}
+        </View>
+      ) : null}
+
+      {!hasAnyVisible ? (
+        <Text className="px-1 text-sm text-foreground-muted">
+          {query.trim()
+            ? gt("No tasks match your search.")
+            : gt("No tasks right now. Add one below, or start one from a briefing.")}
+        </Text>
+      ) : null}
+
+      {grouped.done.length > 0 ? (
+        <View className="gap-2 px-1">
+          <DuetGroupHeader
+            label={gt("Done")}
+            count={grouped.done.length}
+            expanded={showDone || filter === "done"}
+            onToggle={() => setShowDone((current) => !current)}
+          />
+          {showDone || filter === "done" ? renderRows(grouped.done) : null}
+        </View>
+      ) : null}
+    </View>
   );
 }
 
 function TodoRow(props: {
   readonly task: AssistantTask;
-  readonly first: boolean;
-  readonly now: number;
   readonly canOperate: boolean;
   readonly onOpen: (task: AssistantTask) => void;
+  readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
   readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
 }) {
   const gt = useGT();
-  const resolve = useMessages();
   const { task } = props;
   const done = task.status === "done";
-  const detail =
-    task.summary ??
-    (task.status === "started"
+  const started = task.status === "started";
+  const sourceKind = assistantTaskSourceKind(task);
+  const subtitle =
+    task.summary?.trim() ||
+    task.description.split("\n")[0]?.trim() ||
+    (started
       ? gt("Started", { $context: "task status" })
       : gt("Suggested", { $context: "task status, proposed by the Assistant" }));
-  const doneSteps = task.steps.filter((step) => step.done).length;
-  const stepLabel =
-    task.steps.length > 0
-      ? gt("{done}/{total} steps", { done: doneSteps, total: task.steps.length })
-      : null;
-  const when = relativeTime(task.completedAt ?? task.updatedAt, props.now, resolve);
-  const meta = [detail, stepLabel, when].filter(Boolean).join(" · ");
   const confirmDelete = () =>
     confirmDeleteAssistantTask(gt, task, (deleteReminder) => props.onDelete(task, deleteReminder));
+
   return (
-    <View
-      className={cn(
-        "flex-row items-center gap-3 px-3.5 py-3",
-        !props.first && "border-t border-border/60",
-      )}
-    >
+    <View className="flex-row items-center gap-3 py-2">
       <Pressable
         accessibilityRole="checkbox"
         accessibilityLabel={done ? gt("Reopen") : gt("Mark as done")}
@@ -421,13 +633,17 @@ function TodoRow(props: {
         disabled={!props.canOperate}
         hitSlop={8}
         onPress={() => props.onSetDone(task, !done)}
-        className="active:opacity-60"
+        className="w-6 items-center justify-center active:opacity-60"
       >
-        <SymbolView
-          name={done ? "checkmark.circle.fill" : "circle.dashed"}
-          size={22}
-          tintColorClassName={done ? "accent-icon-muted" : "accent-icon"}
-        />
+        {done ? (
+          <SymbolView
+            name="checkmark.circle.fill"
+            size={20}
+            tintColorClassName="accent-icon-muted"
+          />
+        ) : (
+          <MobileTaskSourceBadge kind={sourceKind} />
+        )}
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -444,13 +660,27 @@ function TodoRow(props: {
       >
         <Text
           numberOfLines={1}
-          className={cn("text-base", done ? "text-foreground-muted" : "text-foreground")}
+          className={cn(
+            "text-[15.5px] leading-5 font-t3-semibold",
+            done ? "text-foreground-muted" : "text-foreground",
+          )}
           style={done ? { textDecorationLine: "line-through" } : undefined}
         >
           {task.title}
         </Text>
-        <Text numberOfLines={1} className="text-sm text-foreground-muted">
-          {meta}
+        <Text numberOfLines={1} className="text-[13.5px] leading-5 text-foreground-muted">
+          {subtitle}
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        disabled={!props.canOperate}
+        onPress={() => (done ? props.onSetDone(task, false) : props.onStart(task))}
+        className="h-9 items-center justify-center rounded-full border border-border/80 bg-card px-4 active:opacity-70"
+        style={{ opacity: props.canOperate ? 1 : 0.45 }}
+      >
+        <Text className="text-sm font-t3-semibold text-foreground">
+          {done ? gt("Reopen") : started ? gt("Open") : gt("Start")}
         </Text>
       </Pressable>
     </View>

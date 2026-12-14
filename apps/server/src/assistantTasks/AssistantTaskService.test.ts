@@ -1,15 +1,18 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, TextGenerationError, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as AssistantTaskService from "./AssistantTaskService.ts";
 import * as RemindersHelper from "./RemindersHelper.ts";
 
@@ -76,9 +79,13 @@ const serviceLayer = (
     readonly baseDir?: string;
     readonly platform?: NodeJS.Platform;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+    readonly textGeneration?: Layer.Layer<TextGeneration.TextGeneration>;
   } = {},
-) =>
-  AssistantTaskService.layer.pipe(
+) => {
+  const withTextGen = options.textGeneration
+    ? AssistantTaskService.layer.pipe(Layer.provide(options.textGeneration))
+    : AssistantTaskService.layer;
+  return withTextGen.pipe(
     Layer.provide(helper),
     Layer.provide(
       ServerConfig.layerTest(
@@ -91,6 +98,7 @@ const serviceLayer = (
     Layer.provide(Layer.succeed(HostProcess.Environment, { AGENTDOCK_REMINDERS_SYNC: "1" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+};
 
 describe("AssistantTaskService", () => {
   it.effect("matches saved steps by id or text and keeps their done state", () =>
@@ -273,5 +281,176 @@ describe("AssistantTaskService", () => {
       }).pipe(Effect.provide(serviceLayer(fake.layer, { settings: { assistantEnabled: false } })));
       assert.deepStrictEqual(yield* Ref.get(fake.requests), []);
     }),
+  );
+
+  it.effect(
+    "suggests short core-action titles via TextGeneration with caching and heuristic fallback",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakeReminders;
+        const calls = yield* Ref.make<ReadonlyArray<string>>([]);
+        const unsupported = () =>
+          Effect.fail(new TextGenerationError({ operation: "test", detail: "unused" }));
+        const fakeTextGeneration = Layer.succeed(
+          TextGeneration.TextGeneration,
+          TextGeneration.TextGeneration.of({
+            generateCommitMessage: unsupported,
+            generatePrContent: unsupported,
+            generateBranchName: unsupported,
+            generateReviewGuide: unsupported,
+            generateTranscriptionPostProcessing: unsupported,
+            generateThreadTitle: (input) =>
+              Effect.gen(function* () {
+                yield* Ref.update(calls, (all) => [...all, input.message]);
+                if (input.message.includes("Nano-Micro Letters")) {
+                  return { title: '"NML 리비전 계획."' };
+                }
+                if (input.message.includes("failing")) {
+                  return yield* new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: "upstream failed",
+                  });
+                }
+                return { title: "노출도 명단 제출" };
+              }),
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const tasks = yield* AssistantTaskService.AssistantTaskService;
+          const first = yield* tasks.suggestTitles({
+            items: [
+              { id: "short", title: "노출도 명단 제출" },
+              {
+                id: "nml",
+                title: "Plan the Nano-Micro Letters revision toward your Dec 31 target",
+                description: "Assign reviewer responses to lab members.",
+              },
+              {
+                id: "fail",
+                title: "Please remember to send the failing draft before Friday 5pm.",
+              },
+            ],
+          });
+          assert.deepStrictEqual(first.titles, {
+            short: "노출도 명단 제출",
+            nml: "NML 리비전 계획",
+            fail: "Send failing draft",
+          });
+          // Already-short item did not call TextGeneration.
+          assert.strictEqual((yield* Ref.get(calls)).length, 2);
+
+          // Second call hits the cache for "nml" without re-invoking TextGeneration.
+          const cached = yield* tasks.suggestTitles({
+            items: [
+              {
+                id: "nml-again",
+                title: "Plan the Nano-Micro Letters revision toward your Dec 31 target",
+                description: "Assign reviewer responses to lab members.",
+              },
+            ],
+          });
+          assert.strictEqual(cached.titles["nml-again"], "NML 리비전 계획");
+          assert.strictEqual((yield* Ref.get(calls)).length, 2);
+        }).pipe(Effect.provide(serviceLayer(fake.layer, { textGeneration: fakeTextGeneration })));
+
+        // Without TextGeneration wired, heuristic shortening still returns crisp titles.
+        yield* Effect.gen(function* () {
+          const tasks = yield* AssistantTaskService.AssistantTaskService;
+          const fallbackOnly = yield* tasks.suggestTitles({
+            items: [
+              {
+                id: "ko",
+                title: "월요일까지 학부사무실에 노출도 평가 대상 명단 제출하기",
+              },
+            ],
+          });
+          assert.strictEqual(fallbackOnly.titles.ko, "노출도 평가 명단 제출");
+        }).pipe(Effect.provide(serviceLayer(fake.layer)));
+      }),
+  );
+
+  it.effect(
+    "streams pending model picks, accepts only the first answer, and cleans up on cancel or interrupt",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakeReminders;
+        yield* Effect.gen(function* () {
+          const tasks = yield* AssistantTaskService.AssistantTaskService;
+          const threadId = ThreadId.make("thread:assistant");
+
+          // Start a pick request in a background fiber and await its publication on subscribe.
+          const sub = tasks.subscribe().pipe(
+            Stream.filter((snapshot) => (snapshot.pendingModelPicks?.length ?? 0) === 1),
+            Stream.runHead,
+          );
+          const pickFiber = yield* Effect.forkChild(
+            tasks.requestModelPick({
+              threadId,
+              summary: "Build inline model picker",
+              recommended: {
+                providerInstanceId: ProviderInstanceId.make("antigravity"),
+                model: "gemini-4-neon",
+                options: [{ id: "thought_level", value: "xhigh" }],
+              },
+            }),
+          );
+          const firstSnapshot = yield* sub;
+          if (firstSnapshot._tag !== "Some") {
+            assert.fail("Expected pendingModelPicks snapshot");
+          }
+          const pending = firstSnapshot.value.pendingModelPicks?.[0];
+          assert.isDefined(pending);
+          assert.strictEqual(pending.summary, "Build inline model picker");
+
+          // Phone answers first; desktop racing right behind loses cleanly.
+          const [firstAnswer, secondAnswer] = yield* Effect.all([
+            tasks.answerModelPick({
+              id: pending.id,
+              decision: {
+                type: "pick",
+                providerInstanceId: ProviderInstanceId.make("antigravity"),
+                model: "gemini-4-neon",
+                options: [{ id: "thought_level", value: "xhigh" }],
+              },
+            }),
+            tasks.answerModelPick({
+              id: pending.id,
+              decision: {
+                type: "pick",
+                providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                model: "claude-opus-5-5",
+                options: [{ id: "effort", value: "high" }],
+              },
+            }),
+          ]);
+          assert.strictEqual(firstAnswer.accepted, true);
+          assert.strictEqual(secondAnswer.accepted, false);
+
+          const outcome = yield* Fiber.join(pickFiber);
+          assert.deepStrictEqual(outcome, {
+            status: "picked",
+            target: {
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+              options: { thought_level: "xhigh" },
+            },
+          });
+          assert.deepStrictEqual((yield* tasks.list).pendingModelPicks, []);
+
+          // Interrupting a waiting model pick clears it so no ghost card stays behind.
+          const waitSecond = tasks.subscribe().pipe(
+            Stream.filter((snapshot) => (snapshot.pendingModelPicks?.length ?? 0) === 1),
+            Stream.runHead,
+          );
+          const interruptFiber = yield* Effect.forkChild(
+            tasks.requestModelPick({ threadId, summary: "Interrupted delegation" }),
+          );
+          const secondSnapshot = yield* waitSecond;
+          assert.strictEqual(secondSnapshot._tag, "Some");
+          yield* Fiber.interrupt(interruptFiber);
+          assert.deepStrictEqual((yield* tasks.list).pendingModelPicks, []);
+        }).pipe(Effect.provide(serviceLayer(fake.layer)));
+      }),
   );
 });

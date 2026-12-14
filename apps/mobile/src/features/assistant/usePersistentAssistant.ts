@@ -24,6 +24,9 @@ import {
   type ProjectId,
   ProviderDriverKind,
   ThreadId,
+  type AssistantModelPickAnswerInput,
+  type AssistantModelPickId,
+  type AssistantModelPickRequest,
   type AssistantTask,
   type AssistantTaskCreateInput,
   type AssistantTaskStep,
@@ -41,7 +44,13 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { latestAssistantBriefing } from "@t3tools/shared/assistantBriefing";
-import { parseAssistantTaskInputsFromText } from "@t3tools/shared/assistantTaskDraft";
+import {
+  assistantTaskTitleCacheKey,
+  parseAssistantTaskInputsFromText,
+  sanitizeGeneratedAssistantTaskTitle,
+  shouldRefineAssistantTaskTitle,
+  type AssistantTaskDraftCandidate,
+} from "@t3tools/shared/assistantTaskDraft";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -112,6 +121,7 @@ const EMPTY_CHILD_APPROVALS_ATOM = Atom.make<ReadonlyArray<ChildThreadApproval>>
 const EMPTY_QUEUED: ReadonlyArray<QueuedThreadMessage> = [];
 const EMPTY_SEQUENCE_ATOM = Atom.make(0).pipe(Atom.withLabel("assistant:empty-sequence"));
 const EMPTY_TASKS: ReadonlyArray<AssistantTask> = [];
+const EMPTY_MODEL_PICKS: ReadonlyArray<AssistantModelPickRequest> = [];
 
 const preferredHostEnv = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT;
 
@@ -174,7 +184,13 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const [error, setError] = useState<string | null>(null);
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
+  const [respondingModelPickId, setRespondingModelPickId] = useState<AssistantModelPickId | null>(
+    null,
+  );
   const [routineBusyId, setRoutineBusyId] = useState<string | null>(null);
+  const [suggestedTitles, setSuggestedTitles] = useState<Readonly<Record<string, string>>>({});
+  const cachedTitlesRef = useRef<Record<string, string>>({});
+  const inflightTitleKeysRef = useRef(new Set<string>());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clean up temporary draft on unmount
   useEffect(() => () => clearComposerDraft(draftKey), [draftKey]);
@@ -530,18 +546,19 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     configs,
   ]);
 
-  const attentionCount =
-    pendingApprovals.length +
-    pendingUserInputs.length +
-    tasks.filter((entry) => entry.needsAttention).length;
-  const activeTaskCount = tasks.filter((entry) => entry.isActive).length;
-
   // Servers without Assistant tasks fail this subscription; the views then leave to-dos out.
   const todosQuery = useEnvironmentQuery(
     environmentId ? serverEnvironment.assistantTasksLive({ environmentId, input: {} }) : null,
   );
   const todos = todosQuery.data?.tasks ?? EMPTY_TASKS;
+  const pendingModelPicks = todosQuery.data?.pendingModelPicks ?? EMPTY_MODEL_PICKS;
   const reminders = todosQuery.data?.reminders;
+  const attentionCount =
+    pendingApprovals.length +
+    pendingUserInputs.length +
+    pendingModelPicks.length +
+    tasks.filter((entry) => entry.needsAttention).length;
+  const activeTaskCount = tasks.filter((entry) => entry.isActive).length;
   const remindersMessage =
     reminders && reminders.status !== "ok" && reminders.message?.trim()
       ? reminders.message.trim()
@@ -596,6 +613,87 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const syncRemindersCmd = useAtomCommand(serverEnvironment.syncAssistantReminders, {
     reportFailure: false,
   });
+  const suggestTaskTitlesCmd = useAtomCommand(serverEnvironment.suggestAssistantTaskTitles, {
+    reportFailure: false,
+  });
+  const answerModelPickCmd = useAtomCommand(serverEnvironment.answerAssistantModelPick, {
+    reportFailure: false,
+  });
+
+  async function answerModelPick(input: AssistantModelPickAnswerInput) {
+    if (!environmentId) return;
+    setError(null);
+    setRespondingModelPickId(input.id);
+    const result = await answerModelPickCmd({ environmentId, input }).finally(() =>
+      setRespondingModelPickId((current) => (current === input.id ? null : current)),
+    );
+    if (result._tag !== "Success") {
+      setError(gt("Could not submit your model choice. Try again."));
+    }
+  }
+
+  async function suggestTaskTitles(
+    candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+  ): Promise<Readonly<Record<string, string>>> {
+    if (!environmentId || candidates.length === 0) return {};
+    const existing = cachedTitlesRef.current;
+    const toFetch: Array<{
+      readonly id: string;
+      readonly title: string;
+      readonly description?: string;
+      readonly fallback: string;
+    }> = [];
+    const seenKeys = new Set<string>();
+    for (const candidate of candidates) {
+      const sourceTitle = candidate.rawTitle ?? candidate.title;
+      if (!shouldRefineAssistantTaskTitle(sourceTitle, candidate.title, candidate.description)) {
+        continue;
+      }
+      const key = assistantTaskTitleCacheKey(candidate);
+      if (
+        existing[key] !== undefined ||
+        inflightTitleKeysRef.current.has(key) ||
+        seenKeys.has(key)
+      ) {
+        continue;
+      }
+      seenKeys.add(key);
+      toFetch.push({
+        id: key,
+        title: sourceTitle,
+        ...(candidate.description ? { description: candidate.description } : {}),
+        fallback: candidate.title,
+      });
+    }
+    if (toFetch.length === 0) return existing;
+    for (const item of toFetch) inflightTitleKeysRef.current.add(item.id);
+    const result = await suggestTaskTitlesCmd({
+      environmentId,
+      input: {
+        items: toFetch.map(({ id, title, description }) => ({
+          id,
+          title,
+          ...(description ? { description } : {}),
+        })),
+      },
+    }).finally(() => {
+      for (const item of toFetch) inflightTitleKeysRef.current.delete(item.id);
+    });
+    if (result._tag !== "Success") return existing;
+    const updates: Record<string, string> = {};
+    for (const item of toFetch) {
+      const cleaned = sanitizeGeneratedAssistantTaskTitle(
+        result.value.titles[item.id],
+        item.fallback,
+      );
+      if (cleaned) updates[item.id] = cleaned;
+    }
+    if (Object.keys(updates).length === 0) return existing;
+    const merged = { ...cachedTitlesRef.current, ...updates };
+    cachedTitlesRef.current = merged;
+    setSuggestedTitles(merged);
+    return merged;
+  }
 
   const attachmentActions = useComposerAttachmentActions({
     draftKey,
@@ -882,12 +980,15 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     if (drafts.length === 0) return null;
     setError(null);
     setComposerDraftText(draftKey, "");
+    const titleMap = await suggestTaskTitles(drafts);
     const created: Array<AssistantTask> = [];
     for (const draft of drafts) {
+      const refinedTitle = titleMap[assistantTaskTitleCacheKey(draft)] ?? draft.title;
       const task = await createTask({
-        title: draft.title,
+        title: refinedTitle,
         ...(draft.summary ? { summary: draft.summary } : {}),
         ...(draft.description ? { description: draft.description } : {}),
+        ...(draft.dueAt ? { dueAt: draft.dueAt } : {}),
         ...(draft.steps.length > 0 ? { steps: draft.steps.map((step) => ({ text: step })) } : {}),
       });
       if (!task) break;
@@ -1128,6 +1229,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     environmentId,
     hostConnectionState,
     config,
+    configs,
     canSend,
     canOperate,
     assistantProject,
@@ -1141,6 +1243,9 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     subagents,
     pendingApprovals,
     pendingUserInputs,
+    pendingModelPicks,
+    respondingModelPickId,
+    answerModelPick,
     childApprovals,
     activeQueuedMessages,
     pendingInputs,
@@ -1160,6 +1265,8 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     openTaskDetail,
     createTask,
     syncReminders,
+    suggestedTitles,
+    suggestTaskTitles,
     startTask,
     setTaskDone,
     toggleTaskStep,

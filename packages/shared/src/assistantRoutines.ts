@@ -19,7 +19,7 @@ export interface AssistantRoutinePreset {
 
 const MORNING_BRIEF_TASK_AND_CARD_INSTRUCTIONS = [
   "4. Check saved tasks (`assistant_task_list` with `includeDone: true`) and due Apple Reminders (`assistant_reminders_due`).",
-  "5. Save up to 3 top actionable items with `assistant_task_save` (short title, summary, description, noticedAt, concrete steps with dates, updates, resources, and start prompt).",
+  "5. Save up to 3 top actionable items with `assistant_task_save` (short core-action title of 2–6 words / <=20 Korean chars with no dates or filler, dueAt for deadlines, summary, description, noticedAt, concrete steps with dates, updates, resources, and start prompt).",
   "6. End your reply with one ```agentdock-briefing``` JSON block referencing each saved task's `taskId` so the app renders the briefing card.",
 ].join("\n");
 

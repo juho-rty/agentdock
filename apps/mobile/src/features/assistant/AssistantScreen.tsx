@@ -52,6 +52,7 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadComposer } from "../threads/ThreadComposer";
 import { AssistantAddTaskSheet, type AssistantAddTaskSource } from "./AssistantAddTaskSheet";
 import { AssistantApprovalCard, AssistantQuestionCard } from "./AssistantApprovalCard";
+import { AssistantModelPickCard } from "./AssistantModelPickCard";
 import { assistantTaskDetail } from "./assistantTasks";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
@@ -162,9 +163,11 @@ function Assistant({
     header = {
       title: detail.title,
       titleContent: (
-        <View className="max-w-[240px] flex-row items-center gap-1.5 rounded-full border border-border/80 bg-card px-3 py-2">
-          <SymbolView name="doc.text" size={13} tintColorClassName="accent-icon-muted" />
-          <Text numberOfLines={1} className="shrink text-sm font-t3-medium text-foreground">
+        <View className="max-w-[240px] flex-row items-center gap-2 rounded-full border border-border/80 bg-card py-1.5 pl-2 pr-3.5">
+          <View className="size-7 items-center justify-center rounded-lg border border-border/70 bg-grouped-card">
+            <SymbolView name="doc.text" size={13} tintColorClassName="accent-icon-muted" />
+          </View>
+          <Text numberOfLines={1} className="shrink text-sm font-t3-semibold text-foreground">
             {detail.title}
           </Text>
         </View>
@@ -192,32 +195,35 @@ function Assistant({
     };
   } else {
     header = {
-      title: gt("Assistant"),
-      // The Assistant's face, centred in the bar, shows whether it is working or needs you.
-      titleContent: (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={
-            attention
-              ? gt("Assistant needs your attention")
-              : working
-                ? gt("Assistant is working")
-                : gt("Assistant")
-          }
-          onPress={() => state.showView("chat")}
-          className="size-11 items-center justify-center rounded-full border border-border/80 bg-card"
-        >
-          <AssistantAvatar size={24} />
-          {working || attention ? (
-            <View
-              className={cn(
-                "absolute right-0.5 bottom-0.5 size-3 rounded-full border-2 border-card",
-                attention ? "bg-warning-foreground" : "bg-foreground",
-              )}
-            />
-          ) : null}
-        </Pressable>
-      ),
+      title: view === "tasks" ? gt("Tasks") : gt("Assistant"),
+      // Centered "Tasks" title on Tasks view (Claude Duet); centered Assistant avatar on Chat view.
+      titleContent:
+        view === "tasks" ? (
+          <Text className="text-[17px] font-t3-semibold text-foreground">{gt("Tasks")}</Text>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              attention
+                ? gt("Assistant needs your attention")
+                : working
+                  ? gt("Assistant is working")
+                  : gt("Assistant")
+            }
+            onPress={() => state.showView("chat")}
+            className="size-11 items-center justify-center rounded-full border border-border/80 bg-card"
+          >
+            <AssistantAvatar size={24} />
+            {working || attention ? (
+              <View
+                className={cn(
+                  "absolute right-0.5 bottom-0.5 size-3 rounded-full border-2 border-card",
+                  attention ? "bg-warning-foreground" : "bg-foreground",
+                )}
+              />
+            ) : null}
+          </Pressable>
+        ),
       leading: {
         icon: view === "chat" ? "bubble.left" : "checklist",
         accessibilityLabel: view === "chat" ? gt("Show tasks") : gt("Show chat"),
@@ -400,6 +406,8 @@ function Assistant({
       <AssistantAddTaskSheet
         source={addTaskSource}
         busy={state.creatingTask}
+        suggestedTitles={state.suggestedTitles}
+        suggestTaskTitles={state.suggestTaskTitles}
         onClose={() => setAddTaskSource(null)}
         onCreate={handleCreateTask}
       />
@@ -453,7 +461,10 @@ function AssistantMainPane({
     items: state.visibleTurnItems,
     working: state.activeThreadBusy,
     blocked:
-      view !== "chat" || state.pendingApprovals.length > 0 || state.pendingUserInputs.length > 0,
+      view !== "chat" ||
+      state.pendingApprovals.length > 0 ||
+      state.pendingUserInputs.length > 0 ||
+      state.pendingModelPicks.length > 0,
     send: state.sendVoiceText,
     onError: state.reportError,
   });
@@ -476,7 +487,7 @@ function AssistantMainPane({
     const keyboardLift = Math.max(0, -keyboardTranslation.value - bottomInset);
     const available = paneHeight - keyboardLift - bottomInset - ESTIMATED_COMPOSER_PILL_HEIGHT - 48;
     return {
-      maxHeight: Math.max(120, Math.min(340, available)),
+      maxHeight: Math.max(120, Math.min(420, available)),
     };
   });
 
@@ -523,6 +534,7 @@ function AssistantMainPane({
     ) !== null;
   const activeApproval = view === "chat" ? (state.pendingApprovals[0] ?? null) : null;
   const activeQuestion = view === "chat" ? (state.pendingUserInputs[0] ?? null) : null;
+  const activeModelPick = view === "chat" ? (state.pendingModelPicks[0] ?? null) : null;
   const showFeed = view === "chat" && hasConversation;
   const startBriefing: AssistantBriefing = state.briefing ?? {
     name: null,
@@ -593,7 +605,7 @@ function AssistantMainPane({
               topInset={topInset}
               bottomInset={0}
               canOperate={state.canOperate}
-              todos={state.tasksLoaded ? state.todoGroups : null}
+              todos={state.tasksLoaded ? state.todos : null}
               remindersStatus={state.remindersStatus}
               remindersMessage={state.remindersMessage}
               syncingReminders={state.syncingReminders}
@@ -601,6 +613,14 @@ function AssistantMainPane({
               onSyncReminders={() => void state.syncReminders()}
               onOpenTodo={(task) =>
                 state.openTaskDetail({ kind: "task", taskId: task.id, title: task.title })
+              }
+              onStartTodo={(task) =>
+                void state.startTask(
+                  assistantTaskDetail(
+                    { kind: "task", taskId: task.id, title: task.title },
+                    state.todos,
+                  ),
+                )
               }
               onSetTodoDone={(task, done) => void state.setTaskDone(task, done)}
               onDeleteTodo={(task, deleteReminder) => void state.deleteTask(task, deleteReminder)}
@@ -633,6 +653,8 @@ function AssistantMainPane({
             busy={state.activeThreadBusy}
             doneTaskIds={state.doneTaskIds}
             savedTasks={state.todos}
+            suggestedTitles={state.suggestedTitles}
+            onSuggestTaskTitles={state.suggestTaskTitles}
             canAddTask={state.canOperate && state.tasksLoaded}
             canOperateTasks={state.canOperate}
             topInset={topInset}
@@ -741,7 +763,7 @@ function AssistantMainPane({
               </View>
             ) : null}
 
-            {activeApproval || activeQuestion ? (
+            {activeApproval || activeQuestion || activeModelPick ? (
               <Animated.View style={approvalPanelStyle} className="px-4 pb-2">
                 <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
                   <View className="gap-2">
@@ -760,6 +782,19 @@ function AssistantMainPane({
                         submitting={state.respondingUserInputId === activeQuestion.requestId}
                         onSubmit={state.respondToUserInput}
                         onDismiss={state.dismissUserInput}
+                      />
+                    ) : null}
+                    {activeModelPick ? (
+                      <AssistantModelPickCard
+                        key={activeModelPick.id}
+                        request={activeModelPick}
+                        serverConfig={
+                          (activeModelPick.targetEnvironmentId
+                            ? state.configs.get(activeModelPick.targetEnvironmentId)
+                            : undefined) ?? state.config
+                        }
+                        submitting={state.respondingModelPickId === activeModelPick.id}
+                        onAnswer={state.answerModelPick}
                       />
                     ) : null}
                   </View>

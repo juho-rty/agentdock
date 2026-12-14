@@ -38,15 +38,17 @@ export function AssistantBriefingCard(props: {
   return (
     <View className="gap-3 rounded-[26px] bg-grouped-card px-5 py-5">
       <AssistantBoatArt evening={assistantDayPeriod(time.getHours()) === "evening"} />
-      <View className="gap-1">
+      <View className="gap-1.5">
         <Text
           accessibilityRole="header"
-          className="text-[17px] leading-6 font-t3-bold text-foreground"
+          className="text-[18px] leading-6 font-t3-bold text-foreground"
         >
           {greeting}
         </Text>
         {props.briefing.summary ? (
-          <Text className="text-base leading-6 text-foreground">{props.briefing.summary}</Text>
+          <Text className="text-[15.5px] leading-[23px] text-foreground">
+            {props.briefing.summary}
+          </Text>
         ) : null}
       </View>
       {props.briefing.suggestions.length > 0 ? (

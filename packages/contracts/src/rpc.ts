@@ -420,6 +420,8 @@ import {
 } from "./scheduledTask.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import {
+  AssistantModelPickAnswerInput,
+  AssistantModelPickAnswerResult,
   AssistantRemindersSyncInput,
   AssistantTaskCreateInput,
   AssistantTaskDeleteInput,
@@ -428,6 +430,8 @@ import {
   AssistantTaskListInput,
   AssistantTaskListResult,
   AssistantTaskMutationResult,
+  AssistantTaskSuggestTitlesInput,
+  AssistantTaskSuggestTitlesResult,
   AssistantTaskUpdateInput,
 } from "./assistantTasks.ts";
 import {
@@ -615,6 +619,8 @@ export const WS_METHODS = {
   assistantTasksUpdate: "assistantTasks.update",
   assistantTasksDelete: "assistantTasks.delete",
   assistantTasksSyncReminders: "assistantTasks.syncReminders",
+  assistantTasksSuggestTitles: "assistantTasks.suggestTitles",
+  assistantTasksAnswerModelPick: "assistantTasks.answerModelPick",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2288,6 +2294,18 @@ const WsAssistantTasksSyncRemindersRpc = Rpc.make(WS_METHODS.assistantTasksSyncR
   error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsAssistantTasksSuggestTitlesRpc = Rpc.make(WS_METHODS.assistantTasksSuggestTitles, {
+  payload: AssistantTaskSuggestTitlesInput,
+  success: AssistantTaskSuggestTitlesResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsAssistantTasksAnswerModelPickRpc = Rpc.make(WS_METHODS.assistantTasksAnswerModelPick, {
+  payload: AssistantModelPickAnswerInput,
+  success: AssistantModelPickAnswerResult,
+  error: Schema.Union([AssistantTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2425,6 +2443,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsAssistantTasksUpdateRpc,
   WsAssistantTasksDeleteRpc,
   WsAssistantTasksSyncRemindersRpc,
+  WsAssistantTasksSuggestTitlesRpc,
+  WsAssistantTasksAnswerModelPickRpc,
   WsSecretsAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,

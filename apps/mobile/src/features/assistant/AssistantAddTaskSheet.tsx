@@ -1,11 +1,13 @@
 import type { AssistantTaskCreateInput } from "@t3tools/contracts";
 import {
+  assistantTaskTitleCacheKey,
   buildAssistantTaskDraftFromMessage,
+  shouldRefineAssistantTaskTitle,
   summarizeAssistantTaskText,
   type AssistantTaskDraftCandidate,
 } from "@t3tools/shared/assistantTaskDraft";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -29,6 +31,10 @@ export type AssistantAddTaskSource =
 export function AssistantAddTaskSheet(props: {
   readonly source: AssistantAddTaskSource | null;
   readonly busy: boolean;
+  readonly suggestedTitles?: Readonly<Record<string, string>>;
+  readonly suggestTaskTitles?: (
+    candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+  ) => Promise<Readonly<Record<string, string>>>;
   readonly onClose: () => void;
   readonly onCreate: (
     input: AssistantTaskCreateInput,
@@ -47,6 +53,8 @@ export function AssistantAddTaskSheet(props: {
         key={`${props.source.kind}:${props.source.nonce}`}
         source={props.source}
         busy={props.busy}
+        suggestedTitles={props.suggestedTitles}
+        suggestTaskTitles={props.suggestTaskTitles}
         onClose={props.onClose}
         onCreate={props.onCreate}
       />
@@ -57,6 +65,12 @@ export function AssistantAddTaskSheet(props: {
 function AssistantAddTaskSheetBody(props: {
   readonly source: AssistantAddTaskSource;
   readonly busy: boolean;
+  readonly suggestedTitles?: Readonly<Record<string, string>> | undefined;
+  readonly suggestTaskTitles?:
+    | ((
+        candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+      ) => Promise<Readonly<Record<string, string>>>)
+    | undefined;
   readonly onClose: () => void;
   readonly onCreate: (
     input: AssistantTaskCreateInput,
@@ -80,19 +94,52 @@ function AssistantAddTaskSheetBody(props: {
       : (explicitCandidate ??
         candidates[0] ??
         parsed?.defaultDraft ?? { title: "", summary: "", description: "", steps: [] });
+  const initialKey = initialDraft.title ? assistantTaskTitleCacheKey(initialDraft) : "";
+  const initialShortTitle =
+    (initialKey ? props.suggestedTitles?.[initialKey] : undefined) ?? initialDraft.title;
 
   const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(
     candidates.length > 0 ? 0 : -1,
   );
-  const [title, setTitle] = useState(initialDraft.title);
+  const [title, setTitle] = useState(initialShortTitle);
+  const titleEditedRef = useRef(false);
+  const [dueAt, setDueAt] = useState(initialDraft.dueAt ?? "");
   const [summary, setSummary] = useState(initialDraft.summary);
   const [description, setDescription] = useState(initialDraft.description);
   const [steps, setSteps] = useState<ReadonlyArray<string>>(initialDraft.steps);
   const [newStep, setNewStep] = useState("");
 
+  const refineInitialTitle = useEffectEvent(() => {
+    const suggest = props.suggestTaskTitles;
+    if (!suggest || !initialDraft.title) return;
+    const sourceTitle = initialDraft.rawTitle ?? initialDraft.title;
+    if (
+      !shouldRefineAssistantTaskTitle(sourceTitle, initialDraft.title, initialDraft.description)
+    ) {
+      return;
+    }
+    const key = assistantTaskTitleCacheKey(initialDraft);
+    if (props.suggestedTitles?.[key]) return;
+    return suggest([initialDraft]).then((map) => {
+      if (titleEditedRef.current) return;
+      const refined = map[key];
+      if (refined && refined !== initialDraft.title) {
+        setTitle(refined);
+      }
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server's text generator to refine a long/dated initial draft title on sheet open
+  useEffect(() => {
+    void refineInitialTitle();
+  }, []);
+
   const applyDraft = (draft: AssistantTaskDraftCandidate, index: number) => {
     setSelectedCandidateIndex(index);
-    setTitle(draft.title);
+    titleEditedRef.current = false;
+    const key = assistantTaskTitleCacheKey(draft);
+    setTitle(props.suggestedTitles?.[key] ?? draft.title);
+    setDueAt(draft.dueAt ?? "");
     setSummary(draft.summary);
     setDescription(draft.description);
     setSteps(draft.steps);
@@ -116,11 +163,13 @@ function AssistantAddTaskSheetBody(props: {
       .map((text) => text.trim())
       .filter((text) => text.length > 0)
       .slice(0, 6);
+    const cleanDueAt = /^\d{4}-\d{2}-\d{2}$/.test(dueAt.trim()) ? dueAt.trim() : "";
     const created = await props.onCreate(
       {
         title: cleanTitle,
         ...(cleanSummary ? { summary: cleanSummary } : {}),
         ...(cleanDescription ? { description: cleanDescription } : {}),
+        ...(cleanDueAt ? { dueAt: cleanDueAt } : {}),
         ...(finalSteps.length > 0 ? { steps: finalSteps.map((text) => ({ text })) } : {}),
         ...(props.source.kind === "message" ? { sourceMessageId: props.source.messageId } : {}),
       },
@@ -182,11 +231,31 @@ function AssistantAddTaskSheetBody(props: {
           </Text>
           <TextInput
             value={title}
-            onChangeText={setTitle}
+            onChangeText={(value) => {
+              titleEditedRef.current = true;
+              setTitle(value);
+            }}
             placeholder={gt("What needs to get done?")}
             placeholderTextColor={placeholderColor}
             returnKeyType="done"
             className="rounded-2xl border border-border bg-grouped-card px-3.5 py-3 text-base text-foreground"
+          />
+        </View>
+
+        <View className="gap-1.5">
+          <Text className="text-xs font-t3-semibold tracking-wide text-foreground-muted uppercase">
+            {gt("Due date")}
+          </Text>
+          <TextInput
+            value={dueAt}
+            onChangeText={setDueAt}
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- ISO date format mask
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={placeholderColor}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+            className="rounded-2xl border border-border bg-grouped-card px-3.5 py-2.5 text-sm text-foreground"
           />
         </View>
 

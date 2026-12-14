@@ -17,6 +17,9 @@ import {
   AuthOrchestrationReadScope,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   ProviderDriverKind,
+  type AssistantModelPickAnswerInput,
+  type AssistantModelPickId,
+  type AssistantModelPickRequest,
   type AssistantTask,
   type AssistantTaskCreateInput,
   type AssistantTaskStep,
@@ -42,10 +45,16 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { isAssistantOpus, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
-import { parseAssistantTaskInputsFromText } from "@t3tools/shared/assistantTaskDraft";
+import {
+  assistantTaskTitleCacheKey,
+  parseAssistantTaskInputsFromText,
+  sanitizeGeneratedAssistantTaskTitle,
+  shouldRefineAssistantTaskTitle,
+  type AssistantTaskDraftCandidate,
+} from "@t3tools/shared/assistantTaskDraft";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { newMessageId, newThreadId } from "../../lib/utils";
@@ -174,8 +183,14 @@ export function useWebPersistentAssistant() {
   const [error, setError] = useState<string | null>(null);
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
+  const [respondingModelPickId, setRespondingModelPickId] = useState<AssistantModelPickId | null>(
+    null,
+  );
   const [routineBusyId, setRoutineBusyId] = useState<string | null>(null);
   const [taskBusyId, setTaskBusyId] = useState<string | null>(null);
+  const [suggestedTitles, setSuggestedTitles] = useState<Readonly<Record<string, string>>>({});
+  const cachedTitlesRef = useRef<Record<string, string>>({});
+  const inflightTitleKeysRef = useRef(new Set<string>());
   // Sends the server has not confirmed yet, so they show in the feed right away.
   const [localSends, setLocalSends] = useState<ReadonlyArray<AssistantLocalSend>>([]);
 
@@ -448,18 +463,21 @@ export function useWebPersistentAssistant() {
     }
   }
 
-  const attentionCount =
-    pendingApprovals.length +
-    pendingUserInputs.length +
-    tasks.filter((entry) => entry.needsAttention).length;
-  const activeTaskCount = tasks.filter((entry) => entry.isActive).length;
-
   // Servers without Assistant tasks fail this subscription; the views then leave tasks out.
   const assistantTasksQuery = useEnvironmentQuery(
     environmentId ? serverEnvironment.assistantTasksLive({ environmentId, input: {} }) : null,
     messages,
   );
   const assistantTasks: ReadonlyArray<AssistantTask> = assistantTasksQuery.data?.tasks ?? [];
+  const pendingModelPicks: ReadonlyArray<AssistantModelPickRequest> =
+    assistantTasksQuery.data?.pendingModelPicks ?? [];
+
+  const attentionCount =
+    pendingApprovals.length +
+    pendingUserInputs.length +
+    pendingModelPicks.length +
+    tasks.filter((entry) => entry.needsAttention).length;
+  const activeTaskCount = tasks.filter((entry) => entry.isActive).length;
 
   // Commands
   const openAssistantProject = useAtomCommand(projectEnvironment.openAssistant, {
@@ -502,6 +520,90 @@ export function useWebPersistentAssistant() {
   const syncAssistantRemindersCmd = useAtomCommand(serverEnvironment.syncAssistantReminders, {
     reportFailure: false,
   });
+  const suggestAssistantTaskTitlesCmd = useAtomCommand(
+    serverEnvironment.suggestAssistantTaskTitles,
+    {
+      reportFailure: false,
+    },
+  );
+  const answerAssistantModelPickCmd = useAtomCommand(serverEnvironment.answerAssistantModelPick, {
+    reportFailure: false,
+  });
+
+  async function answerModelPick(input: AssistantModelPickAnswerInput) {
+    if (!environmentId) return;
+    setError(null);
+    setRespondingModelPickId(input.id);
+    const result = await answerAssistantModelPickCmd({ environmentId, input }).finally(() =>
+      setRespondingModelPickId((current) => (current === input.id ? null : current)),
+    );
+    if (result._tag !== "Success") {
+      setError(gt("Could not submit your model choice. Try again."));
+    }
+  }
+
+  async function suggestTaskTitles(
+    candidates: ReadonlyArray<AssistantTaskDraftCandidate>,
+  ): Promise<Readonly<Record<string, string>>> {
+    if (!environmentId || candidates.length === 0) return {};
+    const existing = cachedTitlesRef.current;
+    const toFetch: Array<{
+      readonly id: string;
+      readonly title: string;
+      readonly description?: string;
+      readonly fallback: string;
+    }> = [];
+    const seenKeys = new Set<string>();
+    for (const candidate of candidates) {
+      const sourceTitle = candidate.rawTitle ?? candidate.title;
+      if (!shouldRefineAssistantTaskTitle(sourceTitle, candidate.title, candidate.description)) {
+        continue;
+      }
+      const key = assistantTaskTitleCacheKey(candidate);
+      if (
+        existing[key] !== undefined ||
+        inflightTitleKeysRef.current.has(key) ||
+        seenKeys.has(key)
+      ) {
+        continue;
+      }
+      seenKeys.add(key);
+      toFetch.push({
+        id: key,
+        title: sourceTitle,
+        ...(candidate.description ? { description: candidate.description } : {}),
+        fallback: candidate.title,
+      });
+    }
+    if (toFetch.length === 0) return existing;
+    for (const item of toFetch) inflightTitleKeysRef.current.add(item.id);
+    const result = await suggestAssistantTaskTitlesCmd({
+      environmentId,
+      input: {
+        items: toFetch.map(({ id, title, description }) => ({
+          id,
+          title,
+          ...(description ? { description } : {}),
+        })),
+      },
+    }).finally(() => {
+      for (const item of toFetch) inflightTitleKeysRef.current.delete(item.id);
+    });
+    if (result._tag !== "Success") return existing;
+    const updates: Record<string, string> = {};
+    for (const item of toFetch) {
+      const cleaned = sanitizeGeneratedAssistantTaskTitle(
+        result.value.titles[item.id],
+        item.fallback,
+      );
+      if (cleaned) updates[item.id] = cleaned;
+    }
+    if (Object.keys(updates).length === 0) return existing;
+    const merged = { ...cachedTitlesRef.current, ...updates };
+    cachedTitlesRef.current = merged;
+    setSuggestedTitles(merged);
+    return merged;
+  }
 
   async function ensureProject() {
     if (!environmentId) return null;
@@ -750,12 +852,15 @@ export function useWebPersistentAssistant() {
     if (drafts.length === 0) return [];
     setError(null);
     setDraftText("");
+    const titleMap = await suggestTaskTitles(drafts);
     const created: Array<AssistantTask> = [];
     for (const draft of drafts) {
+      const refinedTitle = titleMap[assistantTaskTitleCacheKey(draft)] ?? draft.title;
       const task = await createTask({
-        title: draft.title,
+        title: refinedTitle,
         ...(draft.summary ? { summary: draft.summary } : {}),
         ...(draft.description ? { description: draft.description } : {}),
+        ...(draft.dueAt ? { dueAt: draft.dueAt } : {}),
         ...(draft.steps.length > 0 ? { steps: draft.steps.map((step) => ({ text: step })) } : {}),
       });
       if (!task) break;
@@ -930,6 +1035,9 @@ export function useWebPersistentAssistant() {
     canUseThisComputer: hosts.some((host) => host.environmentId === primaryEnvironmentId),
     switchToThisComputer: () => chooseHost(null),
     environmentId,
+    serverConfig,
+    configs,
+    providersByEnvironment,
     assistantProject,
     assistantModel,
     activeThreadId,
@@ -942,6 +1050,9 @@ export function useWebPersistentAssistant() {
     taskByChildKey,
     pendingApprovals,
     pendingUserInputs,
+    pendingModelPicks,
+    respondingModelPickId,
+    answerModelPick,
     attentionCount,
     activeTaskCount,
     activeThreadBusy,
@@ -955,6 +1066,8 @@ export function useWebPersistentAssistant() {
     syncingReminders,
     createTask,
     syncReminders,
+    suggestedTitles,
+    suggestTaskTitles,
     startTask,
     setTaskDone,
     toggleTaskStep,

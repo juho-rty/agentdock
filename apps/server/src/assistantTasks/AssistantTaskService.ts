@@ -1,8 +1,13 @@
 import {
+  AssistantModelPickId,
   AssistantTask,
   AssistantTaskError,
   AssistantTaskId,
   ForwardCompatibleArray,
+  type AssistantModelPickAnswerInput,
+  type AssistantModelPickAnswerResult,
+  type AssistantModelPickRecommended,
+  type AssistantModelPickRequest,
   type AssistantRemindersSyncState,
   type AssistantRemindersSyncStatus,
   type AssistantTaskCreateInput,
@@ -10,22 +15,36 @@ import {
   type AssistantTaskDeleteResult,
   type AssistantTaskListResult,
   type AssistantTaskMutationResult,
+  type AssistantTaskPriority,
   type AssistantTaskResource,
   type AssistantTaskResourceKind,
   type AssistantTaskStatus,
   type AssistantTaskStep,
+  type AssistantTaskSuggestTitlesInput,
+  type AssistantTaskSuggestTitlesResult,
   type AssistantTaskUpdate,
   type AssistantTaskUpdateInput,
   type AssistantTaskUpdateKind,
+  type EnvironmentId,
   type ProjectId,
+  type ProviderInstanceId,
+  type ProviderOptionSelection,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  assistantTaskTitleCacheKey,
+  sanitizeGeneratedAssistantTaskTitle,
+  shortenAssistantTaskTitle,
+  shouldRefineAssistantTaskTitle,
+} from "@t3tools/shared/assistantTaskDraft";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -42,6 +61,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as RemindersHelper from "./RemindersHelper.ts";
 import {
   applyTaskPatch,
@@ -56,6 +76,17 @@ import {
 const STORE_FILE = "assistant-tasks.json";
 const SYNC_DEBOUNCE = "2 seconds";
 const SYNC_INTERVAL = "3 minutes";
+const MODEL_PICK_TIMEOUT = "10 minutes";
+const TITLE_SUGGEST_TIMEOUT = "6 seconds";
+const MAX_SUGGEST_TITLE_ITEMS = 12;
+const MAX_SUGGEST_TITLE_CACHE_ENTRIES = 200;
+const ASSISTANT_TASK_TITLE_INSTRUCTIONS = [
+  "Turn the task into an ultra-short to-do title naming only the core action.",
+  "Use the same language as the input (Korean when input is Korean, English when English).",
+  "Length: 2 to 6 words in English, or at most 20 characters in Korean.",
+  "Use a crisp verb or noun phrase only (e.g. '노출도 명단 제출', '김진 교수님 방문 확정', 'NML 리비전 계획', 'Submit exposure list').",
+  "Never include dates, deadlines, filler, politeness, quotes, or explanations. Output only the short title.",
+].join(" ");
 /** Forces Reminders sync on (1) or off (0), such as for a dev server or the background service. */
 const SYNC_OVERRIDE_ENV = "AGENTDOCK_REMINDERS_SYNC";
 
@@ -109,6 +140,7 @@ export interface AssistantTaskSaveInput {
   readonly noticedAt?: string | undefined;
   readonly dueAt?: string | undefined;
   readonly status?: "suggested" | "started" | "dismissed" | undefined;
+  readonly priority?: AssistantTaskPriority | undefined;
   readonly steps?:
     | ReadonlyArray<{
         readonly id?: string | undefined;
@@ -145,6 +177,26 @@ export interface DueReminder {
   readonly notes?: string | undefined;
 }
 
+export interface AssistantModelPickPromptInput {
+  readonly threadId: ThreadId;
+  readonly summary: string;
+  readonly recommended?: AssistantModelPickRecommended | undefined;
+  readonly targetEnvironmentId?: EnvironmentId | undefined;
+  readonly projectId?: ProjectId | undefined;
+}
+
+export type AssistantModelPickOutcome =
+  | {
+      readonly status: "picked";
+      readonly target: {
+        readonly providerInstanceId: ProviderInstanceId;
+        readonly model: string;
+        readonly options?: Readonly<Record<string, string | boolean>> | undefined;
+      };
+    }
+  | { readonly status: "cancelled" }
+  | { readonly status: "timed_out" };
+
 export class AssistantTaskService extends Context.Service<
   AssistantTaskService,
   {
@@ -170,6 +222,18 @@ export class AssistantTaskService extends Context.Service<
       readonly reminders: ReadonlyArray<DueReminder>;
       readonly sync: AssistantRemindersSyncState;
     }>;
+    /** Generates short core-action to-do titles using the server's lightweight text generator, falling back to heuristics. */
+    readonly suggestTitles: (
+      input: AssistantTaskSuggestTitlesInput,
+    ) => Effect.Effect<AssistantTaskSuggestTitlesResult>;
+    /** Shows an inline model/effort picker card across connected clients and waits for the first answer. */
+    readonly requestModelPick: (
+      input: AssistantModelPickPromptInput,
+    ) => Effect.Effect<AssistantModelPickOutcome>;
+    /** Resolves a pending inline model/effort picker card; first answer wins atomically. */
+    readonly answerModelPick: (
+      input: AssistantModelPickAnswerInput,
+    ) => Effect.Effect<AssistantModelPickAnswerResult>;
   }
 >()("t3/assistantTasks/AssistantTaskService") {}
 
@@ -302,6 +366,7 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settings = yield* ServerSettings.ServerSettingsService;
   const helper = yield* RemindersHelper.RemindersHelper;
+  const maybeTextGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
   const platform = yield* HostProcess.Platform;
   const environment = yield* HostProcess.Environment;
   const scope = yield* Effect.scope;
@@ -332,6 +397,25 @@ const make = Effect.gen(function* () {
   const syncLock = yield* Semaphore.make(1);
   const changes = yield* PubSub.sliding<void>(1);
   const syncRequests = yield* Queue.sliding<void>(1);
+  const pendingModelPicks = yield* Ref.make(
+    new Map<
+      AssistantModelPickId,
+      {
+        readonly request: AssistantModelPickRequest;
+        readonly deferred: Deferred.Deferred<AssistantModelPickOutcome>;
+      }
+    >(),
+  );
+  const titleSuggestionCache = new Map<string, string>();
+
+  const rememberSuggestedTitle = (key: string, value: string) => {
+    titleSuggestionCache.delete(key);
+    titleSuggestionCache.set(key, value);
+    if (titleSuggestionCache.size > MAX_SUGGEST_TITLE_CACHE_ENTRIES) {
+      const oldestKey = titleSuggestionCache.keys().next().value;
+      if (oldestKey !== undefined) titleSuggestionCache.delete(oldestKey);
+    }
+  };
 
   // The installed desktop app has a bootstrap token and no dev server URL.
   const installedApp =
@@ -358,8 +442,16 @@ const make = Effect.gen(function* () {
 
   const newId = (bytes: number) => random.randomBytes(bytes).pipe(Effect.map(Hex.encode));
 
-  const list = Effect.all({ tasks: Ref.get(store), reminders: Ref.get(syncState) }).pipe(
-    Effect.map(({ tasks, reminders }) => ({ tasks: tasks.tasks, reminders })),
+  const list = Effect.all({
+    tasks: Ref.get(store),
+    reminders: Ref.get(syncState),
+    picks: Ref.get(pendingModelPicks),
+  }).pipe(
+    Effect.map(({ tasks, reminders, picks }) => ({
+      tasks: tasks.tasks,
+      reminders,
+      pendingModelPicks: Array.from(picks.values(), (entry) => entry.request),
+    })),
   );
 
   const subscribe = () =>
@@ -454,6 +546,7 @@ const make = Effect.gen(function* () {
             ...(input.summary === undefined ? {} : { summary: input.summary }),
             description: input.description?.trim() ?? "",
             status: "suggested",
+            ...(input.priority === undefined ? {} : { priority: input.priority }),
             noticedAt: now,
             ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }),
             steps,
@@ -625,6 +718,7 @@ const make = Effect.gen(function* () {
           title: input.title,
           description: input.description.trim(),
           ...(input.summary === undefined ? {} : { summary: input.summary }),
+          ...(input.priority === undefined ? {} : { priority: input.priority }),
           ...(noticedAt === undefined ? {} : { noticedAt }),
           ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }),
           ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
@@ -858,6 +952,153 @@ const make = Effect.gen(function* () {
     return { reminders, sync: yield* Ref.get(syncState) };
   });
 
+  const suggestTitles = Effect.fn("AssistantTaskService.suggestTitles")(function* (
+    input: AssistantTaskSuggestTitlesInput,
+  ) {
+    const items = input.items.slice(0, MAX_SUGGEST_TITLE_ITEMS);
+    if (items.length === 0) return { titles: {} };
+
+    const modelSelection = Option.isSome(maybeTextGeneration)
+      ? yield* settings.getSettings.pipe(
+          Effect.map((current) => current.textGenerationModelSelection),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : undefined;
+
+    const pairs = yield* Effect.forEach(
+      items,
+      (item) =>
+        Effect.gen(function* () {
+          const fallback = shortenAssistantTaskTitle(item.title) || item.title.trim();
+          if (!shouldRefineAssistantTaskTitle(item.title, fallback, item.description)) {
+            return [item.id, fallback] as const;
+          }
+          const cacheKey = assistantTaskTitleCacheKey({
+            title: item.title,
+            description: item.description,
+          });
+          const cached = titleSuggestionCache.get(cacheKey);
+          if (cached !== undefined) {
+            return [item.id, cached] as const;
+          }
+          if (Option.isNone(maybeTextGeneration) || modelSelection === undefined) {
+            return [item.id, fallback] as const;
+          }
+          const contextSnippet = item.description?.trim().slice(0, 280);
+          const message = contextSnippet
+            ? `Task: ${item.title}\nContext: ${contextSnippet}`
+            : `Task: ${item.title}`;
+          const generated = yield* maybeTextGeneration.value
+            .generateThreadTitle({
+              cwd: config.stateDir,
+              message,
+              instructions: ASSISTANT_TASK_TITLE_INSTRUCTIONS,
+              modelSelection,
+            })
+            .pipe(
+              Effect.timeoutOption(TITLE_SUGGEST_TIMEOUT),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeedNone,
+              ),
+            );
+          const resolved = sanitizeGeneratedAssistantTaskTitle(
+            Option.isSome(generated) ? generated.value.title : undefined,
+            fallback,
+          );
+          if (Option.isSome(generated)) {
+            rememberSuggestedTitle(cacheKey, resolved);
+          }
+          return [item.id, resolved] as const;
+        }),
+      { concurrency: 3 },
+    );
+
+    return { titles: Object.fromEntries(pairs) };
+  });
+
+  const requestModelPick = Effect.fn("AssistantTaskService.requestModelPick")(function* (
+    input: AssistantModelPickPromptInput,
+  ) {
+    const id = AssistantModelPickId.make(`mpick:${yield* newId(8)}`);
+    const createdAt = DateTime.formatIso(yield* DateTime.now);
+    const request: AssistantModelPickRequest = {
+      id,
+      threadId: input.threadId,
+      summary: input.summary,
+      ...(input.recommended ? { recommended: input.recommended } : {}),
+      ...(input.targetEnvironmentId ? { targetEnvironmentId: input.targetEnvironmentId } : {}),
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      createdAt,
+    };
+    return yield* Effect.acquireUseRelease(
+      Effect.gen(function* () {
+        const deferred = yield* Deferred.make<AssistantModelPickOutcome>();
+        yield* Ref.update(pendingModelPicks, (current) => {
+          const next = new Map(current);
+          next.set(id, { request, deferred });
+          return next;
+        });
+        yield* PubSub.publish(changes, undefined);
+        return deferred;
+      }),
+      (deferred) =>
+        Deferred.await(deferred).pipe(
+          Effect.timeoutOption(MODEL_PICK_TIMEOUT),
+          Effect.map((outcome) =>
+            Option.isSome(outcome) ? outcome.value : ({ status: "timed_out" } as const),
+          ),
+        ),
+      () =>
+        Ref.modify(pendingModelPicks, (current) => {
+          if (!current.has(id)) return [false, current] as const;
+          const next = new Map(current);
+          next.delete(id);
+          return [true, next] as const;
+        }).pipe(
+          Effect.flatMap((removed) => (removed ? PubSub.publish(changes, undefined) : Effect.void)),
+          Effect.asVoid,
+        ),
+    );
+  });
+
+  const answerModelPick = Effect.fn("AssistantTaskService.answerModelPick")(function* (
+    input: AssistantModelPickAnswerInput,
+  ) {
+    const entry = yield* Ref.modify(pendingModelPicks, (current) => {
+      const found = current.get(input.id);
+      if (found === undefined) return [undefined, current] as const;
+      const next = new Map(current);
+      next.delete(input.id);
+      return [found, next] as const;
+    });
+    if (entry === undefined) {
+      return { accepted: false };
+    }
+    yield* PubSub.publish(changes, undefined);
+    const outcome: AssistantModelPickOutcome =
+      input.decision.type === "cancel"
+        ? { status: "cancelled" }
+        : {
+            status: "picked",
+            target: {
+              providerInstanceId: input.decision.providerInstanceId,
+              model: input.decision.model,
+              ...(input.decision.options && input.decision.options.length > 0
+                ? {
+                    options: Object.fromEntries(
+                      input.decision.options.map((opt: ProviderOptionSelection) => [
+                        opt.id,
+                        opt.value,
+                      ]),
+                    ),
+                  }
+                : {}),
+            },
+          };
+    const accepted = yield* Deferred.succeed(entry.deferred, outcome);
+    return { accepted };
+  });
+
   if (fixedReason === undefined) {
     const settingsChanges = yield* settings.subscribeChanges;
     yield* forkParked(
@@ -887,6 +1128,9 @@ const make = Effect.gen(function* () {
     save,
     syncReminders: syncSafely(true).pipe(Effect.andThen(list)),
     remindersDue,
+    suggestTitles,
+    requestModelPick,
+    answerModelPick,
   });
 });
 

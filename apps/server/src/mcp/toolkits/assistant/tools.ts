@@ -2,10 +2,15 @@ import {
   AssistantRemindersSyncState,
   AssistantTask,
   AssistantTaskId,
+  AssistantTaskPriority,
   AssistantTaskResourceKind,
   AssistantTaskUpdateKind,
+  EnvironmentId,
   OrchestratorMcpFailure,
+  OrchestratorMcpTargetOptions,
   ProjectId,
+  ProviderInstanceId,
+  ProviderOptionSelectionValue,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -31,15 +36,19 @@ const shared = {
 const TaskSaveTool = Tool.make("assistant_task_save", {
   ...shared,
   description:
-    "Save a task you propose to the user, or change one by `id`. It shows in the Assistant's Tasks and as a reminder in the user's AgentDock list in Apple Reminders. A list you pass replaces the saved one; omit a field or list to keep it. Steps keep their done state unless you set `done`. Dates are YYYY-MM-DD or ISO date-times; `noticedAt` defaults to now. Only the user marks a task done.",
+    "Save a task you propose to the user, or change one by `id`. It shows in the Assistant's Tasks and as a reminder in the user's AgentDock list in Apple Reminders. Keep `title` to the core action only (2–6 words, <=20 Korean chars, user's language, no dates/deadlines/filler; put due dates in `dueAt` and details in `description`/`steps`). A list you pass replaces the saved one; omit a field or list to keep it. Steps keep their done state unless you set `done`. Dates are YYYY-MM-DD or ISO date-times; `noticedAt` defaults to now. Only the user marks a task done.",
   parameters: Schema.Struct({
     id: Schema.optionalKey(AssistantTaskId),
-    title: TrimmedNonEmptyString,
+    title: TrimmedNonEmptyString.annotate({
+      description:
+        "Core action only (2–6 words or <=20 Korean chars, e.g. '노출도 명단 제출', 'NML 리비전 계획'). No dates or filler.",
+    }),
     summary: Schema.optionalKey(TrimmedNonEmptyString),
     description: Schema.String,
     noticedAt: Schema.optionalKey(TrimmedNonEmptyString),
     dueAt: Schema.optionalKey(TrimmedNonEmptyString),
     status: Schema.optionalKey(Schema.Literals(["suggested", "started", "dismissed"])),
+    priority: Schema.optionalKey(AssistantTaskPriority),
     steps: Schema.optionalKey(
       Schema.Array(
         Schema.Struct({
@@ -126,4 +135,45 @@ const RemindersDueTool = Tool.make("assistant_reminders_due", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const AssistantToolkit = Toolkit.make(TaskSaveTool, TaskListTool, RemindersDueTool);
+const PickModelTool = Tool.make("assistant_pick_model", {
+  ...shared,
+  description:
+    "Show an inline model and effort picker card in Assistant chat before delegating work (`delegate_task`, `t3_thread_send`, or `t3_thread_launch`). Waits for the user to pick and returns `target` ready for `delegate_task`.",
+  parameters: Schema.Struct({
+    summary: TrimmedNonEmptyString.annotate({
+      description: "Short one-line summary of the job to delegate.",
+    }),
+    recommended: Schema.optionalKey(
+      Schema.Struct({
+        providerInstanceId: Schema.optionalKey(ProviderInstanceId),
+        model: Schema.optionalKey(TrimmedNonEmptyString),
+        options: Schema.optionalKey(OrchestratorMcpTargetOptions),
+      }),
+    ),
+    targetEnvironmentId: Schema.optionalKey(EnvironmentId),
+    projectId: Schema.optionalKey(ProjectId),
+  }),
+  success: Schema.Struct({
+    status: Schema.Literals(["picked", "cancelled", "timed_out"]),
+    target: Schema.optional(
+      Schema.Struct({
+        providerInstanceId: ProviderInstanceId,
+        model: Schema.String,
+        options: Schema.optional(Schema.Record(Schema.String, ProviderOptionSelectionValue)),
+      }),
+    ),
+  }),
+})
+  .annotate(Tool.Title, "Pick model and effort for delegation")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const AssistantToolkit = Toolkit.make(
+  TaskSaveTool,
+  TaskListTool,
+  RemindersDueTool,
+  PickModelTool,
+);

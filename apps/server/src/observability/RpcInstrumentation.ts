@@ -112,6 +112,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.assistantTasksUpdate]: "assistantTasks",
   [WS_METHODS.assistantTasksDelete]: "assistantTasks",
   [WS_METHODS.assistantTasksSyncReminders]: "assistantTasks",
+  [WS_METHODS.assistantTasksSuggestTitles]: "assistantTasks",
+  [WS_METHODS.assistantTasksAnswerModelPick]: "assistantTasks",
   [WS_METHODS.secretsAnswerRequest]: "secrets",
   [WS_METHODS.guestShareCreate]: "guest-share",
   [WS_METHODS.cloudGetRelayClientStatus]: "cloud",
