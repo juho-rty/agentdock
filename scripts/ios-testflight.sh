@@ -23,8 +23,8 @@ export CP_CACHE_DIR="${CP_CACHE_DIR:-/Volumes/LAB_SSD/Caches/CocoaPods}"
 export npm_config_cache="${npm_config_cache:-/Volumes/LAB_SSD/Caches/npm}"
 mkdir -p "$TMPDIR"
 CONFIG="${AGENTDOCK_ASC_CONFIG:-$HOME/.appstoreconnect/agentdock.json}"
-DESTINATION="upload"
-[[ "${1:-}" == "--export-only" ]] && DESTINATION="export"
+UPLOAD=1
+[[ "${1:-}" == "--export-only" ]] && UPLOAD=0
 
 read -r KEY_ID ISSUER_ID KEY_PATH < <(
   python3 - "$CONFIG" <<'PY'
@@ -62,7 +62,7 @@ BUILD_NUMBER="${AGENTDOCK_BUILD_NUMBER:-$(date +%y%m%d).$((10#$(date +%H%M)))}"
 COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
 
 mkdir -p "$WORK_DIR/archives"
-echo "==> AgentDock $COMMIT, build $BUILD_NUMBER, team $T3CODE_IOS_TEAM_ID ($DESTINATION)"
+echo "==> AgentDock $COMMIT, build $BUILD_NUMBER, team $T3CODE_IOS_TEAM_ID (upload: $UPLOAD)"
 
 echo "==> Expo prebuild (clean)"
 (cd "$MOBILE_DIR" && npx expo prebuild --clean --platform ios)
@@ -96,7 +96,7 @@ cat >"$EXPORT_OPTIONS" <<PLIST
 <plist version="1.0">
 <dict>
   <key>method</key><string>app-store-connect</string>
-  <key>destination</key><string>$DESTINATION</string>
+  <key>destination</key><string>export</string>
   <key>teamID</key><string>$T3CODE_IOS_TEAM_ID</string>
   <key>signingStyle</key><string>automatic</string>
   <key>uploadSymbols</key><true/>
@@ -105,15 +105,41 @@ cat >"$EXPORT_OPTIONS" <<PLIST
 </plist>
 PLIST
 
-echo "==> Export ($DESTINATION)"
+EXPORT_DIR="$WORK_DIR/export-$BUILD_NUMBER"
+echo "==> Export"
+rm -rf "$EXPORT_DIR"
 xcodebuild \
   -exportArchive \
   -archivePath "$ARCHIVE" \
   -exportOptionsPlist "$EXPORT_OPTIONS" \
-  -exportPath "$WORK_DIR/export-$BUILD_NUMBER" \
+  -exportPath "$EXPORT_DIR" \
   "${AUTH[@]}" | tail -n 30
+IPA="$(find "$EXPORT_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)"
+[[ -n "$IPA" ]] || { echo "No .ipa in $EXPORT_DIR" >&2; exit 1; }
+
+# xcodebuild's own upload signs with one token, so an upload slower than its lifetime fails
+# ("Account credentials have expired"). altool holds the key and signs each request.
+if [[ "$UPLOAD" -eq 1 ]]; then
+  uploaded=0
+  for attempt in 1 2 3; do
+    echo "==> Upload (attempt $attempt)"
+    if output="$(xcrun altool --upload-package "$IPA" --api-key "$KEY_ID" --api-issuer "$ISSUER_ID" --p8-file-path "$KEY_PATH" 2>&1)"; then
+      echo "$output" | tail -n 5
+      uploaded=1
+      break
+    fi
+    echo "$output" | tail -n 15
+    # An earlier attempt that did reach App Store Connect makes the retry a duplicate.
+    if grep -qiE "redundant binary|previously uploaded|already been uploaded" <<<"$output"; then
+      uploaded=1
+      break
+    fi
+  done
+  [[ "$uploaded" -eq 1 ]] || { echo "Upload failed after 3 attempts" >&2; exit 1; }
+  rm -rf "$EXPORT_DIR"
+fi
 
 # Keep the three newest archives for symbolication and rollback.
 ls -1dt "$WORK_DIR"/archives/*.xcarchive 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
 
-echo "==> Done: build $BUILD_NUMBER from $COMMIT ($DESTINATION)"
+echo "==> Done: build $BUILD_NUMBER from $COMMIT (upload: $UPLOAD)"
