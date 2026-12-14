@@ -94,11 +94,18 @@ export const layer = HttpApiBuilder.group(
           const session = yield* requireEnvironmentScope(SCOPE);
           if (!apns.configured) return { delivering: false, environmentIds: [] };
           const { deviceToken, topic, environment, labels } = args.payload;
+          const token = deviceToken.toLowerCase();
+          if (!(yield* apns.reaches(environment, topic))) {
+            yield* registrations
+              .remove(token)
+              .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+            return { delivering: false, environmentIds: [] };
+          }
           const now = DateTime.formatIso(yield* DateTime.now);
           yield* encodeApnsLabels(labels).pipe(
             Effect.flatMap((labelsJson) =>
               registrations.upsert({
-                deviceToken: deviceToken.toLowerCase(),
+                deviceToken: token,
                 topic,
                 environment,
                 sessionId: session.sessionId,

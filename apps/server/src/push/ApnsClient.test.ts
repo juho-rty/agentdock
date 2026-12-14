@@ -145,5 +145,28 @@ it.live("sends nothing without a key", () =>
     assert.isFalse(client.configured);
     const error = yield* Effect.flip(client.send(sendInput));
     assert.strictEqual(error._tag, "ApnsSendError");
+    assert.isFalse(yield* client.reaches("production", "kr.example.agentdock"));
+  }).pipe(Effect.scoped),
+);
+
+it.live("asks Apple once per environment whether the key reaches the app", () =>
+  Effect.gen(function* () {
+    const apns = yield* mockApns([
+      { status: 403, body: '{"reason":"BadEnvironmentKeyInToken"}' },
+      { status: 400, body: '{"reason":"BadDeviceToken"}' },
+      "drop",
+      "drop",
+    ]);
+    const client = yield* ApnsClient.make({ key: signingKey(), originFor: () => apns.origin });
+    assert.isFalse(yield* client.reaches("production", "kr.example.agentdock"));
+    assert.isTrue(yield* client.reaches("sandbox", "kr.example.agentdock"));
+    assert.isFalse(yield* client.reaches("production", "kr.example.agentdock"));
+    assert.strictEqual(apns.seen.length, 2);
+    assert.strictEqual(apns.seen[0]!.headers[":path"], `/3/device/${"0".repeat(64)}`);
+
+    // An unreachable Apple is not remembered as a refusal.
+    assert.isFalse(yield* client.reaches("production", "kr.example.other"));
+    assert.isTrue(yield* client.reaches("production", "kr.example.other"));
+    assert.strictEqual(apns.seen.length, 5);
   }).pipe(Effect.scoped),
 );

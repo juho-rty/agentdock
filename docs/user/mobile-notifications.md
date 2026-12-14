@@ -23,3 +23,5 @@ Without T3 Connect, the iPhone app raises thread alerts itself while it is open 
 3. Open the iPhone app while it can reach that computer, and leave **Thread notifications** on in **Settings → Notifications**.
 
 That computer then alerts for its own threads and for the environments it links to, and the phone stops raising its own alerts for them. Alerts name the thread and why it needs you, never message text. Turning **Thread notifications** off takes the phone's registration back.
+
+If Apple refuses the key for your app, for example a Sandbox-only key with a TestFlight or App Store build, the phone keeps raising its own alerts and the computer's log says "APNs refused the key for this app". Replace the key, then restart the app.

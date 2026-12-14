@@ -31,6 +31,8 @@ import {
 
 const APNS_CONFIG_FILE = "apns.json";
 const REQUEST_TIMEOUT_MS = 15_000;
+/** No phone holds it: Apple checks the key and topic, then refuses the token itself. */
+const PROBE_DEVICE_TOKEN = "0".repeat(64);
 
 export class ApnsSendError extends Schema.TaggedError<ApnsSendError>()("ApnsSendError", {
   message: Schema.String,
@@ -57,6 +59,8 @@ export class ApnsClient extends Context.Service<
     /** False when `apns.json` is missing or names no usable key; `send` then always fails. */
     readonly configured: boolean;
     readonly send: (input: ApnsSendInput) => Effect.Effect<ApnsVerdict, ApnsSendError>;
+    /** Whether Apple takes this key for the app in that environment; false when unsure. */
+    readonly reaches: (environment: ApsEnvironment, topic: string) => Effect.Effect<boolean>;
   }
 >()("t3/push/ApnsClient") {}
 
@@ -184,7 +188,38 @@ export const make = Effect.fn("ApnsClient.make")(function* (options: {
       : retried;
   });
 
-  return ApnsClient.of({ configured: key !== null, send });
+  // A key can be limited to one APNs environment, and then drops every alert sent to the other.
+  const reachable = new Map<string, boolean>();
+  const reaches = Effect.fn("ApnsClient.reaches")(function* (
+    environment: ApsEnvironment,
+    topic: string,
+  ) {
+    if (key === null) return false;
+    const known = reachable.get(`${environment} ${topic}`);
+    if (known !== undefined) return known;
+    const verdict = yield* send({
+      deviceToken: PROBE_DEVICE_TOKEN,
+      topic,
+      environment,
+      alert: { title: "", body: "", environmentId: "", threadId: "" },
+      expiresAtSeconds: 0,
+    }).pipe(Effect.option);
+    // Unreachable: ask again at the next registration.
+    if (verdict._tag === "None") return false;
+    // Refusing the made-up token means Apple accepted the key and topic.
+    const accepted = verdict.value.kind !== "rejected";
+    reachable.set(`${environment} ${topic}`, accepted);
+    if (verdict.value.kind === "rejected") {
+      yield* Effect.logWarning("APNs refused the key for this app; phones keep their own alerts", {
+        environment,
+        topic,
+        reason: verdict.value.reason,
+      });
+    }
+    return accepted;
+  });
+
+  return ApnsClient.of({ configured: key !== null, send, reaches });
 });
 
 const decodeConfig = Schema.decodeUnknownOption(Schema.fromJsonString(ApnsConfigFile));
