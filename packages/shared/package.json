@@ -27,6 +27,10 @@
       "types": "./src/assistantRoutines.ts",
       "import": "./src/assistantRoutines.ts"
     },
+    "./assistantTaskDraft": {
+      "types": "./src/assistantTaskDraft.ts",
+      "import": "./src/assistantTaskDraft.ts"
+    },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
       "import": "./src/authScopeOptions.ts"

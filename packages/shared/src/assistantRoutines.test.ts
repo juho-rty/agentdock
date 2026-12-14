@@ -7,6 +7,7 @@ import {
   formatRoutineScheduleSummary,
   matchAssistantRoutinePreset,
   parseAssistantEmailApproval,
+  resolveAssistantRoutinePrompt,
   routinePresetFromPrompt,
 } from "./assistantRoutines.ts";
 
@@ -48,6 +49,13 @@ describe("assistantRoutines", () => {
     expect(routinePresetFromPrompt(morning.prompt)?.id).toBe("morning_brief");
     expect(routinePresetFromPrompt(checkin.prompt)?.id).toBe("periodic_checkin");
     expect(routinePresetFromPrompt("Summarize my recent emails")).toBeNull();
+
+    const legacyMorning =
+      "[agentdock:assistant-routine:morning_brief]\nPrepare a concise morning briefing.";
+    expect(resolveAssistantRoutinePrompt(legacyMorning)).toContain("assistant_task_save");
+    expect(resolveAssistantRoutinePrompt(legacyMorning)).toContain("agentdock-briefing");
+    expect(resolveAssistantRoutinePrompt(morning.prompt)).toBe(morning.prompt);
+    expect(resolveAssistantRoutinePrompt(checkin.prompt)).toBe(checkin.prompt);
   });
 
   it("formats schedule summaries for fixed_time, interval, once, and webhook", () => {

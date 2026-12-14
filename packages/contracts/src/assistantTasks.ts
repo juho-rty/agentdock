@@ -96,6 +96,8 @@ export const AssistantTask = Schema.Struct({
   prompt: Schema.optional(TrimmedNonEmptyString),
   /** The Assistant conversation the task was started in. */
   threadId: Schema.optional(ThreadId),
+  /** The Assistant message id the user saved this task from, if added from chat. */
+  sourceMessageId: Schema.optional(TrimmedNonEmptyString),
   reminder: Schema.optional(AssistantTaskReminderLink),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -132,11 +134,33 @@ export const AssistantTaskListResult = Schema.Struct({
 });
 export type AssistantTaskListResult = typeof AssistantTaskListResult.Type;
 
-/** A task the user adds themselves, such as from the Tasks view composer. */
+/** A task the user adds themselves, such as from a conversation message or the Tasks view. */
 export const AssistantTaskCreateInput = Schema.Struct({
   title: TrimmedNonEmptyString,
+  summary: Schema.optional(TrimmedNonEmptyString),
   description: Schema.optional(Schema.String),
   status: Schema.optional(AssistantTaskStatus),
+  dueAt: Schema.optional(TrimmedNonEmptyString),
+  steps: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        text: TrimmedNonEmptyString,
+        date: Schema.optional(TrimmedNonEmptyString),
+      }),
+    ),
+  ),
+  updates: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        kind: AssistantTaskUpdateKind,
+        text: TrimmedNonEmptyString,
+        source: Schema.optional(TrimmedNonEmptyString),
+      }),
+    ),
+  ),
+  prompt: Schema.optional(TrimmedNonEmptyString),
+  threadId: Schema.optional(ThreadId),
+  sourceMessageId: Schema.optional(TrimmedNonEmptyString),
 });
 export type AssistantTaskCreateInput = typeof AssistantTaskCreateInput.Type;
 

@@ -1,5 +1,6 @@
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
+  AssistantRemindersSyncStatus,
   AssistantTask,
   EnvironmentId,
   ProviderApprovalDecision,
@@ -47,7 +48,11 @@ export function AssistantTasksView(props: {
     readonly open: ReadonlyArray<AssistantTask>;
     readonly done: ReadonlyArray<AssistantTask>;
   } | null;
+  readonly remindersStatus: AssistantRemindersSyncStatus | null;
   readonly remindersMessage: string | null;
+  readonly syncingReminders: boolean;
+  readonly onAddTodo: () => void;
+  readonly onSyncReminders: () => void;
   readonly onOpenTodo: (task: AssistantTask) => void;
   readonly onSetTodoDone: (task: AssistantTask, done: boolean) => void;
   readonly onDeleteTodo: (task: AssistantTask, deleteReminder: boolean) => void;
@@ -104,8 +109,12 @@ export function AssistantTasksView(props: {
       {props.todos ? (
         <TodosSection
           todos={props.todos}
+          remindersStatus={props.remindersStatus}
           remindersMessage={props.remindersMessage}
+          syncingReminders={props.syncingReminders}
           canOperate={props.canOperate}
+          onAdd={props.onAddTodo}
+          onSyncReminders={props.onSyncReminders}
           onOpen={props.onOpenTodo}
           onSetDone={props.onSetTodoDone}
           onDelete={props.onDeleteTodo}
@@ -275,8 +284,12 @@ function TodosSection(props: {
     readonly open: ReadonlyArray<AssistantTask>;
     readonly done: ReadonlyArray<AssistantTask>;
   };
+  readonly remindersStatus: AssistantRemindersSyncStatus | null;
   readonly remindersMessage: string | null;
+  readonly syncingReminders: boolean;
   readonly canOperate: boolean;
+  readonly onAdd: () => void;
+  readonly onSyncReminders: () => void;
   readonly onOpen: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
   readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
@@ -285,6 +298,7 @@ function TodosSection(props: {
   const [showDone, setShowDone] = useState(false);
   const [now] = useState(Date.now);
   const { open, done } = props.todos;
+  const canRetrySync = props.remindersStatus === "pending" || props.remindersStatus === "error";
   const rows = (tasks: ReadonlyArray<AssistantTask>) => (
     <View className="overflow-hidden rounded-2xl bg-grouped-card">
       {tasks.map((task, index) => (
@@ -302,11 +316,38 @@ function TodosSection(props: {
     </View>
   );
   return (
-    <Section title={gt("To-dos")} count={open.length}>
+    <Section
+      title={gt("To-dos")}
+      count={open.length}
+      trailing={
+        <Pressable
+          accessibilityRole="button"
+          disabled={!props.canOperate}
+          onPress={props.onAdd}
+          className="flex-row items-center gap-1 rounded-full px-2 py-1 active:opacity-60"
+          style={{ opacity: props.canOperate ? 1 : 0.45 }}
+        >
+          <SymbolView name="plus" size={12} tintColorClassName="accent-icon" />
+          <Text className="text-xs font-t3-medium text-foreground">{gt("Add task")}</Text>
+        </Pressable>
+      }
+    >
       {props.remindersMessage ? (
-        <Text className="px-1 text-xs leading-4 text-foreground-muted">
-          {props.remindersMessage}
-        </Text>
+        <View className="flex-row flex-wrap items-center gap-2 px-1">
+          <Text className="min-w-0 flex-1 text-xs leading-4 text-foreground-muted">
+            {props.remindersMessage}
+          </Text>
+          {canRetrySync ? (
+            <Button
+              size="compact"
+              tone="secondary"
+              icon="arrow.clockwise"
+              label={gt("Sync now")}
+              disabled={!props.canOperate || props.syncingReminders}
+              onPress={props.onSyncReminders}
+            />
+          ) : null}
+        </View>
       ) : null}
       {open.length > 0 ? (
         rows(open)
@@ -413,21 +454,25 @@ function TodoRow(props: {
 function Section(props: {
   readonly title: string;
   readonly count?: number;
+  readonly trailing?: React.ReactNode;
   readonly children: React.ReactNode;
 }) {
   return (
     <View className="gap-2">
-      <View className="flex-row items-center gap-2 px-1">
-        <Text className="font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
-          {props.title}
-        </Text>
-        {props.count !== undefined && props.count > 0 ? (
-          <View className="rounded-full bg-subtle px-1.5 py-0.5">
-            <Text className="text-2xs font-t3-semibold tabular-nums text-foreground-secondary">
-              {props.count}
-            </Text>
-          </View>
-        ) : null}
+      <View className="flex-row items-center justify-between gap-2 px-1">
+        <View className="flex-row items-center gap-2">
+          <Text className="font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
+            {props.title}
+          </Text>
+          {props.count !== undefined && props.count > 0 ? (
+            <View className="rounded-full bg-subtle px-1.5 py-0.5">
+              <Text className="text-2xs font-t3-semibold tabular-nums text-foreground-secondary">
+                {props.count}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {props.trailing}
       </View>
       {props.children}
     </View>

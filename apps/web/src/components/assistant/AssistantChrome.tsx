@@ -4,7 +4,7 @@ import type {
 } from "@t3tools/shared/assistantBriefing";
 import { assistantDayPeriod } from "@t3tools/shared/assistantBriefing";
 import { useGT } from "gt-react";
-import { CircleCheckIcon, LayoutGridIcon, MessageCircleIcon, SquarePenIcon } from "lucide-react";
+import { CircleCheckIcon, LayoutGridIcon, MessageCircleIcon, PlusIcon } from "lucide-react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
@@ -70,9 +70,8 @@ function PillIconButton({
   );
 }
 
-/** Floats over the conversation: conversations on the left, the avatar, then Tasks and compose. */
+/** Floats over the conversation: monochrome avatar centered, Tasks and Add task on the right. */
 export function AssistantTopBar(props: {
-  readonly leading: ReactNode;
   readonly working: boolean;
   readonly attention: boolean;
   readonly tasksActive: boolean;
@@ -80,12 +79,12 @@ export function AssistantTopBar(props: {
   readonly ready: boolean;
   readonly onAvatarPress: () => void;
   readonly onTasksPress: () => void;
-  readonly onNewConversation: () => void;
+  readonly onAddTask: () => void;
 }) {
   const gt = useGT();
   return (
     <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3">
-      <div className="flex justify-start">{props.leading}</div>
+      <div />
       <Button
         variant="glass"
         size="icon-xl"
@@ -127,11 +126,11 @@ export function AssistantTopBar(props: {
             ) : null}
           </PillIconButton>
           <PillIconButton
-            aria-label={gt("New conversation")}
+            aria-label={gt("Add task")}
             disabled={!props.ready}
-            onClick={props.onNewConversation}
+            onClick={props.onAddTask}
           >
-            <SquarePenIcon />
+            <PlusIcon />
           </PillIconButton>
         </AssistantGlassPill>
       </div>

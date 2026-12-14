@@ -4,6 +4,7 @@ import {
   compactDynamicToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
   mcpToolResultOutput,
+  savedAssistantTaskFromToolItem,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
   toolOutputImages,
@@ -35,6 +36,43 @@ describe("compactDynamicToolOutput", () => {
     // OpenCode 2 Code Mode reports a script's nested send_to_user call as one `execute` item.
     const output = JSON.stringify({ sentMessage: "Draft", message: "Shown to the user." });
     expect(sentMessageFromToolItem({ toolName: "execute", output })).toBe("Draft");
+  });
+
+  it("extracts saved Assistant task identity from assistant_task_save output", () => {
+    const output = {
+      structuredContent: {
+        task: { id: "task-abc", title: "Submit exposure list", description: "Private detail" },
+      },
+    };
+    const compacted = compactDynamicToolOutput(output);
+    expect(compacted).toEqual({
+      assistantTask: { id: "task-abc", title: "Submit exposure list" },
+    });
+    expect(compactDynamicToolOutput(compacted)).toEqual(compacted);
+    expect(
+      savedAssistantTaskFromToolItem({
+        toolName: "mcp__t3-code__assistant_task_save",
+        output,
+      }),
+    ).toEqual({ id: "task-abc", title: "Submit exposure list" });
+    expect(
+      savedAssistantTaskFromToolItem({
+        toolName: "mcp__t3-code__assistant_task_save",
+        output: compacted,
+      }),
+    ).toEqual({ id: "task-abc", title: "Submit exposure list" });
+    expect(
+      savedAssistantTaskFromToolItem({
+        toolName: "mcp__t3-code__assistant_task_list",
+        output,
+      }),
+    ).toBeUndefined();
+    expect(
+      savedAssistantTaskFromToolItem({
+        toolName: "mcp__t3-code__assistant_task_save",
+        output: { isError: true, structuredContent: { task: { id: "task-abc", title: "Nope" } } },
+      }),
+    ).toBeUndefined();
   });
 
   it("keeps nested thread identity and scalar task IDs without result bodies", () => {

@@ -17,6 +17,12 @@ export interface AssistantRoutinePreset {
   readonly prompt: string;
 }
 
+const MORNING_BRIEF_TASK_AND_CARD_INSTRUCTIONS = [
+  "4. Check saved tasks (`assistant_task_list` with `includeDone: true`) and due Apple Reminders (`assistant_reminders_due`).",
+  "5. Save up to 3 top actionable items with `assistant_task_save` (short title, summary, description, noticedAt, concrete steps with dates, updates, resources, and start prompt).",
+  "6. End your reply with one ```agentdock-briefing``` JSON block referencing each saved task's `taskId` so the app renders the briefing card.",
+].join("\n");
+
 export const ASSISTANT_ROUTINE_PRESETS: ReadonlyArray<AssistantRoutinePreset> = [
   {
     id: "morning_brief",
@@ -29,6 +35,7 @@ export const ASSISTANT_ROUTINE_PRESETS: ReadonlyArray<AssistantRoutinePreset> = 
       "1. Check active and recently updated AgentDock threads across all linked computers (especially any waiting for approval or user input).",
       "2. If Gmail or Calendar connectors are available, check unread/urgent emails from the last 24 hours and today's schedule.",
       "3. Lead with what needs the user's decision today, then active or completed background tasks, then what can wait.",
+      MORNING_BRIEF_TASK_AND_CARD_INSTRUCTIONS,
       "Keep it concise and actionable in the user's preferred language.",
     ].join("\n"),
   },
@@ -166,4 +173,19 @@ export function routinePresetFromPrompt(text: string): AssistantRoutinePreset | 
     if (text.includes(preset.marker)) return preset;
   }
   return null;
+}
+
+/**
+ * Ensures previously scheduled built-in morning briefings still ask the Assistant to save
+ * structured tasks and end with the `agentdock-briefing` card block.
+ */
+export function resolveAssistantRoutinePrompt(prompt: string): string {
+  const preset = routinePresetFromPrompt(prompt);
+  if (
+    preset?.id === "morning_brief" &&
+    (!prompt.includes("assistant_task_save") || !prompt.includes("agentdock-briefing"))
+  ) {
+    return `${prompt.trimEnd()}\n${MORNING_BRIEF_TASK_AND_CARD_INSTRUCTIONS}`;
+  }
+  return prompt;
 }

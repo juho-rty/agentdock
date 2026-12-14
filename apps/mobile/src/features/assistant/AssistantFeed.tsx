@@ -10,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/markdown-images";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
+  AssistantTask,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2Subagent,
@@ -63,7 +64,11 @@ import { resolveUserMessageIntentBadge } from "../threads/userMessageIntentBadge
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
 import { buildAssistantFeedRows } from "./assistantFeedRows";
 import { AssistantTaskCard } from "./AssistantTaskCard";
-import { markdownImageFileName, type AssistantTaskTarget } from "./assistantTasks";
+import {
+  assistantTasksBySourceMessage,
+  markdownImageFileName,
+  type AssistantTaskTarget,
+} from "./assistantTasks";
 
 const FOLLOW_END = { animated: false, on: { dataChange: true, itemLayout: true, layout: true } };
 /** How far a wide table scrolls past the text, into the card's padding. */
@@ -89,6 +94,9 @@ function friendlyToolActivityLabel(toolName: string, gt: ReturnType<typeof useGT
   if (lower.includes("calendar")) return gt("Checking your calendar…");
   if (lower.includes("slack")) return gt("Checking Slack…");
   if (lower.includes("notion") || lower.includes("drive")) return gt("Checking your docs…");
+  if (lower.includes("assistant_task_save")) return gt("Saving task…");
+  if (lower.includes("assistant_task_list")) return gt("Checking your tasks…");
+  if (lower.includes("assistant_reminders")) return gt("Checking reminders…");
   if (lower.includes("delegate_task")) return gt("Starting background task…");
   if (lower.includes("schedule_task") || lower.includes("scheduled_tasks"))
     return gt("Updating routines…");
@@ -167,6 +175,9 @@ export function AssistantFeed(props: {
   };
   readonly busy: boolean;
   readonly doneTaskIds: ReadonlySet<string>;
+  readonly savedTasks: ReadonlyArray<AssistantTask>;
+  readonly canAddTask: boolean;
+  readonly canOperateTasks: boolean;
   /** Room for the bar the feed scrolls under. */
   readonly topInset: number;
   readonly listKey: string;
@@ -179,6 +190,9 @@ export function AssistantFeed(props: {
   readonly onFarFromEndChange: (far: boolean) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onOpenTask: (target: AssistantTaskTarget) => void;
+  readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
+  readonly onSetTaskDone: (task: AssistantTask, done: boolean) => void;
+  readonly onStartTask: (task: AssistantTask) => void;
   readonly onRespondChildApproval: (
     ref: ScopedThreadRef,
     requestId: RuntimeRequestId,
@@ -255,6 +269,14 @@ export function AssistantFeed(props: {
     ],
   );
   const statusLabel = props.busy ? liveActivityLabel(props.items, gt) : "";
+  const savedTaskById = useMemo(
+    () => new Map(props.savedTasks.map((task) => [task.id, task] as const)),
+    [props.savedTasks],
+  );
+  const tasksBySourceMessage = useMemo(
+    () => assistantTasksBySourceMessage(props.savedTasks),
+    [props.savedTasks],
+  );
 
   const frameWidth = Math.max(240, (viewportSize.width > 0 ? viewportSize.width : width) - 32);
   const markdownWidth = frameWidth - CARD_PADDING * 2;
@@ -326,7 +348,14 @@ export function AssistantFeed(props: {
         initialScrollAtEnd
         alignItemsAtEnd
         data={rows}
-        extraData={[styles.nativeTextStyle, statusLabel, props.childApprovals, props.doneTaskIds]}
+        extraData={[
+          styles.nativeTextStyle,
+          statusLabel,
+          props.childApprovals,
+          props.doneTaskIds,
+          props.savedTasks,
+          props.canAddTask,
+        ]}
         keyExtractor={(row) => row.id}
         getItemType={(row) => row.kind}
         renderItem={({ item }) => {
@@ -394,7 +423,13 @@ export function AssistantFeed(props: {
                 </View>
               );
 
-            case "assistant":
+            case "assistant": {
+              const linkedTasks = tasksBySourceMessage.get(item.id) ?? [];
+              const showAddTask =
+                props.canAddTask &&
+                !item.streaming &&
+                item.briefing === null &&
+                item.text.length > 0;
               // Each message is its own card, so consecutive messages never read as one.
               return (
                 <View className="gap-3 py-2">
@@ -415,6 +450,68 @@ export function AssistantFeed(props: {
                           }}
                         />
                       </MarkdownImageAvailableWidthContext>
+                      {showAddTask || linkedTasks.length > 0 ? (
+                        <View className="mt-3 flex-row flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
+                          {linkedTasks.map((linked) => {
+                            const done = linked.status === "done";
+                            return (
+                              <Pressable
+                                key={linked.id}
+                                accessibilityRole="button"
+                                accessibilityHint={gt("Opens the task")}
+                                onPress={() =>
+                                  props.onOpenTask({
+                                    kind: "task",
+                                    taskId: linked.id,
+                                    title: linked.title,
+                                  })
+                                }
+                                className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 active:opacity-70"
+                              >
+                                <SymbolView
+                                  name={done ? "checkmark.circle.fill" : "circle.dashed"}
+                                  size={13}
+                                  tintColorClassName={done ? "accent-icon-muted" : "accent-icon"}
+                                />
+                                <Text
+                                  numberOfLines={1}
+                                  className={
+                                    done
+                                      ? "shrink text-xs font-t3-medium text-foreground-muted"
+                                      : "shrink text-xs font-t3-medium text-foreground"
+                                  }
+                                  style={done ? { textDecorationLine: "line-through" } : undefined}
+                                >
+                                  {linked.title}
+                                </Text>
+                                <SymbolView
+                                  name="chevron.right"
+                                  size={10}
+                                  tintColorClassName="accent-icon-muted"
+                                />
+                              </Pressable>
+                            );
+                          })}
+                          {showAddTask ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={() => props.onAddTaskFromMessage(item.id, item.text)}
+                              className="flex-row items-center gap-1 rounded-full border border-border/70 bg-card/80 px-2.5 py-1 active:opacity-70"
+                            >
+                              <SymbolView
+                                name="plus"
+                                size={12}
+                                tintColorClassName="accent-icon-muted"
+                              />
+                              <Text className="text-xs font-t3-medium text-foreground-muted">
+                                {linkedTasks.length > 0
+                                  ? gt("Add another task")
+                                  : gt("Add to tasks")}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
                     </View>
                   ) : null}
                   {item.briefing ? (
@@ -427,6 +524,90 @@ export function AssistantFeed(props: {
                   ) : null}
                 </View>
               );
+            }
+
+            case "saved-task": {
+              const live = savedTaskById.get(item.taskId as AssistantTask["id"]) ?? null;
+              if (live?.status === "dismissed") return null;
+              const done = live?.status === "done";
+              const started = live?.status === "started";
+              const title = live?.title ?? item.title;
+              const summary = live?.summary ?? null;
+              const doneSteps = live ? live.steps.filter((step) => step.done).length : 0;
+              const totalSteps = live?.steps.length ?? 0;
+              const meta = [
+                summary,
+                totalSteps > 0
+                  ? gt("{done}/{total} steps", { done: doneSteps, total: totalSteps })
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <View className="py-1.5">
+                  <View className="flex-row items-center gap-3 rounded-2xl border border-border/70 bg-card px-3.5 py-3">
+                    <Pressable
+                      accessibilityRole="checkbox"
+                      accessibilityLabel={done ? gt("Reopen") : gt("Mark as done")}
+                      accessibilityState={{
+                        checked: done,
+                        disabled: !live || !props.canOperateTasks,
+                      }}
+                      disabled={!live || !props.canOperateTasks}
+                      hitSlop={8}
+                      onPress={() => live && props.onSetTaskDone(live, !done)}
+                      className="active:opacity-60"
+                    >
+                      <SymbolView
+                        name={done ? "checkmark.circle.fill" : "circle.dashed"}
+                        size={20}
+                        tintColorClassName={done ? "accent-icon-muted" : "accent-icon"}
+                      />
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityHint={gt("Opens the task")}
+                      onPress={() => props.onOpenTask({ kind: "task", taskId: item.taskId, title })}
+                      className="min-w-0 flex-1 gap-0.5 active:opacity-60"
+                    >
+                      <Text
+                        numberOfLines={2}
+                        className={
+                          done
+                            ? "text-base font-t3-medium text-foreground-muted"
+                            : "text-base font-t3-medium text-primary-text"
+                        }
+                        style={{ textDecorationLine: done ? "line-through" : "underline" }}
+                      >
+                        {title}
+                      </Text>
+                      {meta ? (
+                        <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                          {meta}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                    {live && !done && !started && props.canOperateTasks ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => props.onStartTask(live)}
+                        className="rounded-full border border-border px-3 py-1.5 active:opacity-70"
+                      >
+                        <Text className="text-xs font-t3-semibold text-foreground">
+                          {gt("Start")}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <SymbolView
+                        name="chevron.right"
+                        size={13}
+                        tintColorClassName="accent-icon-muted"
+                      />
+                    )}
+                  </View>
+                </View>
+              );
+            }
 
             case "task":
               return (

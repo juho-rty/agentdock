@@ -26,7 +26,11 @@ import {
 } from "@t3tools/shared/assistantBriefing";
 import { routinePresetFromPrompt } from "@t3tools/shared/assistantRoutines";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  savedAssistantTaskFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
 export type AssistantViewTab = "chat" | "tasks";
@@ -88,6 +92,12 @@ export type AssistantFeedRow =
       readonly streaming: boolean;
     }
   | { readonly kind: "task"; readonly id: string; readonly entry: WebAssistantTaskEntry }
+  | {
+      readonly kind: "saved-task";
+      readonly id: string;
+      readonly taskId: string;
+      readonly title: string;
+    }
   | { readonly kind: "html"; readonly id: string; readonly render: HtmlRenderReference }
   | {
       readonly kind: "pending";
@@ -263,13 +273,41 @@ export function buildAssistantFeedRows(input: {
           streaming: false,
         });
       }
+      const savedTask = savedAssistantTaskFromToolItem(item);
+      if (savedTask) {
+        rows.push({
+          kind: "saved-task",
+          id: `${item.id}:saved-task`,
+          taskId: savedTask.id,
+          title: savedTask.title,
+        });
+      }
       const render = htmlRenderFromToolItem(item);
       if (render) rows.push({ kind: "html", id: `${item.id}:html`, render });
     }
   }
 
+  // Deduplicate saved-task rows: keep the latest row per taskId, and skip tasks already
+  // surfaced inside a briefing card in the feed so a briefing never shows the same task twice.
+  const briefingTaskIds = new Set<string>();
+  const latestSavedTaskRowId = new Map<string, string>();
+  for (const row of rows) {
+    if (row.kind === "assistant" && row.briefing) {
+      for (const suggestion of row.briefing.suggestions) {
+        if (suggestion.taskId) briefingTaskIds.add(suggestion.taskId);
+      }
+    } else if (row.kind === "saved-task") {
+      latestSavedTaskRowId.set(row.taskId, row.id);
+    }
+  }
+  const visibleRows = rows.filter(
+    (row) =>
+      row.kind !== "saved-task" ||
+      (!briefingTaskIds.has(row.taskId) && latestSavedTaskRowId.get(row.taskId) === row.id),
+  );
+
   for (const message of input.pending) {
-    rows.push({
+    visibleRows.push({
       kind: "pending",
       id: `pending:${message.key}`,
       text: userMessageText(message.text),
@@ -277,7 +315,21 @@ export function buildAssistantFeedRows(input: {
       held: message.held,
     });
   }
-  return rows;
+  return visibleRows;
+}
+
+/** Groups user-created tasks by the Assistant message id they were saved from. */
+export function assistantTasksBySourceMessage(
+  tasks: ReadonlyArray<AssistantTask>,
+): ReadonlyMap<string, ReadonlyArray<AssistantTask>> {
+  const byMessage = new Map<string, Array<AssistantTask>>();
+  for (const task of tasks) {
+    if (!task.sourceMessageId || task.status === "dismissed") continue;
+    const list = byMessage.get(task.sourceMessageId);
+    if (list) list.push(task);
+    else byMessage.set(task.sourceMessageId, [task]);
+  }
+  return byMessage;
 }
 
 export interface AssistantBriefingAt {

@@ -23,6 +23,8 @@ import {
   CircleDashedIcon,
   LaptopIcon,
   PlayIcon,
+  PlusIcon,
+  RefreshCwIcon,
   SquareIcon,
   SunIcon,
   Trash2Icon,
@@ -330,7 +332,10 @@ function AssistantTodoRow(props: {
 function AssistantTodosSection(props: {
   readonly tasks: ReadonlyArray<AssistantTask>;
   readonly reminders: AssistantRemindersSyncState | null;
+  readonly syncingReminders: boolean;
   readonly busyId: string | null;
+  readonly onAddTodo: () => void;
+  readonly onSyncReminders: () => void;
   readonly onOpen: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
   readonly onDelete: (task: AssistantTask) => void;
@@ -341,6 +346,7 @@ function AssistantTodosSection(props: {
   const [showDone, setShowDone] = useState(false);
   const { open, done } = groupAssistantTodos(props.tasks);
   const notice = assistantRemindersNotice(props.reminders);
+  const canRetrySync = props.reminders?.status === "pending" || props.reminders?.status === "error";
   const row = (task: AssistantTask) => (
     <AssistantTodoRow
       key={task.id}
@@ -354,17 +360,38 @@ function AssistantTodosSection(props: {
   );
   return (
     <section className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          <T>To-dos</T>
-        </h2>
-        {open.length > 0 ? (
-          <Badge variant="secondary" size="sm">
-            {open.length}
-          </Badge>
-        ) : null}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            <T>To-dos</T>
+          </h2>
+          {open.length > 0 ? (
+            <Badge variant="secondary" size="sm">
+              {open.length}
+            </Badge>
+          ) : null}
+        </div>
+        <Button size="xs" variant="ghost" onClick={props.onAddTodo}>
+          <PlusIcon className="size-3.5" />
+          <T>Add task</T>
+        </Button>
       </div>
-      {notice ? <p className="text-xs text-muted-foreground">{notice}</p> : null}
+      {notice ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>{notice}</span>
+          {canRetrySync ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={props.syncingReminders}
+              onClick={props.onSyncReminders}
+            >
+              <RefreshCwIcon className={cn("size-3", props.syncingReminders && "animate-spin")} />
+              <T>Sync now</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {open.length > 0 ? (
         <ul className="divide-y divide-border/60">{open.map(row)}</ul>
       ) : (
@@ -465,7 +492,10 @@ export function TasksAndRoutinesView(props: {
   /** Null when the host has no Assistant tasks; the To-dos section is left out. */
   readonly todos: ReadonlyArray<AssistantTask> | null;
   readonly reminders: AssistantRemindersSyncState | null;
+  readonly syncingReminders: boolean;
   readonly todoBusyId: string | null;
+  readonly onAddTodo: () => void;
+  readonly onSyncReminders: () => void;
   readonly onOpenTodo: (task: AssistantTask) => void;
   readonly onSetTodoDone: (task: AssistantTask, done: boolean) => void;
   readonly onDeleteTodo: (task: AssistantTask) => void;
@@ -514,7 +544,10 @@ export function TasksAndRoutinesView(props: {
           <AssistantTodosSection
             tasks={props.todos}
             reminders={props.reminders}
+            syncingReminders={props.syncingReminders}
             busyId={props.todoBusyId}
+            onAddTodo={props.onAddTodo}
+            onSyncReminders={props.onSyncReminders}
             onOpen={props.onOpenTodo}
             onSetDone={props.onSetTodoDone}
             onDelete={props.onDeleteTodo}

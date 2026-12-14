@@ -21,6 +21,7 @@ import {
   assistantReplyAfter,
   assistantSpeechChunks,
   assistantSpeechText,
+  assistantTasksBySourceMessage,
   buildAssistantFeedRows,
   groupAssistantTodos,
   resolveAssistantTaskDetail,
@@ -174,6 +175,69 @@ describe("buildAssistantFeedRows", () => {
         held: false,
       },
     ]);
+  });
+
+  it("shows assistant_task_save calls as inline task rows, deduplicated against briefings", () => {
+    const saveTool = (
+      id: string,
+      second: number,
+      taskId: string,
+      title: string,
+    ): OrchestrationV2TurnItem => ({
+      ...base(id, second),
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__assistant_task_save",
+      input: { title },
+      output: { structuredContent: { task: { id: taskId, title } } },
+    });
+    const briefingReply = reply(
+      "briefing",
+      4,
+      [
+        "Morning check.",
+        "```agentdock-briefing",
+        JSON.stringify({
+          summary: "Today's plan.",
+          suggestions: [
+            {
+              taskId: "task-brief",
+              kind: "task",
+              title: "In briefing",
+              detail: "Details",
+              prompt: "Do it",
+            },
+          ],
+        }),
+        "```",
+      ].join("\n"),
+    );
+    const rows = feed([
+      saveTool("s1", 0, "task-inline", "Initial title"),
+      saveTool("s2", 1, "task-brief", "In briefing"),
+      saveTool("s3", 2, "task-inline", "Updated title"),
+      briefingReply,
+    ]);
+    expect(
+      rows.map((row) =>
+        row.kind === "saved-task" ? `${row.kind}:${row.taskId}:${row.title}` : row.kind,
+      ),
+    ).toEqual(["saved-task:task-inline:Updated title", "assistant"]);
+  });
+});
+
+describe("assistantTasksBySourceMessage", () => {
+  it("groups non-dismissed tasks by the Assistant message they came from", () => {
+    const first = task({ id: AssistantTaskId.make("t1"), sourceMessageId: "msg-1" });
+    const second = task({ id: AssistantTaskId.make("t2"), sourceMessageId: "msg-1" });
+    const dismissed = task({
+      id: AssistantTaskId.make("t3"),
+      sourceMessageId: "msg-1",
+      status: "dismissed",
+    });
+    const standalone = task({ id: AssistantTaskId.make("t4") });
+    const grouped = assistantTasksBySourceMessage([first, second, dismissed, standalone]);
+    expect(grouped.get("msg-1")?.map((item) => item.id)).toEqual(["t1", "t2"]);
+    expect(grouped.size).toBe(1);
   });
 });
 

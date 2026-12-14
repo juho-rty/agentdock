@@ -15,9 +15,10 @@ import {
   readMcpAppReference,
   type McpAppReference,
 } from "./mcpApp.ts";
-import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
+import { resolveT3McpToolId, resolveT3McpToolName } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
+const ASSISTANT_TASK_SAVE_TOOL_NAME = "assistant_task_save";
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
 
@@ -55,6 +56,7 @@ interface CompactToolOutput {
   linkedCount?: number;
   unlinkedCount?: number;
   sentMessage?: string;
+  assistantTask?: { readonly id: string; readonly title: string };
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -154,6 +156,18 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       ? boundedId(data.thread.threadId)
       : undefined;
     if (nestedThreadId !== undefined) output.thread = { threadId: nestedThreadId };
+    const rawTask = Predicate.isObject(data.task)
+      ? data.task
+      : Predicate.isObject(data.assistantTask)
+        ? data.assistantTask
+        : undefined;
+    if (rawTask !== undefined) {
+      const assistantTaskId = boundedId(rawTask.id);
+      const assistantTaskTitle = boundedId(rawTask.title);
+      if (assistantTaskId !== undefined && assistantTaskTitle !== undefined) {
+        output.assistantTask = { id: assistantTaskId, title: assistantTaskTitle };
+      }
+    }
 
     if (Array.isArray(data.threads)) {
       let complete = data.threads.length <= MAX_THREADS;
@@ -229,6 +243,21 @@ export function sentMessageFromToolItem(item: {
   }
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.sentMessage;
+}
+
+/** The saved Assistant task `assistant_task_save` returned, so the chat can show an inline card. */
+export function savedAssistantTaskFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): { readonly id: string; readonly title: string } | undefined {
+  if (
+    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
+    (item.toolName == null || resolveT3McpToolName(item.toolName) !== ASSISTANT_TASK_SAVE_TOOL_NAME)
+  ) {
+    return undefined;
+  }
+  const output = compactDynamicToolOutput(item.output);
+  return output?.isError ? undefined : output?.assistantTask;
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */

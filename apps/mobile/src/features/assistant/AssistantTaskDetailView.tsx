@@ -139,7 +139,7 @@ export function AssistantTaskDetailView(props: {
         contentContainerClassName="px-5"
         contentContainerStyle={{
           paddingTop: props.topInset + 8,
-          paddingBottom: props.bottomInset + (detail.action ? 96 : 32),
+          paddingBottom: props.bottomInset + (detail.action ? 124 : 32),
         }}
       >
         <Text

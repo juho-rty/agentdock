@@ -137,4 +137,44 @@ describe("buildAssistantFeedRows", () => {
       ["subagent:subagent:live", "Third message to A"],
     ]);
   });
+
+  it("shows assistant_task_save calls inline and hides tasks already in a briefing card", () => {
+    const saveTool = (id: string, taskId: string, title: string) =>
+      ({
+        visibility: "local",
+        item: {
+          type: "dynamic_tool",
+          id,
+          toolName: "mcp__t3-code__assistant_task_save",
+          output: { structuredContent: { task: { id: taskId, title } } },
+        },
+      }) as unknown as OrchestrationV2ProjectedTurnItem;
+    const briefing = assistant(
+      "a-brief",
+      [
+        "Morning check.",
+        "```agentdock-briefing",
+        JSON.stringify({
+          summary: "Today's plan.",
+          suggestions: [
+            { taskId: "t-brief", kind: "task", title: "In briefing", detail: "Why", prompt: "Go" },
+          ],
+        }),
+        "```",
+      ].join("\n"),
+    );
+    const result = rows({
+      items: [
+        saveTool("s1", "t-inline", "Draft title"),
+        saveTool("s2", "t-brief", "In briefing"),
+        saveTool("s3", "t-inline", "Final title"),
+        briefing,
+      ],
+    });
+    expect(
+      result.map((row) =>
+        row.kind === "saved-task" ? `saved:${row.taskId}:${row.title}` : row.kind,
+      ),
+    ).toEqual(["saved:t-inline:Final title", "assistant"]);
+  });
 });

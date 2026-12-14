@@ -1,13 +1,17 @@
 import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import type { LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { AssistantTaskResource, ScopedThreadRef } from "@t3tools/contracts";
+import type {
+  AssistantTask,
+  AssistantTaskCreateInput,
+  AssistantTaskResource,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { type ReactNode, useRef, useState } from "react";
 import {
-  Alert,
   type LayoutChangeEvent,
   Platform,
   Pressable,
@@ -40,13 +44,14 @@ import { useBarOverlap } from "../../components/ui/useBarInset";
 import { useHardwareBack } from "../../lib/backHandler";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { relativeTime } from "../../lib/time";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { fileRoutePathSegments } from "../files/filePath";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadComposer } from "../threads/ThreadComposer";
+import { AssistantAddTaskSheet, type AssistantAddTaskSource } from "./AssistantAddTaskSheet";
 import { AssistantApprovalCard, AssistantQuestionCard } from "./AssistantApprovalCard";
+import { assistantTaskDetail } from "./assistantTasks";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
 import {
@@ -66,7 +71,6 @@ type Model = ReturnType<typeof usePersistentAssistant>;
 interface AssistantHeader {
   readonly title: string;
   readonly titleContent: ReactNode;
-  readonly leading: AppBarAction | null;
   readonly trailing: ReadonlyArray<AppBarAction>;
   readonly deleteTask: (() => void) | null;
   readonly back: (() => void) | null;
@@ -120,10 +124,27 @@ function Assistant({
   const { view } = state;
   const detail = view === "task" ? state.taskDetail : null;
   const ready = state.environmentId !== null;
+  const [addTaskSource, setAddTaskSource] = useState<AssistantAddTaskSource | null>(null);
+
+  const openManualAddTask = () => {
+    setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
+  };
+  const openMessageAddTask = (messageId: string, text: string) => {
+    setAddTaskSource((current) => ({
+      kind: "message",
+      messageId,
+      text,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
+  };
+  const handleCreateTask = async (
+    input: AssistantTaskCreateInput,
+    options: { readonly start: boolean },
+  ): Promise<boolean> => (await state.createTask(input, options)) !== null;
 
   useHardwareBack(view !== "chat", () => {
     if (workspace && tabs && !tabs.isTabActive("assistant")) return false;
-    if (view === "history" || view === "task") state.goBack();
+    if (view === "task") state.goBack();
     else state.showView("chat");
     return true;
   });
@@ -131,25 +152,9 @@ function Assistant({
   const working = state.activeThreadBusy;
   const attention = state.attentionCount > 0;
   const taskBadge = state.attentionCount + state.activeTaskCount;
-  const newConversation: AppBarAction = {
-    icon: "square.and.pencil",
-    accessibilityLabel: gt("New conversation"),
-    separateBackground: false,
-    onPress: () => state.selectConversation(null),
-    disabled: !ready,
-  };
 
   let header: AssistantHeader;
-  if (view === "history") {
-    header = {
-      title: gt("Conversations"),
-      titleContent: null,
-      leading: null,
-      trailing: [newConversation],
-      deleteTask: null,
-      back: state.goBack,
-    };
-  } else if (detail) {
+  if (detail) {
     const task = detail.task;
     header = {
       title: detail.title,
@@ -161,7 +166,6 @@ function Assistant({
           </Text>
         </View>
       ),
-      leading: null,
       trailing: task
         ? [
             {
@@ -210,12 +214,6 @@ function Assistant({
           ) : null}
         </Pressable>
       ),
-      leading: {
-        icon: "text.alignleft",
-        accessibilityLabel: gt("Conversations"),
-        onPress: state.openHistory,
-        disabled: !ready,
-      },
       trailing: [
         {
           icon: "square.grid.2x2",
@@ -226,7 +224,13 @@ function Assistant({
           onPress: () => state.showView(view === "tasks" ? "chat" : "tasks"),
           disabled: !ready,
         },
-        newConversation,
+        {
+          icon: "plus",
+          accessibilityLabel: gt("Add task"),
+          separateBackground: false,
+          onPress: openManualAddTask,
+          disabled: !state.canOperate || !state.tasksLoaded,
+        },
       ],
       deleteTask: null,
       back: null,
@@ -287,7 +291,6 @@ function Assistant({
         <AppBar
           title={header.title}
           {...(header.titleContent ? { titleContent: header.titleContent } : {})}
-          {...(header.leading ? { leadingAction: header.leading } : {})}
           actions={inBarOrder(
             deleteAction && !deleteMenu ? [...header.trailing, deleteAction] : header.trailing,
           )}
@@ -303,16 +306,13 @@ function Assistant({
             detail?.done,
             header.deleteTask !== null,
             state.canOperate,
+            state.tasksLoaded,
           ]}
         />
       ) : (
         <SheetHeader
           title={header.title}
-          actions={inBarOrder([
-            ...(header.leading ? [header.leading] : []),
-            ...header.trailing,
-            ...(deleteAction ? [deleteAction] : []),
-          ])}
+          actions={inBarOrder([...header.trailing, ...(deleteAction ? [deleteAction] : [])])}
           {...(header.back
             ? { onClose: header.back, accessibilityLabel: gt("Back") }
             : { onClose: () => navigation.goBack() })}
@@ -321,21 +321,11 @@ function Assistant({
 
       <ScreenContent surface={workspace ? "canvas" : "sheet"}>
         <AssistantInlineBar
-          leading={[
-            ...(backAction ? [backAction] : []),
-            ...(header.leading ? [header.leading] : []),
-          ]}
+          leading={backAction ? [backAction] : []}
           trailing={[...header.trailing, ...(deleteAction ? [deleteAction] : [])]}
         />
         <View className="min-h-0 flex-1">
-          {view === "history" ? (
-            <AssistantHistory
-              state={state}
-              topInset={bar}
-              bottomInset={restingBottom}
-              onOpenComputers={() => navigation.navigate("Connections")}
-            />
-          ) : detail ? (
+          {detail ? (
             <AssistantTaskDetailView
               key={detail.task?.id ?? detail.title}
               detail={detail}
@@ -364,6 +354,8 @@ function Assistant({
               topInset={bar}
               bottomInset={composerBottomInset}
               noticeShown={notice !== null}
+              onAddTaskManual={openManualAddTask}
+              onAddTaskFromMessage={openMessageAddTask}
             />
           )}
           {notice ? (
@@ -393,113 +385,14 @@ function Assistant({
           ) : null}
         </View>
       </ScreenContent>
-    </View>
-  );
-}
 
-function AssistantHistory({
-  state,
-  topInset,
-  bottomInset,
-  onOpenComputers,
-}: {
-  readonly state: Model;
-  readonly topInset: number;
-  readonly bottomInset: number;
-  readonly onOpenComputers: () => void;
-}) {
-  const gt = useGT();
-  const resolve = useMessages();
-  const [now] = useState(Date.now);
-  return (
-    <LegendList
-      renderScrollComponent={NativeScrollView}
-      style={{ flex: 1 }}
-      contentContainerStyle={{
-        paddingTop: topInset + 8,
-        paddingBottom: bottomInset + 24,
-        paddingHorizontal: 16,
-      }}
-      estimatedItemSize={66}
-      recycleItems
-      data={state.assistantThreads}
-      keyExtractor={(item) => item.id}
-      ListHeaderComponent={
-        <Pressable
-          accessibilityRole="button"
-          disabled={state.environmentId === null}
-          onPress={() => state.selectConversation(null)}
-          className="mb-2 flex-row items-center gap-3 rounded-2xl bg-grouped-card px-4 py-3.5 active:opacity-70"
-        >
-          <SymbolView name="square.and.pencil" size={18} tintColorClassName="accent-icon" />
-          <Text className="text-base font-t3-medium text-foreground">{gt("New conversation")}</Text>
-        </Pressable>
-      }
-      ListEmptyComponent={
-        <Text className="py-8 text-center text-foreground-muted">{gt("No conversations yet")}</Text>
-      }
-      ListFooterComponent={
-        <Pressable
-          accessibilityRole="button"
-          onPress={onOpenComputers}
-          className="mt-5 flex-row items-center gap-3 rounded-2xl bg-grouped-card px-4 py-3.5 active:opacity-70"
-        >
-          <SymbolView name="laptopcomputer" size={18} tintColorClassName="accent-icon" />
-          <Text className="min-w-0 flex-1 text-base font-t3-medium text-foreground">
-            {gt("Computers")}
-          </Text>
-          <SymbolView name="chevron.right" size={13} tintColorClassName="accent-icon-muted" />
-        </Pressable>
-      }
-      renderItem={({ item }) => {
-        const active = item.id === state.activeThreadId;
-        return (
-          <View className="flex-row items-center gap-2 border-b border-border/60">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              onPress={() => state.selectConversation(item.id)}
-              className="min-w-0 flex-1 gap-1 py-3"
-            >
-              <View className="flex-row items-center gap-1.5">
-                {active ? (
-                  <SymbolView name="checkmark" size={13} tintColorClassName="accent-primary-text" />
-                ) : null}
-                <Text
-                  numberOfLines={2}
-                  className={cn(
-                    "min-w-0 flex-1 text-base font-t3-medium",
-                    active ? "text-primary-text" : "text-foreground",
-                  )}
-                >
-                  {item.title}
-                </Text>
-              </View>
-              <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                {relativeTime(item.updatedAt, now, resolve)}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Delete conversation")}
-              onPress={() =>
-                Alert.alert(gt("Delete conversation"), item.title.slice(0, 100), [
-                  { text: gt("Cancel"), style: "cancel" },
-                  {
-                    text: gt("Delete"),
-                    style: "destructive",
-                    onPress: () => void state.deleteConversation(item.id),
-                  },
-                ])
-              }
-              className="size-11 items-center justify-center active:opacity-60"
-            >
-              <SymbolView name="trash" size={16} tintColorClassName="accent-icon-muted" />
-            </Pressable>
-          </View>
-        );
-      }}
-    />
+      <AssistantAddTaskSheet
+        source={addTaskSource}
+        busy={state.creatingTask}
+        onClose={() => setAddTaskSource(null)}
+        onCreate={handleCreateTask}
+      />
+    </View>
   );
 }
 
@@ -510,12 +403,16 @@ function AssistantMainPane({
   topInset,
   bottomInset,
   noticeShown,
+  onAddTaskManual,
+  onAddTaskFromMessage,
 }: {
   readonly state: Model;
   readonly view: "chat" | "tasks";
   readonly topInset: number;
   readonly bottomInset: number;
   readonly noticeShown: boolean;
+  readonly onAddTaskManual: () => void;
+  readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
 }) {
   const gt = useGT();
   const reduceMotion = useReducedMotion();
@@ -682,7 +579,11 @@ function AssistantMainPane({
               bottomInset={0}
               canOperate={state.canOperate}
               todos={state.tasksLoaded ? state.todoGroups : null}
+              remindersStatus={state.remindersStatus}
               remindersMessage={state.remindersMessage}
+              syncingReminders={state.syncingReminders}
+              onAddTodo={onAddTaskManual}
+              onSyncReminders={() => void state.syncReminders()}
               onOpenTodo={(task) =>
                 state.openTaskDetail({ kind: "task", taskId: task.id, title: task.title })
               }
@@ -716,6 +617,9 @@ function AssistantMainPane({
             pendingInputs={state.pendingInputs}
             busy={state.activeThreadBusy}
             doneTaskIds={state.doneTaskIds}
+            savedTasks={state.todos}
+            canAddTask={state.canOperate && state.tasksLoaded}
+            canOperateTasks={state.canOperate}
             topInset={topInset}
             listKey={`${state.environmentId}:${state.activeThreadId}`}
             listRef={listRef}
@@ -726,6 +630,16 @@ function AssistantMainPane({
             onFarFromEndChange={setFarFromEnd}
             onOpenThread={state.openThread}
             onOpenTask={state.openTaskDetail}
+            onAddTaskFromMessage={onAddTaskFromMessage}
+            onSetTaskDone={(task, done) => void state.setTaskDone(task, done)}
+            onStartTask={(task: AssistantTask) =>
+              void state.startTask(
+                assistantTaskDetail(
+                  { kind: "task", taskId: task.id, title: task.title },
+                  state.todos,
+                ),
+              )
+            }
             onRespondChildApproval={state.respondToChildApproval}
           />
         ) : state.isHydratingActiveThread ? (
@@ -788,11 +702,17 @@ function AssistantMainPane({
             style={{ position: "absolute", bottom: 0, left: 0, right: 0 }}
             onLayout={handleOverlayLayout}
           >
+            {Platform.OS === "ios" ? (
+              <View
+                pointerEvents="none"
+                className="absolute inset-x-0 bottom-0 -top-6 bg-linear-to-b from-thread-canvas/0 via-thread-canvas/80 to-thread-canvas"
+              />
+            ) : null}
             {showFeed && farFromEnd ? (
               // Outside the overlay's measured height, so showing it never moves the feed's end.
               <View
                 pointerEvents="box-none"
-                className="absolute inset-x-0 items-center pb-2"
+                className="absolute inset-x-0 items-end px-4 pb-2"
                 style={{ bottom: "100%" }}
               >
                 <Pressable

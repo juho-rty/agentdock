@@ -415,26 +415,64 @@ const make = Effect.gen(function* () {
   const create = Effect.fn("AssistantTaskService.create")(function* (
     input: AssistantTaskCreateInput,
   ) {
+    const invalid = [
+      input.dueAt !== undefined && !isDateOrDateTime(input.dueAt) && "`dueAt`",
+      input.steps?.some((step) => step.date !== undefined && !isDateOrDateTime(step.date)) &&
+        "a step `date`",
+    ].filter((field) => typeof field === "string");
+    if (invalid.length > 0) {
+      return yield* new AssistantTaskError({
+        message: `Use YYYY-MM-DD or an ISO date-time for ${invalid.join(", ")}.`,
+      });
+    }
     const id = AssistantTaskId.make(yield* newId(6));
-    const task = yield* mutate((current, now) => {
-      const created = withStatus(
-        {
-          id,
-          title: input.title,
-          description: input.description?.trim() ?? "",
-          status: "suggested",
-          noticedAt: now,
-          steps: [],
-          updates: [],
-          resources: [],
-          createdAt: now,
-          updatedAt: now,
-        },
-        input.status ?? "suggested",
-        now,
-      );
-      return Effect.succeed([{ ...current, tasks: [...current.tasks, created] }, created] as const);
-    });
+    const task = yield* mutate((current, now) =>
+      Effect.gen(function* () {
+        const steps: Array<AssistantTaskStep> = [];
+        for (const step of input.steps ?? []) {
+          steps.push({
+            id: yield* newId(4),
+            text: step.text,
+            done: false,
+            ...(step.date === undefined ? {} : { date: step.date }),
+          });
+        }
+        const updates: Array<AssistantTaskUpdate> = [];
+        for (const update of input.updates ?? []) {
+          updates.push({
+            id: yield* newId(4),
+            kind: update.kind,
+            text: update.text,
+            ...(update.source === undefined ? {} : { source: update.source }),
+            at: now,
+          });
+        }
+        const created = withStatus(
+          {
+            id,
+            title: input.title,
+            ...(input.summary === undefined ? {} : { summary: input.summary }),
+            description: input.description?.trim() ?? "",
+            status: "suggested",
+            noticedAt: now,
+            ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }),
+            steps,
+            updates,
+            resources: [],
+            ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+            ...(input.sourceMessageId === undefined
+              ? {}
+              : { sourceMessageId: input.sourceMessageId }),
+            createdAt: now,
+            updatedAt: now,
+          },
+          input.status ?? "suggested",
+          now,
+        );
+        return [{ ...current, tasks: [...current.tasks, created] }, created] as const;
+      }),
+    );
     yield* requestSync;
     return { task };
   });

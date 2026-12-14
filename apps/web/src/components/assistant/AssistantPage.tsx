@@ -2,6 +2,7 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import type {
   AssistantTask,
+  AssistantTaskCreateInput,
   AssistantTaskResource,
   AssistantTaskStep,
   OrchestrationV2ProjectedTurnItem,
@@ -15,7 +16,9 @@ import {
   ArrowDownIcon,
   BellIcon,
   CalendarClockIcon,
+  ChevronRightIcon,
   ImageIcon,
+  ListPlusIcon,
   PlayIcon,
   Redo2Icon,
   SunIcon,
@@ -36,6 +39,7 @@ import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { AssistantAddTaskDialog, type AssistantAddTaskSource } from "./AssistantAddTaskDialog";
 import {
   AssistantBriefingCard,
   AssistantFloatingHeader,
@@ -43,13 +47,19 @@ import {
   AssistantTopBar,
 } from "./AssistantChrome";
 import { AssistantComposer } from "./AssistantComposer";
-import { AssistantConversationMenu } from "./AssistantConversationMenu";
 import { WebAssistantApprovalCard, WebAssistantQuestionCard } from "./AssistantRequestCards";
 import { AssistantTaskDetail } from "./AssistantTaskDetail";
-import { AssistantTaskDeleteDialog, TaskCard, TasksAndRoutinesView } from "./AssistantTasksView";
+import {
+  AssistantCheckCircle,
+  AssistantTaskDeleteDialog,
+  TaskCard,
+  TasksAndRoutinesView,
+} from "./AssistantTasksView";
 import {
   assistantFeedBriefings,
   assistantSuggestionSearch,
+  assistantTaskDetailFromTask,
+  assistantTasksBySourceMessage,
   buildAssistantFeedRows,
   resolveAssistantTaskDetail,
   type AssistantFeedRow,
@@ -66,6 +76,9 @@ function friendlyToolActivityLabel(toolName: string, gt: ReturnType<typeof useGT
   if (lower.includes("calendar")) return gt("Checking your calendar…");
   if (lower.includes("slack")) return gt("Checking Slack…");
   if (lower.includes("notion") || lower.includes("drive")) return gt("Checking your docs…");
+  if (lower.includes("assistant_task_save")) return gt("Saving task…");
+  if (lower.includes("assistant_task_list")) return gt("Checking your tasks…");
+  if (lower.includes("assistant_reminders")) return gt("Checking reminders…");
   if (lower.includes("delegate_task")) return gt("Starting background task…");
   if (lower.includes("schedule_task") || lower.includes("scheduled_tasks"))
     return gt("Updating routines…");
@@ -195,6 +208,7 @@ export function AssistantPage() {
   const { attachScroll, attachContent, stickToBottom, preserveScrollDuring } = scroll;
   const farFromBottom = useFarFromBottom(scroll);
   const [deletingTask, setDeletingTask] = useState<AssistantTask | null>(null);
+  const [addTaskSource, setAddTaskSource] = useState<AssistantAddTaskSource | null>(null);
   // Set when this page pushed the detail entry, so closing it can return to that entry.
   const detailOpenedHere = useRef(false);
 
@@ -263,6 +277,8 @@ export function AssistantPage() {
   };
 
   const savedTasks = assistant.assistantTasks ?? [];
+  const savedTaskById = new Map(savedTasks.map((task) => [task.id, task] as const));
+  const tasksBySourceMessage = assistantTasksBySourceMessage(savedTasks);
   const doneTaskIds = new Set(
     savedTasks.filter((task) => task.status === "done").map((task) => task.id),
   );
@@ -286,9 +302,19 @@ export function AssistantPage() {
       params: { environmentId: ref.environmentId, threadId: ref.threadId },
     });
   };
-  const openComputers = () => void navigate({ to: "/settings/connections" });
   const openGeneralSettings = () => void navigate({ to: "/settings/general" });
   const toggleView = () => assistant.setView(assistant.view === "tasks" ? "chat" : "tasks");
+  const openManualAddTask = () => {
+    setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
+  };
+  const openMessageAddTask = (messageId: string, text: string) => {
+    setAddTaskSource((current) => ({
+      kind: "message",
+      messageId,
+      text,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
+  };
 
   const openDetail = (next: AssistantTaskSearch) => {
     detailOpenedHere.current = true;
@@ -312,12 +338,23 @@ export function AssistantPage() {
     showChat();
     void assistant.startTask(task);
   };
-  const openDetailChat = (task: AssistantTaskDetailModel) => {
-    const threadId = task.task?.threadId;
-    if (threadId && assistant.assistantThreads.some((thread) => thread.id === threadId)) {
-      assistant.selectConversation(threadId);
-    }
+  const openDetailChat = (_task: AssistantTaskDetailModel) => {
     showChat();
+  };
+  const handleCreateTask = async (
+    input: AssistantTaskCreateInput,
+    options: { readonly start: boolean },
+  ): Promise<boolean> => {
+    const created = await assistant.createTask(input, options);
+    if (!created) return false;
+    if (options.start) stickToBottom();
+    else {
+      toastManager.add({
+        type: "success",
+        title: gt("Added to tasks: {title}", { title: created.title }),
+      });
+    }
+    return true;
   };
   const addStepToCalendar = (task: AssistantTask, step: AssistantTaskStep) => {
     showChat();
@@ -456,7 +493,10 @@ export function AssistantPage() {
             </span>
           </div>
         );
-      case "assistant":
+      case "assistant": {
+        const linkedTasks = tasksBySourceMessage.get(row.id) ?? [];
+        const canAddTask =
+          tasksAvailable && !row.streaming && row.briefing === null && row.text.length > 0;
         // Each message is its own card, so consecutive messages never read as one.
         return (
           <div key={row.id} className="flex min-w-0 flex-col gap-3">
@@ -471,6 +511,44 @@ export function AssistantPage() {
                     isStreaming={row.streaming}
                   />
                 </CompactMediaFallbackContext>
+                {canAddTask || linkedTasks.length > 0 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
+                    {linkedTasks.map((linked) => {
+                      const done = linked.status === "done";
+                      return (
+                        <button
+                          key={linked.id}
+                          type="button"
+                          onClick={() => openDetail({ task: linked.id })}
+                          className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-foreground transition-colors outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        >
+                          <AssistantCheckCircle done={done} className="size-3.5" />
+                          <span
+                            className={cn("truncate", done && "text-muted-foreground line-through")}
+                          >
+                            {linked.title}
+                          </span>
+                          <ChevronRightIcon
+                            aria-hidden
+                            className="size-3 shrink-0 text-muted-foreground"
+                          />
+                        </button>
+                      );
+                    })}
+                    {canAddTask ? (
+                      <button
+                        type="button"
+                        onClick={() => openMessageAddTask(row.id, row.text)}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/50 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        <ListPlusIcon aria-hidden className="size-3.5" />
+                        <span>
+                          {linkedTasks.length > 0 ? gt("Add another task") : gt("Add to tasks")}
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ) : null}
             {row.briefing ? (
@@ -483,6 +561,73 @@ export function AssistantPage() {
             ) : null}
           </div>
         );
+      }
+      case "saved-task": {
+        const live = savedTaskById.get(row.taskId as AssistantTask["id"]) ?? null;
+        if (live?.status === "dismissed") return null;
+        const done = live?.status === "done";
+        const started = live?.status === "started";
+        const title = live?.title ?? row.title;
+        const summary = live?.summary ?? null;
+        const doneSteps = live ? live.steps.filter((step) => step.done).length : 0;
+        const totalSteps = live?.steps.length ?? 0;
+        return (
+          <div
+            key={row.id}
+            className="flex items-center gap-3 rounded-2xl border border-border/70 bg-card/85 px-3.5 py-3 shadow-2xs transition-colors hover:border-border"
+          >
+            <button
+              type="button"
+              disabled={!live || assistant.taskBusyId === live.id}
+              aria-label={done ? gt("Reopen") : gt("Mark as done")}
+              aria-pressed={done}
+              onClick={() => live && void assistant.setTaskDone(live, !done)}
+              className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-50"
+            >
+              <AssistantCheckCircle done={done} />
+            </button>
+            <button
+              type="button"
+              onClick={() => openDetail({ task: row.taskId })}
+              className="min-w-0 flex-1 cursor-pointer rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <span
+                className={cn(
+                  "block truncate text-sm font-medium",
+                  done
+                    ? "text-muted-foreground line-through"
+                    : "text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-primary",
+                )}
+              >
+                {title}
+              </span>
+              {summary || totalSteps > 0 ? (
+                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  {summary ? <span className="truncate">{summary}</span> : null}
+                  {summary && totalSteps > 0 ? <span aria-hidden>·</span> : null}
+                  {totalSteps > 0 ? (
+                    <span className="shrink-0 tabular-nums">
+                      {gt("{done}/{total} steps", { done: doneSteps, total: totalSteps })}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
+            </button>
+            {live && !done && !started ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!ready}
+                onClick={() => startDetailTask(assistantTaskDetailFromTask(live))}
+              >
+                {gt("Start")}
+              </Button>
+            ) : (
+              <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
+            )}
+          </div>
+        );
+      }
       case "task":
         return (
           <TaskCard
@@ -551,7 +696,10 @@ export function AssistantPage() {
     <TasksAndRoutinesView
       todos={assistant.assistantTasks}
       reminders={assistant.reminders}
+      syncingReminders={assistant.syncingReminders}
       todoBusyId={assistant.taskBusyId}
+      onAddTodo={openManualAddTask}
+      onSyncReminders={() => void assistant.syncReminders()}
       onOpenTodo={(task) => openDetail({ task: task.id })}
       onSetTodoDone={(task, done) => void assistant.setTaskDone(task, done)}
       onDeleteTodo={setDeletingTask}
@@ -625,25 +773,17 @@ export function AssistantPage() {
       <div inert={detail !== null} className="relative flex min-h-0 flex-1 flex-col">
         <AssistantFloatingHeader electron={isElectron}>
           <AssistantTopBar
-            leading={
-              <AssistantConversationMenu
-                conversations={assistant.assistantThreads}
-                activeThreadId={assistant.activeThreadId}
-                ready={ready}
-                onSelect={assistant.selectConversation}
-                onNew={() => assistant.selectConversation(null)}
-                onDelete={assistant.deleteConversation}
-                onManageComputers={openComputers}
-              />
-            }
             working={assistant.activeThreadBusy}
             attention={assistant.attentionCount > 0}
             tasksActive={assistant.view === "tasks"}
             tasksBadge={assistant.attentionCount + assistant.activeTaskCount}
             ready={ready}
-            onAvatarPress={() => assistant.setView("chat")}
+            onAvatarPress={() => {
+              assistant.setView("chat");
+              stickToBottom();
+            }}
             onTasksPress={toggleView}
-            onNewConversation={() => assistant.selectConversation(null)}
+            onAddTask={openManualAddTask}
           />
         </AssistantFloatingHeader>
 
@@ -724,6 +864,13 @@ export function AssistantPage() {
           />
         </div>
       ) : null}
+
+      <AssistantAddTaskDialog
+        source={addTaskSource}
+        busy={assistant.creatingTask}
+        onClose={() => setAddTaskSource(null)}
+        onCreate={handleCreateTask}
+      />
 
       <AssistantTaskDeleteDialog
         task={deletingTask}

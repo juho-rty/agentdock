@@ -17,6 +17,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   ProviderDriverKind,
   type AssistantTask,
+  type AssistantTaskCreateInput,
   type AssistantTaskStep,
   type AssistantTaskUpdateInput,
   type EnvironmentId,
@@ -162,10 +163,12 @@ export function useWebPersistentAssistant() {
   const messages = useMessages();
   const [view, setView] = useState<AssistantViewTab>("chat");
   const preferredHostId = useClientSettings((settings) => settings.assistantHostEnvironmentId);
-  // undefined = default to the ongoing main Assistant thread; null = fresh side conversation.
-  const [selectedThreadId, setSelectedThreadId] = useState<ThreadId | null | undefined>(undefined);
+  // Tracks a newly bootstrapped single Assistant thread until its shell arrives from the server.
+  const [bootstrappedThreadId, setBootstrappedThreadId] = useState<ThreadId | null>(null);
   const [draftText, setDraftText] = useState("");
   const [sending, setSending] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [syncingReminders, setSyncingReminders] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
@@ -217,7 +220,7 @@ export function useWebPersistentAssistant() {
     void updateClientSettings({
       assistantHostEnvironmentId: id === primaryEnvironmentId ? null : id,
     });
-    setSelectedThreadId(undefined);
+    setBootstrappedThreadId(null);
     setError(null);
   }
 
@@ -249,12 +252,7 @@ export function useWebPersistentAssistant() {
           )
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  const activeThreadId: ThreadId | null =
-    selectedThreadId === null
-      ? null
-      : selectedThreadId !== undefined
-        ? selectedThreadId
-        : (assistantThreads[0]?.id ?? null);
+  const activeThreadId: ThreadId | null = assistantThreads[0]?.id ?? bootstrappedThreadId;
 
   const activeThreadShell =
     activeThreadId && environmentId
@@ -284,20 +282,9 @@ export function useWebPersistentAssistant() {
       : EMPTY_THREAD_ATOM,
   );
 
-  // A fresh conversation shows the main thread's latest briefing when it is already loaded.
-  const mainThreadRef =
-    environmentId && assistantThreads[0] && assistantThreads[0].id !== activeThreadId
-      ? scopeThreadRef(environmentId, assistantThreads[0].id)
-      : null;
-  const mainThreadDetail = useAtomValue(
-    mainThreadRef ? environmentThreadDetails.threadAtom(mainThreadRef) : EMPTY_THREAD_ATOM,
-  );
-
   const projection = threadDetail?.projection ?? null;
   const visibleTurnItems = projection?.visibleTurnItems ?? [];
-  const briefing =
-    latestAssistantBriefing(visibleTurnItems) ??
-    latestAssistantBriefing(mainThreadDetail?.projection?.visibleTurnItems ?? []);
+  const briefing = latestAssistantBriefing(visibleTurnItems);
   const subagents = projection?.subagents ?? [];
   const pendingApprovals = pendingRequests?.approvals ?? [];
   const pendingUserInputs = pendingRequests?.userInputs ?? [];
@@ -513,7 +500,9 @@ export function useWebPersistentAssistant() {
   const deleteAssistantTaskCmd = useAtomCommand(serverEnvironment.deleteAssistantTask, {
     reportFailure: false,
   });
-  const deleteThreadCmd = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
+  const syncAssistantRemindersCmd = useAtomCommand(serverEnvironment.syncAssistantReminders, {
+    reportFailure: false,
+  });
 
   async function ensureProject() {
     if (!environmentId) return null;
@@ -634,7 +623,7 @@ export function useWebPersistentAssistant() {
     }
 
     const title = (text || attachments[0]?.name || "").split("\n")[0]?.slice(0, 72) || "Assistant";
-    setSelectedThreadId(threadId);
+    setBootstrappedThreadId(threadId);
     const result = await startTurnCmd({
       environmentId,
       input: {
@@ -661,22 +650,10 @@ export function useWebPersistentAssistant() {
     });
     setSending(false);
     if (result._tag !== "Success") {
-      setSelectedThreadId(undefined);
+      setBootstrappedThreadId(null);
       return failed(gt("Could not start the Assistant conversation."));
     }
     return threadId;
-  }
-
-  async function deleteConversation(threadId: ThreadId): Promise<boolean> {
-    if (!environmentId) return false;
-    setError(null);
-    const result = await deleteThreadCmd({ environmentId, input: { threadId } });
-    if (result._tag !== "Success") {
-      setError(gt("Could not delete the conversation."));
-      return false;
-    }
-    if (activeThreadId === threadId) setSelectedThreadId(undefined);
-    return true;
   }
 
   async function updateTask(input: AssistantTaskUpdateInput): Promise<boolean> {
@@ -731,7 +708,41 @@ export function useWebPersistentAssistant() {
     return false;
   }
 
-  /** The Tasks view composer: saves what was typed as a task, then starts it. */
+  async function createTask(
+    input: AssistantTaskCreateInput,
+    options?: { readonly start?: boolean },
+  ): Promise<AssistantTask | null> {
+    if (!environmentId) return null;
+    setError(null);
+    setCreatingTask(true);
+    const result = await createAssistantTaskCmd({ environmentId, input });
+    setCreatingTask(false);
+    if (result._tag !== "Success") {
+      setError(gt("Could not add the task."));
+      return null;
+    }
+    const created = result.value.task;
+    if (options?.start) {
+      setView("chat");
+      await startTask(assistantTaskDetailFromTask(created));
+    }
+    return created;
+  }
+
+  async function syncReminders(): Promise<boolean> {
+    if (!environmentId) return false;
+    setError(null);
+    setSyncingReminders(true);
+    const result = await syncAssistantRemindersCmd({ environmentId, input: {} });
+    setSyncingReminders(false);
+    if (result._tag !== "Success") {
+      setError(gt("Could not sync Apple Reminders."));
+      return false;
+    }
+    return true;
+  }
+
+  /** The Tasks view composer: saves what was typed right into To-dos and Reminders. */
   async function addTaskFromText(rawText: string): Promise<boolean> {
     if (!environmentId) return false;
     const text = rawText.trim();
@@ -743,16 +754,15 @@ export function useWebPersistentAssistant() {
     ).trim();
     setError(null);
     setDraftText("");
-    const result = await createAssistantTaskCmd({
-      environmentId,
-      input: { title, ...(description ? { description } : {}) },
+    const created = await createTask({
+      title,
+      ...(description ? { description } : {}),
     });
-    if (result._tag !== "Success") {
+    if (!created) {
       setDraftText((current) => (current.trim() ? `${text}\n\n${current}` : text));
-      setError(gt("Could not add the task."));
       return false;
     }
-    return startTask(assistantTaskDetailFromTask(result.value.task));
+    return true;
   }
 
   async function respondToApproval(
@@ -916,15 +926,9 @@ export function useWebPersistentAssistant() {
     environmentId,
     assistantProject,
     assistantModel,
-    assistantThreads,
     activeThreadId,
     activeThreadRef,
     activeThreadShell,
-    selectConversation: (threadId: ThreadId | null) => {
-      setSelectedThreadId(threadId);
-      setError(null);
-      setView("chat");
-    },
     visibleTurnItems,
     pendingMessages,
     briefing,
@@ -941,13 +945,16 @@ export function useWebPersistentAssistant() {
     assistantTasks: assistantTasksQuery.data === null ? null : assistantTasks,
     reminders: assistantTasksQuery.data?.reminders ?? null,
     taskBusyId,
+    creatingTask,
+    syncingReminders,
+    createTask,
+    syncReminders,
     startTask,
     setTaskDone,
     toggleTaskStep,
     addStepToCalendar,
     deleteTask,
     addTaskFromText,
-    deleteConversation,
     draftText,
     setDraftText,
     error,

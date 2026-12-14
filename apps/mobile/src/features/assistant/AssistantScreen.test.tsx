@@ -73,6 +73,10 @@ const ports = vi.hoisted(() => ({
   childApprovals: [] as Array<ChildThreadApproval>,
   queuedByKey: {} as Record<string, ReadonlyArray<QueuedThreadMessage>>,
   routines: [] as Array<ScheduledTask>,
+  assistantTasks: null as {
+    readonly tasks: ReadonlyArray<unknown>;
+    readonly reminders: { readonly status: string; readonly listName: string };
+  } | null,
   hasAssistantRoot: true,
   hasThreadDetail: true,
   connectionsReady: true,
@@ -95,7 +99,8 @@ const ports = vi.hoisted(() => ({
   respondToUserInput: vi.fn(),
   dismissUserInput: vi.fn(),
   interruptTurn: vi.fn(),
-  deleteThread: vi.fn(),
+  createAssistantTask: vi.fn(),
+  syncAssistantReminders: vi.fn(),
   upsertScheduledTask: vi.fn(),
   setScheduledTaskEnabled: vi.fn(),
   runScheduledTaskNow: vi.fn(),
@@ -126,6 +131,21 @@ vi.mock("react-native", () => ({
   Pressable: Action,
   ScrollView: Box,
   View: Box,
+  TextInput: ({
+    value,
+    onChangeText,
+    placeholder,
+  }: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    placeholder?: string;
+  }) => (
+    <input
+      value={value ?? ""}
+      placeholder={placeholder}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
   Switch: ({
     value,
     disabled,
@@ -338,6 +358,13 @@ vi.mock("../../native/useMarkdownImageSource", () => ({
   useMarkdownImageSource: () => () => null,
 }));
 vi.mock("../../components/ui/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <div role="dialog" aria-label={title}>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("../../state/acknowledged-thread-messages", () => ({
   acknowledgedThreadMessagesAtom: { label: "acknowledgedThreadMessages" },
   pruneCaughtUpAcknowledgedThreadMessages: () => {},
@@ -552,12 +579,16 @@ vi.mock("../../state/server", () => ({
     createAssistantTask: { label: "createAssistantTask" },
     updateAssistantTask: { label: "updateAssistantTask" },
     deleteAssistantTask: { label: "deleteAssistantTask" },
+    syncAssistantReminders: { label: "syncAssistantReminders" },
   },
 }));
 vi.mock("../../state/query", () => ({
-  // Assistant tasks are left out, as on a server that does not serve them yet.
   useEnvironmentQuery: (atom: { label?: string } | null) =>
-    atom?.label === "scheduledTasksLive" ? { data: { tasks: ports.routines } } : { data: null },
+    atom?.label === "scheduledTasksLive"
+      ? { data: { tasks: ports.routines } }
+      : atom?.label === "assistantTasksLive"
+        ? { data: ports.assistantTasks }
+        : { data: null },
 }));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: { quietThreadShellsAtom: { label: "quietThreadShells" } },
@@ -599,8 +630,10 @@ vi.mock("../../state/use-atom-command", () => ({
         return ports.dismissUserInput;
       case "interruptTurn":
         return ports.interruptTurn;
-      case "deleteThread":
-        return ports.deleteThread;
+      case "createAssistantTask":
+        return ports.createAssistantTask;
+      case "syncAssistantReminders":
+        return ports.syncAssistantReminders;
       case "upsertScheduledTask":
         return ports.upsertScheduledTask;
       case "setScheduledTaskEnabled":
@@ -702,6 +735,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     ports.childApprovals = [];
     ports.queuedByKey = {};
     ports.routines = [];
+    ports.assistantTasks = null;
     ports.hasAssistantRoot = true;
     ports.hasThreadDetail = true;
     ports.connectionsReady = true;
@@ -722,6 +756,26 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
       value: ports.projects[0],
     });
     ports.respondToApproval.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.createAssistantTask.mockReset().mockResolvedValue({
+      _tag: "Success",
+      value: {
+        task: {
+          id: "task:created-1",
+          title: "Submit exposure list",
+          description: "Due today at 14:00",
+          status: "suggested",
+          noticedAt: "2026-12-14T10:00:00.000Z",
+          steps: [],
+          updates: [],
+          resources: [],
+          createdAt: "2026-12-14T10:00:00.000Z",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+    });
+    ports.syncAssistantReminders
+      .mockReset()
+      .mockResolvedValue({ _tag: "Success", value: undefined });
     ports.upsertScheduledTask.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
     ports.setScheduledTaskEnabled
       .mockReset()
@@ -1061,5 +1115,64 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
 
     expect(container.textContent).not.toContain("Should not appear when denied.");
     expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
+  });
+
+  it("omits New conversation controls and lets the user add an Assistant reply directly as a task", async () => {
+    ports.assistantTasks = {
+      tasks: [],
+      reminders: { status: "ok", listName: "AgentDock" },
+    };
+    ports.visibleTurnItems = [
+      {
+        visibility: "visible",
+        item: {
+          type: "assistant_message",
+          id: "item:reply-1",
+          text: "1. **Submit exposure list**: Send six names to the office.\n   - Check Excel form\n2. **Enable GitHub 2FA**: Turn on two-factor authentication.",
+          streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+    ];
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    expect(container.querySelector('button[aria-label="New conversation"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Conversations"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Add task"]')).toBeTruthy();
+
+    const addFromMessage = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Add to tasks"),
+    );
+    expect(addFromMessage).toBeTruthy();
+
+    await act(async () => {
+      addFromMessage!.click();
+    });
+
+    const dialog = container.querySelector('[role="dialog"][aria-label="Add as task"]');
+    expect(dialog).toBeTruthy();
+    expect(dialog!.textContent).toContain("Submit exposure list");
+    expect(dialog!.textContent).toContain("Enable GitHub 2FA");
+
+    const confirmButton = Array.from(dialog!.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Add task",
+    );
+    expect(confirmButton).toBeTruthy();
+
+    await act(async () => {
+      confirmButton!.click();
+    });
+
+    expect(ports.createAssistantTask).toHaveBeenCalledTimes(1);
+    expect(ports.createAssistantTask.mock.calls[0]?.[0]).toMatchObject({
+      environmentId: EnvironmentId.make("mac"),
+      input: {
+        title: "Submit exposure list",
+        sourceMessageId: "item:reply-1",
+        steps: [{ text: "Check Excel form" }],
+      },
+    });
   });
 });

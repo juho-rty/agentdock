@@ -15,7 +15,11 @@ import type {
 import { splitAssistantBriefing, type AssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import { routinePresetFromPrompt } from "@t3tools/shared/assistantRoutines";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
-import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  savedAssistantTaskFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -60,6 +64,12 @@ export type AssistantFeedRow =
       readonly id: string;
       readonly subagent: AssistantSubagent;
       readonly childApproval: ChildThreadApproval | null;
+    }
+  | {
+      readonly kind: "saved-task";
+      readonly id: string;
+      readonly taskId: string;
+      readonly title: string;
     }
   | { readonly kind: "html"; readonly id: string; readonly render: HtmlRenderReference }
   | { readonly kind: "status"; readonly id: string };
@@ -221,6 +231,15 @@ export function buildAssistantFeedRows(input: {
           at: null,
         });
       }
+      const savedTask = savedAssistantTaskFromToolItem(item);
+      if (savedTask) {
+        rows.push({
+          kind: "saved-task",
+          id: `${item.id}:saved-task`,
+          taskId: savedTask.id,
+          title: savedTask.title,
+        });
+      }
       const render = htmlRenderFromToolItem(item);
       if (render) rows.push({ kind: "html", id: `${item.id}:html`, render });
     }
@@ -234,7 +253,24 @@ export function buildAssistantFeedRows(input: {
   const keptTaskIds = latestAssistantTaskItemIds(
     [...taskChildKeys].map(([id, childKey]) => ({ id, childKey })),
   );
-  const visible = rows.filter((row) => row.kind !== "task" || keptTaskIds.has(row.id));
+  const briefingTaskIds = new Set<string>();
+  const latestSavedTaskRowId = new Map<string, string>();
+  for (const row of rows) {
+    if (row.kind === "assistant" && row.briefing) {
+      for (const suggestion of row.briefing.suggestions) {
+        if (suggestion.taskId) briefingTaskIds.add(suggestion.taskId);
+      }
+    } else if (row.kind === "saved-task") {
+      latestSavedTaskRowId.set(row.taskId, row.id);
+    }
+  }
+  const visible = rows.filter((row) => {
+    if (row.kind === "task") return keptTaskIds.has(row.id);
+    if (row.kind === "saved-task") {
+      return !briefingTaskIds.has(row.taskId) && latestSavedTaskRowId.get(row.taskId) === row.id;
+    }
+    return true;
+  });
 
   const last = visible.at(-1);
   if (input.working && !(last?.kind === "assistant" && last.streaming)) {

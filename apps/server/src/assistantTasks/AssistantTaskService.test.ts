@@ -143,8 +143,26 @@ describe("AssistantTaskService", () => {
       const fake = yield* makeFakeReminders;
       yield* Effect.gen(function* () {
         const tasks = yield* AssistantTaskService.AssistantTaskService;
-        const { task } = yield* tasks.create({ title: "Call the bank" });
+        const { task } = yield* tasks.create({
+          title: "Call the bank",
+          summary: "Check wire transfer limit",
+          description: "Ask about international transfer.",
+          steps: [{ text: "Confirm SWIFT code", date: "2026-12-20" }],
+          sourceMessageId: "msg-42",
+        });
         assert.strictEqual(task.status, "suggested");
+        assert.strictEqual(task.summary, "Check wire transfer limit");
+        assert.strictEqual(task.sourceMessageId, "msg-42");
+        assert.strictEqual(task.steps.length, 1);
+        assert.strictEqual(task.steps[0]?.text, "Confirm SWIFT code");
+        assert.strictEqual(task.steps[0]?.done, false);
+        const badDate = yield* tasks
+          .create({ title: "Bad date", steps: [{ text: "Step", date: "tomorrow" }] })
+          .pipe(Effect.flip);
+        assert.strictEqual(
+          badDate.message,
+          "Use YYYY-MM-DD or an ISO date-time for a step `date`.",
+        );
         const done = (yield* tasks.update({ id: task.id, status: "done" })).task;
         assert.isDefined(done.completedAt);
         const reopened = (yield* tasks.update({
