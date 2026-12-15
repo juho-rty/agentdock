@@ -1,5 +1,6 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
+import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import type {
   AssistantTask,
   AssistantTaskCreateInput,
@@ -8,13 +9,18 @@ import type {
   ChatAttachment,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
+  ProviderApprovalDecision,
+  RuntimeRequestId,
   ScopedThreadRef,
   UploadChatAttachment,
 } from "@t3tools/contracts";
-import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
+import type {
+  AssistantBriefing,
+  AssistantBriefingSuggestion,
+} from "@t3tools/shared/assistantBriefing";
 import { imageMimeType } from "@t3tools/shared/image";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,
   BellIcon,
@@ -29,11 +35,12 @@ import {
   SunIcon,
   XIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -67,17 +74,25 @@ import {
   TasksAndRoutinesView,
 } from "./AssistantTasksView";
 import {
+  ASSISTANT_FEED_INITIAL_WINDOW,
+  ASSISTANT_FEED_WINDOW_STEP,
   assistantFeedBriefings,
   assistantSuggestionSearch,
   assistantTaskDetailFromTask,
   buildAssistantFeedRows,
   resolveAssistantTaskDetail,
+  stabilizeAssistantFeedRows,
   type AssistantFeedRow,
   type AssistantRoutineKind,
   type AssistantTaskDetail as AssistantTaskDetailModel,
   type AssistantTaskSearch,
+  type StableAssistantFeedRowsState,
 } from "./assistantPage.logic";
-import { useFarFromBottom, useStickToBottom } from "./useStickToBottom";
+import {
+  useFarFromBottom,
+  useStickToBottom,
+  type StickToBottomPrependAnchor,
+} from "./useStickToBottom";
 import { useWebPersistentAssistant } from "./useWebPersistentAssistant";
 
 function friendlyToolActivityLabel(toolName: string, gt: ReturnType<typeof useGT>): string {
@@ -203,7 +218,7 @@ const ROUTINE_ICONS: Record<AssistantRoutineKind, typeof SunIcon> = {
   scheduled: CalendarClockIcon,
 };
 
-function AssistantUserAttachmentGrid(props: {
+const AssistantUserAttachmentGrid = memo(function AssistantUserAttachmentGrid(props: {
   readonly environmentId: EnvironmentId;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly previewUrls?: Readonly<Record<string, string>> | undefined;
@@ -303,21 +318,512 @@ function AssistantUserAttachmentGrid(props: {
       ) : null}
     </>
   );
-}
+});
 
 const USER_BUBBLE_CLASS_NAME =
   "max-w-[82%] rounded-3xl px-4 py-2.5 text-base leading-relaxed whitespace-pre-wrap break-words text-primary-foreground sm:text-sm";
 
-export function AssistantPage() {
-  const gt = useGT();
+const EMPTY_LINKED_TASKS: ReadonlyArray<AssistantTask> = [];
+const EMPTY_DONE_TASK_IDS: ReadonlySet<string> = new Set();
+const EMPTY_STABLE_ROWS: StableAssistantFeedRowsState = { rows: [], byId: new Map() };
+
+function AssistantLiveBriefingCard(props: {
+  readonly briefing: AssistantBriefing;
+  readonly doneTaskIds: ReadonlySet<string>;
+  readonly onOpenSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
+}) {
   const nowMinute = useNowMinute();
   const now = new Date(Date.parse(`${nowMinute}:00.000Z`));
+  return (
+    <AssistantBriefingCard
+      briefing={props.briefing}
+      at={now}
+      doneTaskIds={props.doneTaskIds}
+      onOpenSuggestion={props.onOpenSuggestion}
+    />
+  );
+}
+
+const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: {
+  readonly row: AssistantFeedRow;
+  readonly environmentId: EnvironmentId | null;
+  readonly workspaceRoot: string | undefined;
+  readonly activeThreadRef: ScopedThreadRef | null;
+  readonly tasksAvailable: boolean;
+  readonly ready: boolean;
+  readonly savedTask: AssistantTask | null;
+  readonly linkedTasks: ReadonlyArray<AssistantTask>;
+  readonly doneTaskIds: ReadonlySet<string>;
+  readonly busyTaskId: AssistantTask["id"] | null;
+  readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly onOpenDetail: (search: AssistantTaskSearch) => void;
+  readonly onOpenSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onOpenMessageAddTask: (messageId: string, text: string) => void;
+  readonly onStartSavedTask: (task: AssistantTask) => void;
+  readonly onSetTaskDone: (task: AssistantTask, done: boolean) => void;
+  readonly onRequestDeleteTask: (task: AssistantTask) => void;
+  readonly onStopTask: (ref: ScopedThreadRef) => void;
+  readonly onRespondApproval: (
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+    targetRef: ScopedThreadRef,
+  ) => Promise<unknown>;
+  readonly onExpandImage: (preview: ExpandedImagePreview) => void;
+}) {
+  const gt = useGT();
+  const { row } = props;
+  const fixedAt = row.kind === "assistant" && row.at !== null ? new Date(row.at) : null;
+
+  switch (row.kind) {
+    case "routine": {
+      const RoutineIcon = ROUTINE_ICONS[row.routine];
+      return (
+        <div className="flex justify-center py-1">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-3 py-1 text-xs font-medium text-muted-foreground">
+            <RoutineIcon className="size-3.5" />
+            <span>
+              {row.routine === "morning_brief"
+                ? gt("Morning briefing")
+                : row.routine === "periodic_checkin"
+                  ? gt("Periodic check-in")
+                  : gt("Scheduled check-in")}
+            </span>
+          </span>
+        </div>
+      );
+    }
+    case "task-start":
+      return (
+        <div className="flex justify-center py-1">
+          <button
+            type="button"
+            onClick={() => props.onOpenDetail({ task: row.taskId })}
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-3 py-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <PlayIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="truncate">{gt("Started · {title}", { title: row.title })}</span>
+          </button>
+        </div>
+      );
+    case "user":
+      return (
+        <div className="flex flex-col items-end gap-1.5">
+          {row.steer ? (
+            <span className="me-1 flex items-center gap-1 text-xs leading-none text-muted-foreground">
+              <Redo2Icon aria-hidden className="size-3" />
+              {gt("Steer", { $context: "noun, a message that steers the running turn" })}
+            </span>
+          ) : null}
+          {props.environmentId && row.attachments.length > 0 ? (
+            <AssistantUserAttachmentGrid
+              environmentId={props.environmentId}
+              attachments={row.attachments}
+              onExpandImage={props.onExpandImage}
+            />
+          ) : null}
+          {row.text.length > 0 ? (
+            <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary")}>{row.text}</div>
+          ) : null}
+        </div>
+      );
+    case "pending":
+      return (
+        <div className="flex flex-col items-end gap-1.5">
+          {props.environmentId && row.attachments.length > 0 ? (
+            <AssistantUserAttachmentGrid
+              environmentId={props.environmentId}
+              attachments={row.attachments}
+              previewUrls={row.previewUrls}
+              onExpandImage={props.onExpandImage}
+            />
+          ) : null}
+          {row.text.length > 0 ? (
+            <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary/55")}>{row.text}</div>
+          ) : null}
+          <span className="me-1 text-xs leading-none text-muted-foreground">
+            {row.status === "sending"
+              ? gt("Sending…")
+              : row.held
+                ? gt("Queued · paused")
+                : gt("Queued")}
+          </span>
+        </div>
+      );
+    case "assistant": {
+      const canAddTask =
+        props.tasksAvailable && !row.streaming && row.briefing === null && row.text.length > 0;
+      // Each message is its own card, so consecutive messages never read as one.
+      return (
+        <div className="flex min-w-0 flex-col gap-3">
+          {row.text ? (
+            <div className="group/msg relative min-w-0 rounded-3xl bg-message px-5 py-4 text-base leading-relaxed text-message-foreground sm:px-6 sm:text-sm">
+              {canAddTask ? (
+                <div className="absolute top-2.5 right-2.5 z-10 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 has-data-[popup-open]:opacity-100">
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={gt("Message actions")}
+                        />
+                      }
+                    >
+                      <EllipsisIcon />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      <MenuItem onClick={() => props.onOpenMessageAddTask(row.id, row.text)}>
+                        <ListPlusIcon aria-hidden />
+                        <span>{gt("Add as task")}</span>
+                      </MenuItem>
+                    </MenuPopup>
+                  </Menu>
+                </div>
+              ) : null}
+              <CompactMediaFallbackContext value={true}>
+                <ChatMarkdown
+                  text={row.text}
+                  cwd={props.workspaceRoot}
+                  threadRef={props.activeThreadRef ?? undefined}
+                  environmentId={props.environmentId ?? undefined}
+                  isStreaming={row.streaming}
+                />
+              </CompactMediaFallbackContext>
+            </div>
+          ) : null}
+          {props.linkedTasks.map((linked) => (
+            <AssistantDuetTaskRow
+              key={linked.id}
+              variant="card"
+              task={linked}
+              busy={props.busyTaskId === linked.id}
+              disabled={!props.ready}
+              onOpen={(task) => props.onOpenDetail({ task: task.id })}
+              onStart={props.onStartSavedTask}
+              onSetDone={props.onSetTaskDone}
+              onDelete={props.ready ? props.onRequestDeleteTask : undefined}
+            />
+          ))}
+          {row.briefing ? (
+            fixedAt ? (
+              <AssistantBriefingCard
+                briefing={row.briefing}
+                at={fixedAt}
+                doneTaskIds={props.doneTaskIds}
+                onOpenSuggestion={props.onOpenSuggestion}
+              />
+            ) : (
+              <AssistantLiveBriefingCard
+                briefing={row.briefing}
+                doneTaskIds={props.doneTaskIds}
+                onOpenSuggestion={props.onOpenSuggestion}
+              />
+            )
+          ) : null}
+        </div>
+      );
+    }
+    case "saved-task": {
+      const live = props.savedTask;
+      if (live?.status === "dismissed" || (props.tasksAvailable && !live)) return null;
+      if (live) {
+        return (
+          <AssistantDuetTaskRow
+            variant="card"
+            task={live}
+            busy={props.busyTaskId === live.id}
+            disabled={!props.ready}
+            onOpen={(task) => props.onOpenDetail({ task: task.id })}
+            onStart={props.onStartSavedTask}
+            onSetDone={props.onSetTaskDone}
+            onDelete={props.ready ? props.onRequestDeleteTask : undefined}
+          />
+        );
+      }
+      return (
+        <button
+          type="button"
+          onClick={() => props.onOpenDetail({ task: row.taskId })}
+          className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border/70 bg-card px-4 py-2.5 text-left shadow-2xs transition-colors outline-none hover:border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <CircleDashedIcon aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+            {row.title}
+          </span>
+          <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
+        </button>
+      );
+    }
+    case "task":
+      return (
+        <TaskCard
+          entry={row.entry}
+          respondingApprovalId={props.respondingApprovalId}
+          onOpenThread={props.onOpenThread}
+          onStopTask={props.onStopTask}
+          onRespondApproval={props.onRespondApproval}
+        />
+      );
+    case "html":
+      return props.environmentId ? (
+        <div className="overflow-hidden rounded-3xl border border-border/70 bg-card">
+          <HtmlRenderFrame
+            environmentId={props.environmentId}
+            htmlRender={row.render}
+            threadRef={props.activeThreadRef ?? undefined}
+          />
+        </div>
+      ) : null;
+  }
+});
+
+function initialWindowAnchor(rows: ReadonlyArray<AssistantFeedRow>): string | null {
+  return rows.length > ASSISTANT_FEED_INITIAL_WINDOW
+    ? rows[rows.length - ASSISTANT_FEED_INITIAL_WINDOW]!.id
+    : null;
+}
+
+export const AssistantFeed = memo(function AssistantFeed(props: {
+  readonly threadKey: string;
+  readonly rows: ReadonlyArray<AssistantFeedRow>;
+  readonly environmentId: EnvironmentId | null;
+  readonly workspaceRoot: string | undefined;
+  readonly activeThreadRef: ScopedThreadRef | null;
+  readonly tasksAvailable: boolean;
+  readonly ready: boolean;
+  readonly savedTaskById: ReadonlyMap<AssistantTask["id"], AssistantTask>;
+  readonly manualLinkedTasksByMessageId: ReadonlyMap<string, ReadonlyArray<AssistantTask>>;
+  readonly doneTaskIds: ReadonlySet<string>;
+  readonly taskBusyId: string | null;
+  readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly liveStatusLabel: string | null;
+  readonly startBriefing: AssistantBriefing;
+  readonly hasMoreHistory: boolean;
+  readonly loadingHistory: boolean;
+  readonly historyError: string | null;
+  readonly onLoadEarlierHistory: () => void;
+  readonly capturePrependAnchor: () => StickToBottomPrependAnchor | null;
+  readonly restorePrependAnchor: (anchor: StickToBottomPrependAnchor) => void;
+  readonly onOpenDetail: (search: AssistantTaskSearch) => void;
+  readonly onOpenSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
+  readonly onOpenThread: (ref: ScopedThreadRef) => void;
+  readonly onOpenMessageAddTask: (messageId: string, text: string) => void;
+  readonly onStartSavedTask: (task: AssistantTask) => void;
+  readonly onSetTaskDone: (task: AssistantTask, done: boolean) => void;
+  readonly onRequestDeleteTask: (task: AssistantTask) => void;
+  readonly onStopTask: (ref: ScopedThreadRef) => void;
+  readonly onRespondApproval: (
+    requestId: RuntimeRequestId,
+    decision: ProviderApprovalDecision,
+    targetRef: ScopedThreadRef,
+  ) => Promise<unknown>;
+  readonly onExpandImage: (preview: ExpandedImagePreview) => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const [windowState, setWindowState] = useState<{
+    readonly threadKey: string;
+    readonly hydrated: boolean;
+    readonly anchorRowId: string | null;
+  }>(() => ({
+    threadKey: props.threadKey,
+    hydrated: props.rows.length > 0,
+    anchorRowId: initialWindowAnchor(props.rows),
+  }));
+  if (
+    windowState.threadKey !== props.threadKey ||
+    (!windowState.hydrated && props.rows.length > 0)
+  ) {
+    setWindowState({
+      threadKey: props.threadKey,
+      hydrated: props.rows.length > 0,
+      anchorRowId: initialWindowAnchor(props.rows),
+    });
+  }
+
+  const anchorIndex =
+    windowState.anchorRowId === null
+      ? 0
+      : Math.max(
+          0,
+          props.rows.findIndex((row) => row.id === windowState.anchorRowId),
+        );
+  const visibleRows = anchorIndex > 0 ? props.rows.slice(anchorIndex) : props.rows;
+  const hasHiddenLocalRows = anchorIndex > 0;
+  const canLoadEarlier = hasHiddenLocalRows || props.hasMoreHistory || props.historyError !== null;
+  const showFeed = props.rows.length > 0 || props.liveStatusLabel !== null;
+
+  const firstVisibleRowId = visibleRows[0]?.id ?? null;
+  const pendingPrependRef = useRef<{
+    readonly anchor: StickToBottomPrependAnchor | null;
+    readonly firstRowId: string | null;
+  } | null>(null);
+  const { restorePrependAnchor } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores scroll position after prepending older rows into the window
+  useLayoutEffect(() => {
+    const pending = pendingPrependRef.current;
+    if (!pending || pending.firstRowId === firstVisibleRowId) return;
+    pendingPrependRef.current = null;
+    if (pending.anchor) restorePrependAnchor(pending.anchor);
+  }, [firstVisibleRowId, restorePrependAnchor]);
+
+  const handleLoadEarlier = () => {
+    pendingPrependRef.current = {
+      anchor: props.capturePrependAnchor(),
+      firstRowId: firstVisibleRowId,
+    };
+    if (hasHiddenLocalRows) {
+      const nextIndex = Math.max(0, anchorIndex - ASSISTANT_FEED_WINDOW_STEP);
+      setWindowState((current) => ({
+        ...current,
+        anchorRowId: nextIndex === 0 ? null : props.rows[nextIndex]!.id,
+      }));
+      return;
+    }
+    if (props.hasMoreHistory && !props.loadingHistory) {
+      props.onLoadEarlierHistory();
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-5 pt-2 pb-2">
+      {showFeed && canLoadEarlier ? (
+        <div className="flex flex-col gap-1.5">
+          {hasHiddenLocalRows || props.hasMoreHistory ? (
+            <button
+              type="button"
+              disabled={!hasHiddenLocalRows && props.loadingHistory}
+              aria-label={gt("Load earlier turns")}
+              onClick={handleLoadEarlier}
+              className="flex w-full cursor-pointer items-center gap-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-60"
+            >
+              <span aria-hidden="true" className="h-px flex-1 bg-border/70" />
+              <span className="shrink-0">
+                {!hasHiddenLocalRows && props.loadingHistory
+                  ? gt("Loading earlier turns…")
+                  : gt("Load earlier turns")}
+              </span>
+              <span aria-hidden="true" className="h-px flex-1 bg-border/70" />
+            </button>
+          ) : null}
+          {!hasHiddenLocalRows && props.historyError !== null ? (
+            <p role="status" className="text-center text-xs text-muted-foreground">
+              {threadErrorText(props.historyError, messages)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {showFeed ? (
+        visibleRows.map((row) => {
+          const savedTask =
+            row.kind === "saved-task"
+              ? (props.savedTaskById.get(row.taskId as AssistantTask["id"]) ?? null)
+              : null;
+          const linkedTasks =
+            row.kind === "assistant"
+              ? (props.manualLinkedTasksByMessageId.get(row.id) ?? EMPTY_LINKED_TASKS)
+              : EMPTY_LINKED_TASKS;
+          const rowBusyTaskId =
+            row.kind === "saved-task" && savedTask && props.taskBusyId === savedTask.id
+              ? savedTask.id
+              : row.kind === "assistant" &&
+                  linkedTasks.some((linked) => linked.id === props.taskBusyId)
+                ? (props.taskBusyId as AssistantTask["id"])
+                : null;
+          const rowRespondingApprovalId =
+            row.kind === "task" &&
+            row.entry.childApproval &&
+            props.respondingApprovalId === row.entry.childApproval.approval.requestId
+              ? props.respondingApprovalId
+              : null;
+          return (
+            <AssistantFeedRowItem
+              key={row.id}
+              row={row}
+              environmentId={props.environmentId}
+              workspaceRoot={props.workspaceRoot}
+              activeThreadRef={props.activeThreadRef}
+              tasksAvailable={props.tasksAvailable}
+              ready={props.ready}
+              savedTask={savedTask}
+              linkedTasks={linkedTasks}
+              doneTaskIds={
+                row.kind === "assistant" && row.briefing !== null
+                  ? props.doneTaskIds
+                  : EMPTY_DONE_TASK_IDS
+              }
+              busyTaskId={rowBusyTaskId}
+              respondingApprovalId={rowRespondingApprovalId}
+              onOpenDetail={props.onOpenDetail}
+              onOpenSuggestion={props.onOpenSuggestion}
+              onOpenThread={props.onOpenThread}
+              onOpenMessageAddTask={props.onOpenMessageAddTask}
+              onStartSavedTask={props.onStartSavedTask}
+              onSetTaskDone={props.onSetTaskDone}
+              onRequestDeleteTask={props.onRequestDeleteTask}
+              onStopTask={props.onStopTask}
+              onRespondApproval={props.onRespondApproval}
+              onExpandImage={props.onExpandImage}
+            />
+          );
+        })
+      ) : (
+        <AssistantLiveBriefingCard
+          briefing={props.startBriefing}
+          doneTaskIds={props.doneTaskIds}
+          onOpenSuggestion={props.onOpenSuggestion}
+        />
+      )}
+      {showFeed ? (
+        <div className="flex h-6 shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {props.liveStatusLabel !== null ? (
+            <>
+              <Spinner size="xs" />
+              <span className="truncate">{props.liveStatusLabel}</span>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+function useStableAssistantFeedRows(
+  identity: string,
+  rawRows: ReadonlyArray<AssistantFeedRow>,
+): ReadonlyArray<AssistantFeedRow> {
+  const [state, setState] = useState<{
+    readonly identity: string;
+    readonly source: ReadonlyArray<AssistantFeedRow> | null;
+    readonly stable: StableAssistantFeedRowsState;
+  }>({ identity, source: null, stable: EMPTY_STABLE_ROWS });
+  if (state.identity === identity && state.source === rawRows) return state.stable.rows;
+  const stable = stabilizeAssistantFeedRows(
+    rawRows,
+    state.identity === identity ? state.stable : EMPTY_STABLE_ROWS,
+  );
+  setState({ identity, source: rawRows, stable });
+  return stable.rows;
+}
+
+const EMPTY_SAVED_TASKS: ReadonlyArray<AssistantTask> = [];
+
+export function AssistantPage() {
+  const gt = useGT();
   const navigate = useNavigate();
   const router = useRouter();
   const search = useSearch({ from: "/_chat/assistant" });
   const assistant = useWebPersistentAssistant();
   const scroll = useStickToBottom();
-  const { attachScroll, attachContent, stickToBottom, preserveScrollDuring } = scroll;
+  const {
+    attachScroll,
+    attachContent,
+    stickToBottom,
+    preserveScrollDuring,
+    capturePrependAnchor,
+    restorePrependAnchor,
+  } = scroll;
   const farFromBottom = useFarFromBottom(scroll);
   const [deletingTask, setDeletingTask] = useState<AssistantTask | null>(null);
   const [addTaskSource, setAddTaskSource] = useState<AssistantAddTaskSource | null>(null);
@@ -326,12 +832,16 @@ export function AssistantPage() {
   const detailOpenedHere = useRef(false);
 
   const ready = Boolean(assistant.environmentId && assistant.assistantModel);
-  const rows = buildAssistantFeedRows({
+  const activeThreadKey = assistant.activeThreadRef
+    ? scopedThreadKey(assistant.activeThreadRef)
+    : null;
+  const rawRows = buildAssistantFeedRows({
     items: assistant.visibleTurnItems,
     environmentId: assistant.environmentId,
     taskByChildKey: assistant.taskByChildKey,
     pending: assistant.pendingMessages,
   });
+  const rows = useStableAssistantFeedRows(activeThreadKey ?? "empty", rawRows);
   const savedTaskRowIdsInFeed = new Set(
     rows
       .filter(
@@ -348,7 +858,6 @@ export function AssistantPage() {
     !(lastConversationRow?.kind === "assistant" && lastConversationRow.streaming)
       ? liveActivityLabel(assistant.visibleTurnItems, gt)
       : null;
-  const showFeed = rows.length > 0 || liveStatusLabel !== null;
 
   const startBriefing: AssistantBriefing = assistant.briefing ?? {
     name: null,
@@ -397,49 +906,62 @@ export function AssistantPage() {
     ],
   };
 
-  const savedTasks = assistant.assistantTasks ?? [];
+  const savedTasks = assistant.assistantTasks ?? EMPTY_SAVED_TASKS;
   const savedTaskById = new Map(savedTasks.map((task) => [task.id, task] as const));
   const doneTaskIds = new Set(
     savedTasks.filter((task) => task.status === "done").map((task) => task.id),
   );
+  const manualLinkedTasksByMessageId = new Map<string, Array<AssistantTask>>();
+  for (const task of savedTasks) {
+    if (
+      !task.sourceMessageId ||
+      task.status === "dismissed" ||
+      savedTaskRowIdsInFeed.has(task.id)
+    ) {
+      continue;
+    }
+    const list = manualLinkedTasksByMessageId.get(task.sourceMessageId);
+    if (list) list.push(task);
+    else manualLinkedTasksByMessageId.set(task.sourceMessageId, [task]);
+  }
   const detail = resolveAssistantTaskDetail({
     search,
     tasks: savedTasks,
     briefings: [...assistantFeedBriefings(rows), { briefing: startBriefing, at: null }],
   });
 
-  const activeThreadKey = assistant.activeThreadRef
-    ? scopedThreadKey(assistant.activeThreadRef)
-    : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a newly opened conversation starts at its latest message
   useLayoutEffect(() => {
     if (activeThreadKey !== null) stickToBottom();
   }, [activeThreadKey, stickToBottom]);
 
-  const openThread = (ref: ScopedThreadRef) => {
+  const openThread = useStableCallback((ref: ScopedThreadRef) => {
     void navigate({
       to: "/$environmentId/$threadId",
       params: { environmentId: ref.environmentId, threadId: ref.threadId },
     });
-  };
+  });
   const openGeneralSettings = () => void navigate({ to: "/settings/general" });
   const toggleView = () => assistant.setView(assistant.view === "tasks" ? "chat" : "tasks");
   const openManualAddTask = () => {
     setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
   };
-  const openMessageAddTask = (messageId: string, text: string) => {
+  const openMessageAddTask = useStableCallback((messageId: string, text: string) => {
     setAddTaskSource((current) => ({
       kind: "message",
       messageId,
       text,
       nonce: (current?.nonce ?? 0) + 1,
     }));
-  };
+  });
 
-  const openDetail = (next: AssistantTaskSearch) => {
+  const openDetail = useStableCallback((next: AssistantTaskSearch) => {
     detailOpenedHere.current = true;
     void navigate({ to: "/assistant", search: next });
-  };
+  });
+  const openSuggestion = useStableCallback((suggestion: AssistantBriefingSuggestion) => {
+    openDetail(assistantSuggestionSearch(suggestion));
+  });
   const closeDetail = () => {
     if (detailOpenedHere.current) {
       detailOpenedHere.current = false;
@@ -458,6 +980,28 @@ export function AssistantPage() {
     showChat();
     void assistant.startTask(task);
   };
+  const startSavedTask = useStableCallback((task: AssistantTask) => {
+    startDetailTask(assistantTaskDetailFromTask(task));
+  });
+  const setTaskDone = useStableCallback((task: AssistantTask, done: boolean) => {
+    void assistant.setTaskDone(task, done);
+  });
+  const requestDeleteTask = useStableCallback((task: AssistantTask) => {
+    setDeletingTask(task);
+  });
+  const stopTask = useStableCallback((ref: ScopedThreadRef) => {
+    void assistant.stopTask(ref);
+  });
+  const respondApproval = useStableCallback(
+    (requestId: RuntimeRequestId, decision: ProviderApprovalDecision, ref: ScopedThreadRef) =>
+      assistant.respondToApproval(requestId, decision, ref),
+  );
+  const handleExpandImage = useStableCallback((preview: ExpandedImagePreview) => {
+    setExpandedImage(preview);
+  });
+  const handleLoadEarlierHistory = useStableCallback(() => {
+    void assistant.loadEarlierHistory();
+  });
   const openDetailChat = (_task: AssistantTaskDetailModel) => {
     showChat();
   };
@@ -527,236 +1071,36 @@ export function AssistantPage() {
         ? gt("Reply to revise or decline…")
         : gt("Message", { $context: "message input" });
 
-  const sendFromComposer = async (
-    text: string,
-    attachments: ReadonlyArray<UploadChatAttachment>,
-  ): Promise<boolean> => {
-    if (assistant.view === "tasks" && tasksAvailable) {
-      const created = await assistant.addTasksFromText(text);
-      if (created.length > 1) {
-        toastManager.add({
-          type: "success",
-          title: gt("Added {count} tasks", { count: created.length }),
-        });
+  const sendFromComposer = useStableCallback(
+    async (text: string, attachments: ReadonlyArray<UploadChatAttachment>): Promise<boolean> => {
+      if (assistant.view === "tasks" && tasksAvailable) {
+        const created = await assistant.addTasksFromText(text);
+        if (created.length > 1) {
+          toastManager.add({
+            type: "success",
+            title: gt("Added {count} tasks", { count: created.length }),
+          });
+        }
+        return created.length > 0;
       }
-      return created.length > 0;
-    }
-    assistant.setView("chat");
-    stickToBottom();
-    const threadId = await assistant.sendText(text, { clearDraft: true, reply: true, attachments });
-    return threadId !== null;
-  };
-  const sendSpoken = async (text: string): Promise<boolean> => {
+      assistant.setView("chat");
+      stickToBottom();
+      const threadId = await assistant.sendText(text, {
+        clearDraft: true,
+        reply: true,
+        attachments,
+      });
+      return threadId !== null;
+    },
+  );
+  const sendSpoken = useStableCallback(async (text: string): Promise<boolean> => {
     stickToBottom();
     return (await assistant.sendText(text, { clearDraft: true, reply: true })) !== null;
-  };
-
-  const renderRow = (row: AssistantFeedRow) => {
-    switch (row.kind) {
-      case "routine": {
-        const RoutineIcon = ROUTINE_ICONS[row.routine];
-        return (
-          <div key={row.id} className="flex justify-center py-1">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-3 py-1 text-xs font-medium text-muted-foreground">
-              <RoutineIcon className="size-3.5" />
-              <span>
-                {row.routine === "morning_brief"
-                  ? gt("Morning briefing")
-                  : row.routine === "periodic_checkin"
-                    ? gt("Periodic check-in")
-                    : gt("Scheduled check-in")}
-              </span>
-            </span>
-          </div>
-        );
-      }
-      case "task-start":
-        return (
-          <div key={row.id} className="flex justify-center py-1">
-            <button
-              type="button"
-              onClick={() => openDetail({ task: row.taskId })}
-              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-3 py-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            >
-              <PlayIcon aria-hidden className="size-3.5 shrink-0" />
-              <span className="truncate">{gt("Started · {title}", { title: row.title })}</span>
-            </button>
-          </div>
-        );
-      case "user":
-        return (
-          <div key={row.id} className="flex flex-col items-end gap-1.5">
-            {row.steer ? (
-              <span className="me-1 flex items-center gap-1 text-xs leading-none text-muted-foreground">
-                <Redo2Icon aria-hidden className="size-3" />
-                {gt("Steer", { $context: "noun, a message that steers the running turn" })}
-              </span>
-            ) : null}
-            {assistant.environmentId && row.attachments.length > 0 ? (
-              <AssistantUserAttachmentGrid
-                environmentId={assistant.environmentId}
-                attachments={row.attachments}
-                onExpandImage={setExpandedImage}
-              />
-            ) : null}
-            {row.text.length > 0 ? (
-              <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary")}>{row.text}</div>
-            ) : null}
-          </div>
-        );
-      case "pending":
-        return (
-          <div key={row.id} className="flex flex-col items-end gap-1.5">
-            {assistant.environmentId && row.attachments.length > 0 ? (
-              <AssistantUserAttachmentGrid
-                environmentId={assistant.environmentId}
-                attachments={row.attachments}
-                previewUrls={row.previewUrls}
-                onExpandImage={setExpandedImage}
-              />
-            ) : null}
-            {row.text.length > 0 ? (
-              <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary/55")}>{row.text}</div>
-            ) : null}
-            <span className="me-1 text-xs leading-none text-muted-foreground">
-              {row.status === "sending"
-                ? gt("Sending…")
-                : row.held
-                  ? gt("Queued · paused")
-                  : gt("Queued")}
-            </span>
-          </div>
-        );
-      case "assistant": {
-        const canAddTask =
-          tasksAvailable && !row.streaming && row.briefing === null && row.text.length > 0;
-        const manualLinkedTasks = savedTasks.filter(
-          (task) =>
-            task.sourceMessageId === row.id &&
-            task.status !== "dismissed" &&
-            !savedTaskRowIdsInFeed.has(task.id),
-        );
-        // Each message is its own card, so consecutive messages never read as one.
-        return (
-          <div key={row.id} className="flex min-w-0 flex-col gap-3">
-            {row.text ? (
-              <div className="group/msg relative min-w-0 rounded-3xl bg-message px-5 py-4 text-base leading-relaxed text-message-foreground sm:px-6 sm:text-sm">
-                {canAddTask ? (
-                  <div className="absolute top-2.5 right-2.5 z-10 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 has-data-[popup-open]:opacity-100">
-                    <Menu>
-                      <MenuTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={gt("Message actions")}
-                          />
-                        }
-                      >
-                        <EllipsisIcon />
-                      </MenuTrigger>
-                      <MenuPopup align="end">
-                        <MenuItem onClick={() => openMessageAddTask(row.id, row.text)}>
-                          <ListPlusIcon aria-hidden />
-                          <span>{gt("Add as task")}</span>
-                        </MenuItem>
-                      </MenuPopup>
-                    </Menu>
-                  </div>
-                ) : null}
-                <CompactMediaFallbackContext value={true}>
-                  <ChatMarkdown
-                    text={row.text}
-                    cwd={assistant.assistantProject?.workspaceRoot}
-                    threadRef={assistant.activeThreadRef ?? undefined}
-                    environmentId={assistant.environmentId ?? undefined}
-                    isStreaming={row.streaming}
-                  />
-                </CompactMediaFallbackContext>
-              </div>
-            ) : null}
-            {manualLinkedTasks.map((linked) => (
-              <AssistantDuetTaskRow
-                key={linked.id}
-                variant="card"
-                task={linked}
-                busy={assistant.taskBusyId === linked.id}
-                disabled={!ready}
-                onOpen={(task) => openDetail({ task: task.id })}
-                onStart={(task) => startDetailTask(assistantTaskDetailFromTask(task))}
-                onSetDone={(task, done) => void assistant.setTaskDone(task, done)}
-                onDelete={ready ? setDeletingTask : undefined}
-              />
-            ))}
-            {row.briefing ? (
-              <AssistantBriefingCard
-                briefing={row.briefing}
-                at={row.at === null ? now : new Date(row.at)}
-                doneTaskIds={doneTaskIds}
-                onOpenSuggestion={(suggestion) => openDetail(assistantSuggestionSearch(suggestion))}
-              />
-            ) : null}
-          </div>
-        );
-      }
-      case "saved-task": {
-        const live = savedTaskById.get(row.taskId as AssistantTask["id"]) ?? null;
-        if (live?.status === "dismissed" || (tasksAvailable && !live)) return null;
-        if (live) {
-          return (
-            <AssistantDuetTaskRow
-              key={row.id}
-              variant="card"
-              task={live}
-              busy={assistant.taskBusyId === live.id}
-              disabled={!ready}
-              onOpen={(task) => openDetail({ task: task.id })}
-              onStart={(task) => startDetailTask(assistantTaskDetailFromTask(task))}
-              onSetDone={(task, done) => void assistant.setTaskDone(task, done)}
-              onDelete={ready ? setDeletingTask : undefined}
-            />
-          );
-        }
-        return (
-          <button
-            key={row.id}
-            type="button"
-            onClick={() => openDetail({ task: row.taskId })}
-            className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border/70 bg-card px-4 py-2.5 text-left shadow-2xs transition-colors outline-none hover:border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          >
-            <CircleDashedIcon aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-              {row.title}
-            </span>
-            <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
-          </button>
-        );
-      }
-      case "task":
-        return (
-          <TaskCard
-            key={row.id}
-            entry={row.entry}
-            respondingApprovalId={assistant.respondingApprovalId}
-            onOpenThread={openThread}
-            onStopTask={(ref) => void assistant.stopTask(ref)}
-            onRespondApproval={(requestId, decision, ref) =>
-              assistant.respondToApproval(requestId, decision, ref)
-            }
-          />
-        );
-      case "html":
-        return assistant.environmentId ? (
-          <div key={row.id} className="overflow-hidden rounded-3xl border border-border/70 bg-card">
-            <HtmlRenderFrame
-              environmentId={assistant.environmentId}
-              htmlRender={row.render}
-              threadRef={assistant.activeThreadRef ?? undefined}
-            />
-          </div>
-        ) : null;
-    }
-  };
+  });
+  const handleVoiceStart = useStableCallback(() => assistant.setView("chat"));
+  const handleStopTurn = useStableCallback(() => {
+    void assistant.stopActiveTurn();
+  });
 
   const body = assistant.unreachableHost ? (
     <AssistantHostUnreachable
@@ -842,28 +1186,38 @@ export function AssistantPage() {
       >
         <div ref={attachContent} className="mx-auto w-full max-w-[45rem]">
           <AssistantHeaderSpacer />
-          <div className="flex flex-col gap-5 pt-2 pb-2">
-            {showFeed ? (
-              rows.map(renderRow)
-            ) : (
-              <AssistantBriefingCard
-                briefing={startBriefing}
-                at={now}
-                doneTaskIds={doneTaskIds}
-                onOpenSuggestion={(suggestion) => openDetail(assistantSuggestionSearch(suggestion))}
-              />
-            )}
-            {showFeed ? (
-              <div className="flex h-6 shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                {liveStatusLabel !== null ? (
-                  <>
-                    <Spinner size="xs" />
-                    <span className="truncate">{liveStatusLabel}</span>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+          <AssistantFeed
+            threadKey={activeThreadKey ?? "empty"}
+            rows={rows}
+            environmentId={assistant.environmentId}
+            workspaceRoot={assistant.assistantProject?.workspaceRoot}
+            activeThreadRef={assistant.activeThreadRef}
+            tasksAvailable={tasksAvailable}
+            ready={ready}
+            savedTaskById={savedTaskById}
+            manualLinkedTasksByMessageId={manualLinkedTasksByMessageId}
+            doneTaskIds={doneTaskIds}
+            taskBusyId={assistant.taskBusyId}
+            respondingApprovalId={assistant.respondingApprovalId}
+            liveStatusLabel={liveStatusLabel}
+            startBriefing={startBriefing}
+            hasMoreHistory={assistant.hasMoreHistory}
+            loadingHistory={assistant.loadingHistory}
+            historyError={assistant.historyError}
+            onLoadEarlierHistory={handleLoadEarlierHistory}
+            capturePrependAnchor={capturePrependAnchor}
+            restorePrependAnchor={restorePrependAnchor}
+            onOpenDetail={openDetail}
+            onOpenSuggestion={openSuggestion}
+            onOpenThread={openThread}
+            onOpenMessageAddTask={openMessageAddTask}
+            onStartSavedTask={startSavedTask}
+            onSetTaskDone={setTaskDone}
+            onRequestDeleteTask={requestDeleteTask}
+            onStopTask={stopTask}
+            onRespondApproval={respondApproval}
+            onExpandImage={handleExpandImage}
+          />
         </div>
       </div>
       {farFromBottom ? (
@@ -959,16 +1313,15 @@ export function AssistantPage() {
                 projectId={assistant.assistantProject?.id ?? null}
                 view={assistant.view}
                 preserveScrollDuring={preserveScrollDuring}
-                draftText={assistant.draftText}
-                onDraftChange={assistant.setDraftText}
+                draftKey={assistant.draftKey}
                 placeholder={composerPlaceholder}
                 busy={assistant.activeThreadBusy}
                 waitingOnUser={waitingOnUser}
                 rows={rows}
                 onSend={sendFromComposer}
                 onVoiceSend={sendSpoken}
-                onVoiceStart={() => assistant.setView("chat")}
-                onStop={() => void assistant.stopActiveTurn()}
+                onVoiceStart={handleVoiceStart}
+                onStop={handleStopTurn}
               />
             </div>
           </div>

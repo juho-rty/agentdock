@@ -17,7 +17,7 @@ import {
   Volume2Icon,
   XIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 
 import { TextFieldSpeechSetup, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { prepareImageForAttachment, readFileAsDataUrl } from "../../lib/imageCompression";
@@ -25,10 +25,19 @@ import { randomUUID } from "../../lib/utils";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "../chat/ComposerSpeechButton";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { setAssistantDraftText, useAssistantDraftText } from "./assistantDraftStore";
 import type { AssistantFeedRow, AssistantViewTab } from "./assistantPage.logic";
 import { useAssistantVoiceMode } from "./useAssistantVoiceMode";
 
 const IMAGE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif";
+
+function countNewlines(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
 
 interface ComposerImage {
   readonly id: string;
@@ -39,13 +48,12 @@ interface ComposerImage {
  * The Assistant's bottom pill: attachments, the message field, dictation, and one filled
  * button that sends, stops, or starts voice mode.
  */
-export function AssistantComposer(props: {
+export const AssistantComposer = memo(function AssistantComposer(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly view: AssistantViewTab;
   readonly preserveScrollDuring: (change: () => void) => void;
-  readonly draftText: string;
-  readonly onDraftChange: (text: string) => void;
+  readonly draftKey: string;
   readonly placeholder: string;
   readonly busy: boolean;
   readonly waitingOnUser: boolean;
@@ -64,24 +72,53 @@ export function AssistantComposer(props: {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [images, setImages] = useState<ReadonlyArray<ComposerImage>>([]);
-  const { draftText, preserveScrollDuring } = props;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the textarea to its value, including when a send clears it
+  const draftText = useAssistantDraftText(props.draftKey);
+  const onDraftChange = (text: string) => setAssistantDraftText(props.draftKey, text);
+  const { preserveScrollDuring } = props;
+  const previousDraftRef = useRef<{ key: string; text: string }>({
+    key: props.draftKey,
+    text: "",
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the textarea to its value, without forcing `height: auto` layout on single-line typing
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
+    const prev = previousDraftRef.current;
+    previousDraftRef.current = { key: props.draftKey, text: draftText };
     if (!textarea || textarea.value !== draftText) return;
+    if (draftText.length === 0) {
+      if (textarea.style.height !== "") {
+        preserveScrollDuring(() => {
+          textarea.style.height = "";
+        });
+      }
+      return;
+    }
+    const mayHaveShrunk =
+      prev.key !== props.draftKey ||
+      draftText.length < prev.text.length ||
+      countNewlines(draftText) < countNewlines(prev.text);
+    if (!mayHaveShrunk) {
+      const scrollHeight = textarea.scrollHeight;
+      if (scrollHeight > textarea.clientHeight && textarea.clientHeight < 160) {
+        preserveScrollDuring(() => {
+          textarea.style.height = `${Math.min(scrollHeight, 160)}px`;
+        });
+      }
+      return;
+    }
     preserveScrollDuring(() => {
       textarea.style.height = "auto";
       textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
     });
-  }, [draftText, preserveScrollDuring]);
+  }, [draftText, preserveScrollDuring, props.draftKey]);
 
   const speech = useTextFieldSpeech({
     environmentId: props.environmentId,
     projectId: props.projectId,
     ownerKey: JSON.stringify(["assistant-composer", props.environmentId]),
-    text: props.draftText,
+    text: draftText,
     textareaRef,
-    onTextChange: props.onDraftChange,
+    onTextChange: onDraftChange,
     offerSetup: true,
   });
   const voice = useAssistantVoiceMode({
@@ -271,10 +308,10 @@ export function AssistantComposer(props: {
             <textarea
               ref={textareaRef}
               rows={1}
-              value={props.draftText}
+              value={draftText}
               aria-label={gt("Message Assistant")}
               readOnly={speech.freezesEditor}
-              onChange={(event) => props.onDraftChange(event.target.value)}
+              onChange={(event) => onDraftChange(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -341,4 +378,4 @@ export function AssistantComposer(props: {
       </div>
     </form>
   );
-}
+});

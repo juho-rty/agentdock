@@ -491,6 +491,17 @@ function AssistantMainPane({
     return messageId;
   };
 
+  const handleSetTaskDoneFromFeed = (task: AssistantTask, done: boolean) =>
+    void state.setTaskDone(task, done);
+  const handleDeleteTaskFromFeed = (task: AssistantTask, deleteReminder: boolean) =>
+    void state.deleteTask(task, deleteReminder);
+  const handleStartTaskFromFeed = (task: AssistantTask) =>
+    void state.startTask(
+      assistantTaskDetail({ kind: "task", taskId: task.id, title: task.title }, state.todos),
+    );
+  const handleAddTaskFromMessage = (messageId: string, text: string) =>
+    onAddTaskFromMessage(messageId, text);
+
   const hasConversation =
     state.activeThreadId !== null &&
     (state.visibleTurnItems.length > 0 ||
@@ -637,17 +648,10 @@ function AssistantMainPane({
             onFarFromEndChange={setFarFromEnd}
             onOpenThread={state.openThread}
             onOpenTask={state.openTaskDetail}
-            onAddTaskFromMessage={onAddTaskFromMessage}
-            onSetTaskDone={(task, done) => void state.setTaskDone(task, done)}
-            onDeleteTask={(task, deleteReminder) => void state.deleteTask(task, deleteReminder)}
-            onStartTask={(task: AssistantTask) =>
-              void state.startTask(
-                assistantTaskDetail(
-                  { kind: "task", taskId: task.id, title: task.title },
-                  state.todos,
-                ),
-              )
-            }
+            onAddTaskFromMessage={handleAddTaskFromMessage}
+            onSetTaskDone={handleSetTaskDoneFromFeed}
+            onDeleteTask={handleDeleteTaskFromFeed}
+            onStartTask={handleStartTaskFromFeed}
             onRespondChildApproval={state.respondToChildApproval}
           />
         ) : state.isHydratingActiveThread ? (

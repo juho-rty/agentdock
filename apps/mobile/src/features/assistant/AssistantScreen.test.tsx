@@ -40,6 +40,7 @@ type TestDraft = {
 const ports = vi.hoisted(() => ({
   draft: { text: "", attachments: [] } as TestDraft,
   draftListeners: new Set<() => void>(),
+  markdownRenders: 0,
   envs: [
     {
       environmentId: "mac" as EnvironmentId,
@@ -272,7 +273,10 @@ vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollViewMarker: Box,
 }));
 vi.mock("../../native/SelectableMarkdownText", () => ({
-  SelectableMarkdownText: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
+  SelectableMarkdownText: ({ markdown }: { markdown: string }) => {
+    ports.markdownRenders += 1;
+    return <div>{markdown}</div>;
+  },
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({
   AppActivityIndicator: () => <span>LoadingIndicator</span>,
@@ -752,9 +756,11 @@ vi.mock("../../state/use-composer-drafts", () => ({
   assistantDraftKey: (id: string) => `assistant:${id}`,
   clearComposerDraft: () => {
     ports.draft = { text: "", attachments: [] };
+    ports.markdownRenders = 0;
   },
   clearComposerDraftContent: () => {
     ports.draft = { text: "", attachments: [] };
+    ports.markdownRenders = 0;
     for (const listener of ports.draftListeners) listener();
   },
   getComposerDraftSnapshot: () => ports.draft,
@@ -813,6 +819,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     ports.draft = { text: "", attachments: [] };
+    ports.markdownRenders = 0;
     ports.envs = [
       {
         environmentId: "mac" as EnvironmentId,
@@ -1639,5 +1646,45 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     );
     expect(mark).toBeTruthy();
     expect(mark?.getAttribute("data-size")).toBe("32");
+  });
+
+  it("does not subscribe the screen or re-render AssistantFeed when the composer draft changes", async () => {
+    ports.visibleTurnItems = [
+      {
+        visibility: "visible",
+        item: {
+          type: "user_message",
+          id: "item:u-perf-1",
+          messageId: "msg:u-perf-1",
+          text: "Summarize today's mail",
+          attachments: [],
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+      {
+        visibility: "visible",
+        item: {
+          type: "assistant_message",
+          id: "item:a-perf-1",
+          text: "Here are your updates.",
+          streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+    ];
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    expect(ports.markdownRenders).toBe(1);
+    expect(ports.draftListeners.size).toBe(0);
+
+    const { setComposerDraftText } = await import("../../state/use-composer-drafts");
+    for (const next of ["t", "ty", "typ", "typi", "typin", "typing a message"]) {
+      await act(async () => {
+        setComposerDraftText("assistant:1", next);
+      });
+    }
+
+    expect(ports.markdownRenders).toBe(1);
   });
 });

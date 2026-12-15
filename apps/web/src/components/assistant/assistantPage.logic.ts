@@ -28,6 +28,7 @@ import {
 } from "@t3tools/shared/assistantBriefing";
 import { routinePresetFromPrompt } from "@t3tools/shared/assistantRoutines";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { htmlRenderReferencesEqual } from "@t3tools/shared/htmlRender";
 import {
   htmlRenderFromToolItem,
   savedAssistantTaskFromToolItem,
@@ -336,6 +337,204 @@ export function buildAssistantFeedRows(input: {
     });
   }
   return visibleRows;
+}
+
+export const ASSISTANT_FEED_INITIAL_WINDOW = 40;
+export const ASSISTANT_FEED_WINDOW_STEP = 40;
+
+export interface StableAssistantFeedRowsState {
+  readonly rows: ReadonlyArray<AssistantFeedRow>;
+  readonly byId: ReadonlyMap<string, AssistantFeedRow>;
+}
+
+function sameChatAttachments(
+  left: ReadonlyArray<ChatAttachment>,
+  right: ReadonlyArray<ChatAttachment>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a !== b &&
+      (a.id !== b.id ||
+        a.type !== b.type ||
+        a.name !== b.name ||
+        a.mimeType !== b.mimeType ||
+        a.sizeBytes !== b.sizeBytes ||
+        ("source" in a ? a.source : undefined) !== ("source" in b ? b.source : undefined))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameStringRecord(
+  left: Readonly<Record<string, string>> | undefined,
+  right: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => left[key] === right[key]);
+}
+
+function sameBriefing(left: AssistantBriefing | null, right: AssistantBriefing | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (
+    left.name !== right.name ||
+    left.summary !== right.summary ||
+    left.suggestions.length !== right.suggestions.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < left.suggestions.length; i++) {
+    const a = left.suggestions[i]!;
+    const b = right.suggestions[i]!;
+    if (
+      a !== b &&
+      (a.kind !== b.kind ||
+        a.title !== b.title ||
+        a.detail !== b.detail ||
+        a.prompt !== b.prompt ||
+        a.taskId !== b.taskId)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameThreadRef(left: ScopedThreadRef | null, right: ScopedThreadRef | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.environmentId === right.environmentId && left.threadId === right.threadId;
+}
+
+function sameChildApproval(
+  left: ChildThreadApproval | null,
+  right: ChildThreadApproval | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.thread.environmentId === right.thread.environmentId &&
+    left.thread.threadId === right.thread.threadId &&
+    left.approval.requestId === right.approval.requestId &&
+    left.approval.requestKind === right.approval.requestKind &&
+    left.approval.detail === right.approval.detail &&
+    left.approval.responseCapability === right.approval.responseCapability
+  );
+}
+
+function sameSubagentSummary(
+  left: AssistantSubagentSummary,
+  right: AssistantSubagentSummary,
+): boolean {
+  if (left === right) return true;
+  return (
+    left.id === right.id &&
+    left.status === right.status &&
+    left.title === right.title &&
+    left.prompt === right.prompt &&
+    left.progress === right.progress &&
+    left.result === right.result &&
+    left.model === right.model &&
+    left.driver === right.driver &&
+    left.providerInstanceId === right.providerInstanceId &&
+    left.childThreadId === right.childThreadId &&
+    left.remoteChild?.environmentId === right.remoteChild?.environmentId &&
+    left.remoteChild?.threadId === right.remoteChild?.threadId &&
+    left.remoteChild?.label === right.remoteChild?.label &&
+    String(left.startedAt ?? "") === String(right.startedAt ?? "") &&
+    String(left.completedAt ?? "") === String(right.completedAt ?? "")
+  );
+}
+
+function assistantFeedRowsEqual(left: AssistantFeedRow, right: AssistantFeedRow): boolean {
+  if (left === right) return true;
+  if (left.kind !== right.kind || left.id !== right.id) return false;
+  switch (left.kind) {
+    case "routine":
+      return right.kind === "routine" && left.routine === right.routine;
+    case "task-start":
+      return (
+        right.kind === "task-start" && left.taskId === right.taskId && left.title === right.title
+      );
+    case "saved-task":
+      return (
+        right.kind === "saved-task" && left.taskId === right.taskId && left.title === right.title
+      );
+    case "user":
+      return (
+        right.kind === "user" &&
+        left.text === right.text &&
+        left.steer === right.steer &&
+        sameChatAttachments(left.attachments, right.attachments)
+      );
+    case "pending":
+      return (
+        right.kind === "pending" &&
+        left.text === right.text &&
+        left.status === right.status &&
+        left.held === right.held &&
+        sameChatAttachments(left.attachments, right.attachments) &&
+        sameStringRecord(left.previewUrls, right.previewUrls)
+      );
+    case "assistant":
+      return (
+        right.kind === "assistant" &&
+        left.text === right.text &&
+        left.at === right.at &&
+        left.streaming === right.streaming &&
+        sameBriefing(left.briefing, right.briefing)
+      );
+    case "task": {
+      if (right.kind !== "task") return false;
+      const a = left.entry;
+      const b = right.entry;
+      return (
+        a === b ||
+        (a.isActive === b.isActive &&
+          a.needsAttention === b.needsAttention &&
+          a.targetProjectName === b.targetProjectName &&
+          a.targetEnvironmentLabel === b.targetEnvironmentLabel &&
+          sameThreadRef(a.targetThreadRef, b.targetThreadRef) &&
+          sameChildApproval(a.childApproval, b.childApproval) &&
+          sameSubagentSummary(a.subagent, b.subagent))
+      );
+    }
+    case "html":
+      return right.kind === "html" && htmlRenderReferencesEqual(left.render, right.render);
+  }
+}
+
+/** Reuses unchanged row objects across renders so memoized feed rows bail out cleanly. */
+export function stabilizeAssistantFeedRows(
+  nextRows: ReadonlyArray<AssistantFeedRow>,
+  previous: StableAssistantFeedRowsState,
+): StableAssistantFeedRowsState {
+  const byId = new Map<string, AssistantFeedRow>();
+  const rows: AssistantFeedRow[] = new Array(nextRows.length);
+  for (let i = 0; i < nextRows.length; i++) {
+    const candidate = nextRows[i]!;
+    const prev = previous.byId.get(candidate.id);
+    const stable = prev && assistantFeedRowsEqual(prev, candidate) ? prev : candidate;
+    rows[i] = stable;
+    byId.set(stable.id, stable);
+  }
+  if (
+    rows.length === previous.rows.length &&
+    rows.every((row, index) => row === previous.rows[index])
+  ) {
+    return previous;
+  }
+  return { rows, byId };
 }
 
 export interface AssistantBriefingAt {

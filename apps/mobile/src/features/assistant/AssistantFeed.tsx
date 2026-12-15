@@ -27,6 +27,8 @@ import { useGT, useMessages } from "gt-react-native";
 import {
   type ComponentPropsWithRef,
   type RefObject,
+  memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -260,7 +262,7 @@ function UserBubble(props: {
  * The Assistant conversation. Uses KeyboardAwareLegendList with UI-thread contentInset syncing so
  * opening/closing the keyboard never resizes the list or causes scroll bounce.
  */
-export function AssistantFeed(props: {
+export const AssistantFeed = memo(function AssistantFeed(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly workspaceRoot: string | null;
@@ -393,40 +395,49 @@ export function AssistantFeed(props: {
   const frameWidth = Math.max(240, (viewportSize.width > 0 ? viewportSize.width : width) - 32);
   const markdownWidth = frameWidth - CARD_PADDING * 2;
 
-  const renderImage: MarkdownImageRenderer = (image) => {
-    const name = markdownImageFileName(image.href);
-    const source = classifyMarkdownImageSource(image.href, props.workspaceRoot);
-    if (source._tag === "Direct") {
+  const renderImage: MarkdownImageRenderer = useCallback(
+    (image) => {
+      const name = markdownImageFileName(image.href);
+      const source = classifyMarkdownImageSource(image.href, props.workspaceRoot);
+      if (source._tag === "Direct") {
+        return (
+          <ThreadMarkdownImageView
+            uri={normalizeNativeMarkdownUrl(source.uri)}
+            sourceKey={source.uri}
+            format={
+              /\.svg(?:[?#]|$)/i.test(source.uri) || source.uri.startsWith("data:image/svg+xml")
+                ? "svg"
+                : undefined
+            }
+            unavailable={false}
+            alt={image.alt}
+            compactUnavailableName={name}
+            onPressPreview={setPreview}
+          />
+        );
+      }
+      if (source._tag === "Blocked") {
+        return <ThreadMarkdownImageUnavailable alt={image.alt} compactUnavailableName={name} />;
+      }
       return (
-        <ThreadMarkdownImageView
-          uri={normalizeNativeMarkdownUrl(source.uri)}
-          sourceKey={source.uri}
-          format={
-            /\.svg(?:[?#]|$)/i.test(source.uri) || source.uri.startsWith("data:image/svg+xml")
-              ? "svg"
-              : undefined
-          }
-          unavailable={false}
+        <ThreadMarkdownImage
+          environmentId={props.environmentId}
+          resource={{ _tag: "media-file", threadId: props.threadId, path: source.path }}
           alt={image.alt}
+          srcFragment={markdownImageSourceFragment(image.href)}
           compactUnavailableName={name}
           onPressPreview={setPreview}
         />
       );
+    },
+    [props.environmentId, props.threadId, props.workspaceRoot],
+  );
+
+  const handleLinkPress = useCallback((href: string) => {
+    if (/^https?:\/\//i.test(href)) {
+      void tryOpenExternalUrl(href, "markdown-link");
     }
-    if (source._tag === "Blocked") {
-      return <ThreadMarkdownImageUnavailable alt={image.alt} compactUnavailableName={name} />;
-    }
-    return (
-      <ThreadMarkdownImage
-        environmentId={props.environmentId}
-        resource={{ _tag: "media-file", threadId: props.threadId, path: source.path }}
-        alt={image.alt}
-        srcFragment={markdownImageSourceFragment(image.href)}
-        compactUnavailableName={name}
-        onPressPreview={setPreview}
-      />
-    );
-  };
+  }, []);
 
   return (
     <View className="flex-1" onLayout={handleViewportLayout}>
@@ -602,11 +613,7 @@ export function AssistantFeed(props: {
                             tableHorizontalOverflow={CARD_PADDING}
                             renderImage={renderImage}
                             resolveImageSource={resolveImageSource}
-                            onLinkPress={(href) => {
-                              if (/^https?:\/\//i.test(href)) {
-                                void tryOpenExternalUrl(href, "markdown-link");
-                              }
-                            }}
+                            onLinkPress={handleLinkPress}
                           />
                         </MarkdownImageAvailableWidthContext>
                       </View>
@@ -750,4 +757,4 @@ export function AssistantFeed(props: {
       <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
     </View>
   );
-}
+});

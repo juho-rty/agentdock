@@ -60,6 +60,7 @@ import { useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { restoreAssistantDraftText, setAssistantDraftText } from "./assistantDraftStore";
 import { newMessageId, newThreadId } from "../../lib/utils";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import {
@@ -105,6 +106,10 @@ export interface AssistantSendOptions {
 }
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
+const EMPTY_ROUTINES: ReadonlyArray<ScheduledTask> = [];
+const EMPTY_ASSISTANT_THREADS: ReadonlyArray<never> = [];
+const EMPTY_QUEUED_RUNS: ReadonlyArray<never> = [];
+const EMPTY_TURN_ITEMS: ReadonlyArray<never> = [];
 const EMPTY_THREAD_ATOM = Atom.make(null).pipe(Atom.withLabel("web-assistant:empty-thread"));
 const EMPTY_REQUESTS_ATOM = Atom.make<PendingThreadRequests>(EMPTY_PENDING_REQUESTS).pipe(
   Atom.withLabel("web-assistant:empty-requests"),
@@ -181,7 +186,6 @@ export function useWebPersistentAssistant() {
   const preferredHostId = useClientSettings((settings) => settings.assistantHostEnvironmentId);
   // Tracks a newly bootstrapped single Assistant thread until its shell arrives from the server.
   const [bootstrappedThreadId, setBootstrappedThreadId] = useState<ThreadId | null>(null);
-  const [draftText, setDraftText] = useState("");
   const [sending, setSending] = useState(false);
   const [creatingTask, setCreatingTask] = useState(false);
   const [syncingReminders, setSyncingReminders] = useState(false);
@@ -247,6 +251,7 @@ export function useWebPersistentAssistant() {
   }
 
   const environmentId = selectedHost?.environmentId ?? null;
+  const draftKey = environmentId ?? "default";
   const serverConfig = environmentId ? (configs.get(environmentId) ?? null) : null;
   const hostProviders = environmentId ? providersByEnvironment.get(environmentId) : undefined;
   const assistantModel = selectAssistantClaudeModel(serverConfig, hostProviders);
@@ -266,12 +271,14 @@ export function useWebPersistentAssistant() {
     messages,
   );
   const routines: ReadonlyArray<ScheduledTask> = !assistantProject
-    ? []
-    : (scheduledQuery.data?.tasks ?? []).filter((task) => task.projectId === assistantProject.id);
+    ? EMPTY_ROUTINES
+    : (scheduledQuery.data?.tasks ?? EMPTY_ROUTINES).filter(
+        (task) => task.projectId === assistantProject.id,
+      );
 
   const assistantThreads =
     !environmentId || !assistantProject
-      ? []
+      ? EMPTY_ASSISTANT_THREADS
       : selectAssistantConversationThreads(
           allShells.filter(
             (shell) =>
@@ -291,7 +298,7 @@ export function useWebPersistentAssistant() {
     environmentId && activeThreadId ? scopeThreadRef(environmentId, activeThreadId) : null;
 
   // Subscribe to the live thread detail projection.
-  useEnvironmentThread(environmentId, activeThreadId);
+  const threadState = useEnvironmentThread(environmentId, activeThreadId);
 
   const threadDetail = useAtomValue(
     activeThreadRef ? environmentThreadDetails.threadAtom(activeThreadRef) : EMPTY_THREAD_ATOM,
@@ -311,15 +318,16 @@ export function useWebPersistentAssistant() {
   );
 
   const projection = threadDetail?.projection ?? null;
-  const visibleTurnItems = projection?.visibleTurnItems ?? [];
+  const visibleTurnItems = projection?.visibleTurnItems ?? EMPTY_TURN_ITEMS;
   const briefing = latestAssistantBriefing(visibleTurnItems);
-  const subagents = projection?.subagents ?? [];
-  const pendingApprovals = pendingRequests?.approvals ?? [];
-  const pendingUserInputs = pendingRequests?.userInputs ?? [];
+  const subagents = projection?.subagents ?? EMPTY_TURN_ITEMS;
+  const pendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
+  const pendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
   const knownMessageIds = new Set<string>(projection?.messages.map((message) => message.id));
+  const activeLocalSends = localSends.filter((send) => send.threadId === activeThreadId);
   const pendingMessages = assistantPendingMessages({
-    queuedRuns: queueWorkflow?.queuedRuns ?? [],
-    local: localSends.filter((send) => send.threadId === activeThreadId),
+    queuedRuns: queueWorkflow?.queuedRuns ?? EMPTY_QUEUED_RUNS,
+    local: activeLocalSends,
     knownMessageIds,
   });
 
@@ -338,8 +346,8 @@ export function useWebPersistentAssistant() {
   const envLabelById = new Map(environments.map((env) => [env.environmentId, env.label] as const));
 
   // Aggregate delegated tasks from the active Assistant thread plus any child shells across Assistant threads.
-  const tasks: ReadonlyArray<WebAssistantTaskEntry> = (() => {
-    if (!environmentId) return [];
+  const mutableTasks: WebAssistantTaskEntry[] = [];
+  if (environmentId) {
     const approvalByChildKey = new Map<string, ChildThreadApproval>();
     for (const entry of childApprovals) {
       approvalByChildKey.set(scopedThreadKey(entry.thread), entry);
@@ -350,7 +358,6 @@ export function useWebPersistentAssistant() {
       ),
     );
     const seen = new Set<string>();
-    const entries: WebAssistantTaskEntry[] = [];
 
     const pushSubagent = (subagent: AssistantSubagentSummary) => {
       const targetThreadRef: ScopedThreadRef | null = subagent.remoteChild
@@ -389,7 +396,7 @@ export function useWebPersistentAssistant() {
         (targetThreadRef && targetThreadRef.environmentId !== environmentId
           ? (envLabelById.get(targetThreadRef.environmentId) ?? null)
           : null);
-      entries.push({
+      mutableTasks.push({
         subagent: effectiveSubagent,
         childApproval,
         isActive,
@@ -463,12 +470,13 @@ export function useWebPersistentAssistant() {
       });
     }
 
-    return entries.sort((a, b) => {
+    mutableTasks.sort((a, b) => {
       if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
       if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
       return String(b.subagent.startedAt ?? "").localeCompare(String(a.subagent.startedAt ?? ""));
     });
-  })();
+  }
+  const tasks: ReadonlyArray<WebAssistantTaskEntry> = mutableTasks;
 
   const taskByChildKey = new Map<string, WebAssistantTaskEntry>();
   for (const entry of tasks) {
@@ -512,6 +520,9 @@ export function useWebPersistentAssistant() {
     reportFailure: false,
   });
   const interruptTurnCmd = useAtomCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
+  const loadEarlierHistoryCmd = useAtomCommand(threadEnvironment.loadEarlierHistory, {
     reportFailure: false,
   });
   const upsertScheduledTask = useAtomCommand(serverEnvironment.upsertScheduledTask, {
@@ -648,10 +659,10 @@ export function useWebPersistentAssistant() {
     if (!text && attachments.length === 0) return null;
 
     setError(null);
-    if (options.clearDraft) setDraftText("");
+    if (options.clearDraft) setAssistantDraftText(draftKey, "");
     const restoreDraft = () => {
       if (!options.clearDraft || !text) return;
-      setDraftText((current) => (current.trim() ? `${text}\n\n${current}` : text));
+      restoreAssistantDraftText(draftKey, text);
     };
 
     // Conversational revision when an approval card is pending (Claude Duet pattern).
@@ -884,7 +895,7 @@ export function useWebPersistentAssistant() {
     const drafts = parseAssistantTaskInputsFromText(text);
     if (drafts.length === 0) return [];
     setError(null);
-    setDraftText("");
+    setAssistantDraftText(draftKey, "");
     const titleMap = await suggestTaskTitles(drafts);
     const created: Array<AssistantTask> = [];
     for (const draft of drafts) {
@@ -904,7 +915,7 @@ export function useWebPersistentAssistant() {
         .slice(created.length)
         .map((draft) => (drafts.length > 1 ? `- ${draft.title}` : text))
         .join("\n");
-      setDraftText((current) => (current.trim() ? `${remaining}\n\n${current}` : remaining));
+      restoreAssistantDraftText(draftKey, remaining);
     }
     return created;
   }
@@ -960,6 +971,16 @@ export function useWebPersistentAssistant() {
       input: { threadId: activeThreadRef.threadId, requestId },
     });
     setRespondingUserInputId(null);
+  }
+
+  async function loadEarlierHistory(): Promise<void> {
+    if (!activeThreadRef || threadState.history.loading || !threadState.history.hasMoreHistory) {
+      return;
+    }
+    await loadEarlierHistoryCmd({
+      environmentId: activeThreadRef.environmentId,
+      input: { threadId: activeThreadRef.threadId },
+    });
   }
 
   async function stopActiveTurn() {
@@ -1113,8 +1134,11 @@ export function useWebPersistentAssistant() {
     addStepToCalendar,
     deleteTask,
     addTasksFromText,
-    draftText,
-    setDraftText,
+    draftKey,
+    hasMoreHistory: threadState.history.hasMoreHistory,
+    loadingHistory: threadState.history.loading,
+    historyError: threadState.history.error,
+    loadEarlierHistory,
     error,
     clearError: () => setError(null),
     respondingApprovalId,

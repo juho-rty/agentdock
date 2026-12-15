@@ -24,6 +24,7 @@ import {
   buildAssistantFeedRows,
   groupAssistantTodos,
   resolveAssistantTaskDetail,
+  stabilizeAssistantFeedRows,
   validateAssistantSearch,
 } from "./assistantPage.logic";
 
@@ -463,6 +464,29 @@ describe("assistantSpeechChunks", () => {
     expect(assistantSpeechChunks("안녕하세요. 점심은 12시예요")).toEqual([
       "안녕하세요. 점심은 12시예요",
     ]);
+  });
+});
+
+describe("stabilizeAssistantFeedRows", () => {
+  it("preserves unchanged row references when streaming appends or updates only the tail row", () => {
+    const initial = stabilizeAssistantFeedRows(
+      feed([user("u1", 0, "Hi"), reply("a1", 1, "Hello"), reply("a2", 2, "Streaming", true)]),
+      { rows: [], byId: new Map() },
+    );
+
+    const sameAgain = stabilizeAssistantFeedRows(
+      feed([user("u1", 0, "Hi"), reply("a1", 1, "Hello"), reply("a2", 2, "Streaming", true)]),
+      initial,
+    );
+    expect(sameAgain).toBe(initial);
+
+    const streamed = stabilizeAssistantFeedRows(
+      feed([user("u1", 0, "Hi"), reply("a1", 1, "Hello"), reply("a2", 2, "Streaming more", true)]),
+      initial,
+    );
+    expect(streamed.rows[0]).toBe(initial.rows[0]);
+    expect(streamed.rows[1]).toBe(initial.rows[1]);
+    expect(streamed.rows[2]).not.toBe(initial.rows[2]);
   });
 });
 

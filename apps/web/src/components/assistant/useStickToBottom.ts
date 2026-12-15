@@ -2,6 +2,12 @@ import { useState, useSyncExternalStore } from "react";
 
 import { observeResize } from "../../lib/observeResize";
 
+/** Snapshot before prepending older history rows so visible scroll position stays pinned. */
+export interface StickToBottomPrependAnchor {
+  readonly scrollHeight: number;
+  readonly scrollTop: number;
+}
+
 /** How close to the end counts as "at the bottom" again after the reader scrolls back down. */
 const RESTICK_DISTANCE_PX = 24;
 
@@ -98,6 +104,23 @@ function createStickToBottom() {
       if (scrollNode && top !== undefined && scrollNode.scrollTop !== top) {
         scrollNode.scrollTop = top;
       }
+    },
+    capturePrependAnchor: (): StickToBottomPrependAnchor | null => {
+      if (!scrollNode) return null;
+      stuck = false;
+      return {
+        scrollHeight: scrollNode.scrollHeight,
+        scrollTop: scrollNode.scrollTop,
+      };
+    },
+    restorePrependAnchor: (anchor: StickToBottomPrependAnchor) => {
+      if (!scrollNode) return;
+      const delta = scrollNode.scrollHeight - anchor.scrollHeight;
+      if (delta !== 0) {
+        scrollNode.scrollTop = anchor.scrollTop + delta;
+        lastScrollTop = scrollNode.scrollTop;
+      }
+      updateFar();
     },
   };
 }

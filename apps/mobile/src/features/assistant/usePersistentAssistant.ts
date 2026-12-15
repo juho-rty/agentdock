@@ -94,7 +94,6 @@ import {
   getComposerDraftSnapshot,
   removeComposerDraftAttachment,
   setComposerDraftText,
-  useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useConnectionsReady, useWorkspaceEnvironments } from "../../state/workspace";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -123,6 +122,8 @@ const EMPTY_QUEUED: ReadonlyArray<QueuedThreadMessage> = [];
 const EMPTY_SEQUENCE_ATOM = Atom.make(0).pipe(Atom.withLabel("assistant:empty-sequence"));
 const EMPTY_TASKS: ReadonlyArray<AssistantTask> = [];
 const EMPTY_MODEL_PICKS: ReadonlyArray<AssistantModelPickRequest> = [];
+const EMPTY_VISIBLE_TURN_ITEMS: ReadonlyArray<never> = [];
+const EMPTY_SUBAGENTS: ReadonlyArray<never> = [];
 
 const preferredHostEnv = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT;
 
@@ -177,7 +178,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const [returnView, setReturnView] = useState<"chat" | "tasks">("chat");
   const [taskTarget, setTaskTarget] = useState<AssistantTaskTarget | null>(null);
   const [draftKey] = useState(() => assistantDraftKey(uuidv4()));
-  const draft = useComposerDraft(draftKey);
   // Tracks a newly bootstrapped single Assistant thread until its shell arrives from the server.
   const [bootstrappedThreadId, setBootstrappedThreadId] = useState<ThreadId | null>(null);
   const [creatingTask, setCreatingTask] = useState(false);
@@ -445,9 +445,9 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     activeQueuedMessages.length === 0 &&
     threadState?.status !== "deleted" &&
     (threadState ? Option.isNone(threadState.error) : true);
-  const visibleTurnItems = projection?.visibleTurnItems ?? [];
-  const briefing = latestAssistantBriefing(visibleTurnItems);
-  const subagents = projection?.subagents ?? [];
+  const visibleTurnItems = projection?.visibleTurnItems ?? EMPTY_VISIBLE_TURN_ITEMS;
+  const briefing = useMemo(() => latestAssistantBriefing(visibleTurnItems), [visibleTurnItems]);
+  const subagents = projection?.subagents ?? EMPTY_SUBAGENTS;
   const pendingApprovals = pendingRequests?.approvals ?? [];
   const pendingUserInputs = pendingRequests?.userInputs ?? [];
 
@@ -1330,7 +1330,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     respondingApprovalId,
     respondingUserInputId,
     draftKey,
-    draftText: draft.text,
     setText: (value: string) => setComposerDraftText(draftKey, value),
     editorRef,
     blurComposer,
