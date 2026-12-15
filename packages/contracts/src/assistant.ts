@@ -165,3 +165,12 @@ export class AssistantReplyError extends Schema.TaggedError<AssistantReplyError>
   "AssistantReplyError",
   { reason: Schema.Literals(["unavailable", "failed", "attachment", "mail"]) },
 ) {}
+
+/** User-edited outgoing email fields submitted when approving an email request. */
+export const AssistantEmailApprovalEdit = Schema.Struct({
+  to: Schema.String.check(Schema.isMaxLength(2000)),
+  cc: Schema.String.check(Schema.isMaxLength(2000)),
+  subject: Schema.String.check(Schema.isMaxLength(500)),
+  body: Schema.String.check(Schema.isMaxLength(40000)),
+});
+export type AssistantEmailApprovalEdit = typeof AssistantEmailApprovalEdit.Type;

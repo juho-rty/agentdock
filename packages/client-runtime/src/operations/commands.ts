@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
+  type AssistantEmailApprovalEdit,
   type ThreadLinkedPullRequest,
   CommandId,
   CheckpointId,
@@ -213,6 +214,7 @@ export interface RespondToThreadApprovalInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly decision: ProviderApprovalDecision;
   readonly feedback?: string;
+  readonly editedEmail?: AssistantEmailApprovalEdit;
 }
 
 export interface RespondToThreadUserInputInput extends ThreadCommandInput {
@@ -1001,6 +1003,7 @@ export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToT
       requestId: input.requestId,
       decision: input.decision,
       ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+      ...(input.editedEmail === undefined ? {} : { editedEmail: input.editedEmail }),
     });
   },
 );

@@ -815,6 +815,7 @@ export function AssistantPage() {
       }}
       onSetTodoDone={(task, done) => void assistant.setTaskDone(task, done)}
       onDeleteTodo={setDeletingTask}
+      pendingApprovals={assistant.pendingApprovals}
       tasks={assistant.tasks}
       routines={assistant.routines}
       routineBusyId={assistant.routineBusyId}
@@ -822,6 +823,9 @@ export function AssistantPage() {
       canManageRoutines={ready}
       onOpenThread={openThread}
       onStopTask={(ref) => void assistant.stopTask(ref)}
+      onRespondAssistantApproval={(requestId, decision, options) =>
+        assistant.respondToApproval(requestId, decision, undefined, options)
+      }
       onRespondApproval={(requestId, decision, ref) =>
         assistant.respondToApproval(requestId, decision, ref)
       }
@@ -914,8 +918,8 @@ export function AssistantPage() {
                       key={approval.requestId}
                       approval={approval}
                       respondingApprovalId={assistant.respondingApprovalId}
-                      onRespond={(requestId, decision) =>
-                        assistant.respondToApproval(requestId, decision)
+                      onRespond={(requestId, decision, options) =>
+                        assistant.respondToApproval(requestId, decision, undefined, options)
                       }
                     />
                   ))

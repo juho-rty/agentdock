@@ -401,6 +401,163 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "guards and forwards editedEmail on supported live email approvals and updates the approval prompt",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:edited-email");
+      const sessionId = ProviderSessionId.make("session:edited-email");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-edited-email"),
+        threadId,
+        projectId: ProjectId.make("project:edited-email"),
+        title: "Assistant",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("session:edited-email"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      for (const [name, supportsEditedEmail] of [
+        ["email", true],
+        ["plain", false],
+      ] as const) {
+        const requestId = RuntimeRequestId.make(name);
+        const nodeId = NodeId.make(`node:${name}`);
+        yield* projections.apply({
+          id: EventId.make(`request:${name}`),
+          type: "runtime-request.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "mcp-elicitation",
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: sessionId,
+              ...(supportsEditedEmail ? { supportsEditedEmail: true } : {}),
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        });
+        yield* projections.apply({
+          id: EventId.make(`item:${name}`),
+          type: "turn-item.updated",
+          threadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`turn-item:${name}`),
+            threadId,
+            runId: null,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: name === "email" ? 1 : 2,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            type: "approval_request",
+            requestId,
+            requestKind: "mcp-elicitation",
+            appName: "Send email",
+            prompt: "To: alice@example.com\nSubject: Draft\n\nHello",
+          },
+        });
+      }
+
+      const editedEmail = {
+        to: "alice@example.com, bob@example.com",
+        cc: "carol@example.com",
+        subject: "Revised Draft",
+        body: "Hello Bob and Alice!",
+      };
+      for (const [index, invalid] of [
+        { requestId: RuntimeRequestId.make("plain"), decision: "accept" as const, editedEmail },
+        { requestId: RuntimeRequestId.make("email"), decision: "decline" as const, editedEmail },
+      ].entries()) {
+        const rejectedId = CommandId.make(`invalid-edited-email:${index}`);
+        const rejected = yield* orchestrator
+          .dispatch({
+            type: "runtime-request.respond",
+            commandId: rejectedId,
+            threadId,
+            ...invalid,
+          })
+          .pipe(Effect.result);
+        assert.isTrue(Result.isFailure(rejected));
+        assert.deepEqual(yield* outbox.listByCommandId(rejectedId), []);
+      }
+
+      const commandId = CommandId.make("respond:edited-email");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId,
+        threadId,
+        requestId: RuntimeRequestId.make("email"),
+        decision: "accept",
+        editedEmail,
+      });
+
+      const projection = yield* projections.getThreadProjection(threadId);
+      const resolvedRequest = projection.runtimeRequests.find((request) => request.id === "email");
+      assert.deepEqual(resolvedRequest?.editedEmail, editedEmail);
+      const resolvedItem = projection.turnItems.find(
+        (item) => item.type === "approval_request" && item.requestId === "email",
+      );
+      assert.equal(
+        resolvedItem?.type === "approval_request" ? resolvedItem.prompt : undefined,
+        "To: alice@example.com, bob@example.com\nCc: carol@example.com\nSubject: Revised Draft\n\nHello Bob and Alice!",
+      );
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(commandId)).map((effect) => effect.request),
+        [
+          {
+            type: "runtime-request.respond",
+            providerSessionId: sessionId,
+            requestId: RuntimeRequestId.make("email"),
+            decision: "accept",
+            editedEmail,
+          },
+        ],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("marks a never-visited thread's first completion unread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

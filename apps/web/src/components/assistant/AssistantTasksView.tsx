@@ -58,6 +58,11 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
+import {
+  WebAssistantApprovalCard,
+  type WebAssistantApprovalRespond,
+} from "./AssistantRequestCards";
+import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Spinner } from "../ui/spinner";
@@ -729,6 +734,7 @@ export function TasksAndRoutinesView(props: {
   readonly onStartTodo: (task: AssistantTask) => void;
   readonly onSetTodoDone: (task: AssistantTask, done: boolean) => void;
   readonly onDeleteTodo: (task: AssistantTask) => void;
+  readonly pendingApprovals: ReadonlyArray<PendingThreadRequests["approvals"][number]>;
   readonly tasks: ReadonlyArray<WebAssistantTaskEntry>;
   readonly routines: ReadonlyArray<ScheduledTask>;
   readonly routineBusyId: string | null;
@@ -736,6 +742,7 @@ export function TasksAndRoutinesView(props: {
   readonly canManageRoutines: boolean;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onStopTask: (ref: ScopedThreadRef) => void;
+  readonly onRespondAssistantApproval: WebAssistantApprovalRespond;
   readonly onRespondApproval: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -783,12 +790,20 @@ export function TasksAndRoutinesView(props: {
             onDelete={props.onDeleteTodo}
           />
         ) : null}
-        {attention.length > 0 ? (
+        {props.pendingApprovals.length > 0 || attention.length > 0 ? (
           <section className="space-y-2.5">
             <h2 className="text-xs font-semibold tracking-wide text-warning uppercase">
               <T>Needs your attention</T>
             </h2>
             <div className="space-y-2.5">
+              {props.pendingApprovals.map((approval) => (
+                <WebAssistantApprovalCard
+                  key={approval.requestId}
+                  approval={approval}
+                  respondingApprovalId={props.respondingApprovalId}
+                  onRespond={props.onRespondAssistantApproval}
+                />
+              ))}
               {attention.map((entry) => (
                 <TaskCard
                   key={entry.subagent.id}

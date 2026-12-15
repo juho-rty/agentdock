@@ -18,6 +18,7 @@ import {
   ChatAttachmentId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   ProviderDriverKind,
+  type AssistantEmailApprovalEdit,
   type AssistantModelPickAnswerInput,
   type AssistantModelPickId,
   type AssistantModelPickRequest,
@@ -912,6 +913,7 @@ export function useWebPersistentAssistant() {
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
     targetRef?: ScopedThreadRef,
+    options?: { readonly editedEmail?: AssistantEmailApprovalEdit },
   ) {
     const ref = targetRef ?? activeThreadRef;
     if (!ref) return;
@@ -919,7 +921,12 @@ export function useWebPersistentAssistant() {
     setRespondingApprovalId(requestId);
     const result = await respondToApprovalCmd({
       environmentId: ref.environmentId,
-      input: { threadId: ref.threadId, requestId, decision },
+      input: {
+        threadId: ref.threadId,
+        requestId,
+        decision,
+        ...(options?.editedEmail === undefined ? {} : { editedEmail: options.editedEmail }),
+      },
     });
     setRespondingApprovalId(null);
     if (result._tag !== "Success") {

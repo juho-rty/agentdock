@@ -458,7 +458,7 @@ function AssistantMainPane({
     const keyboardLift = Math.max(0, -keyboardTranslation.value - bottomInset);
     const available = paneHeight - keyboardLift - bottomInset - ESTIMATED_COMPOSER_PILL_HEIGHT - 48;
     return {
-      maxHeight: Math.max(120, Math.min(420, available)),
+      maxHeight: Math.max(180, Math.min(460, available)),
     };
   });
 

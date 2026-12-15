@@ -33,7 +33,7 @@ import type { PendingApproval } from "../../lib/threadActivity";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { HIDDEN_HEADER_SCROLL_EDGE_EFFECTS } from "../../native/scrollEdgeEffects";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { AssistantApprovalCard } from "./AssistantApprovalCard";
+import { AssistantApprovalCard, type AssistantApprovalRespond } from "./AssistantApprovalCard";
 import { AssistantGmailMark } from "./AssistantArt";
 import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
 import { confirmDeleteAssistantTask } from "./AssistantTaskDetailView";
@@ -64,10 +64,7 @@ export function AssistantTasksView(props: {
   readonly onDeleteTodo: (task: AssistantTask, deleteReminder: boolean) => void;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
-  readonly onRespondApproval: (
-    requestId: RuntimeRequestId,
-    decision: ProviderApprovalDecision,
-  ) => Promise<unknown>;
+  readonly onRespondApproval: AssistantApprovalRespond;
   readonly tasks: ReadonlyArray<AssistantTaskEntry>;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onRespondChildApproval: (

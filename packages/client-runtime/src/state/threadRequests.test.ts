@@ -101,12 +101,15 @@ describe("declining approvals before sending", () => {
             type: "live",
             providerSessionId: ProviderSessionId.make("claude-session"),
             supportsFeedback: true,
+            supportsEditedEmail: true,
           },
         },
         { ...projection.runtimeRequests[0]!, id: second.requestId, kind: "command" },
       ],
       turnItems: [],
     });
+    expect(pending.approvals[0]?.supportsEditedEmail).toBe(true);
+    expect(pending.approvals[1]?.supportsEditedEmail).toBeUndefined();
     expect(await sendApprovalFeedback(pending.approvals[0]!, "  Safer please.  ", respond)).toBe(
       true,
     );

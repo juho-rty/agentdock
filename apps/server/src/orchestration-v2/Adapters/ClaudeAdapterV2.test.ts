@@ -5742,6 +5742,91 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
     );
 
+    it.effect("applies editedEmail fields to outgoing Assistant Gmail tool approvals", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          assistantMode: true,
+        });
+        const input = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-assistant-email-edit"),
+          text: "Send a status email.",
+          attachments: [],
+          runtimePolicy,
+        });
+        yield* harness.runtime.startTurn({
+          ...input,
+          appThread: { ...input.appThread, runtimeMode: "full-access", interactionMode: "default" },
+        });
+        const canUseTool = harness.getOpenedOptions()?.canUseTool;
+        assert.isDefined(canUseTool);
+
+        const decisionFiber = yield* Effect.promise(() =>
+          canUseTool!(
+            "mcp__claude_ai_Gmail__send_message",
+            {
+              to: ["alice@example.com"],
+              subject: "Status",
+              body: "Draft body",
+              replyThreadId: "gmail-thread-42",
+            },
+            {
+              signal: new AbortController().signal,
+              toolUseID: "tool-email-send",
+              requestId: "request-email-send",
+            },
+          ),
+        ).pipe(Effect.forkScoped);
+
+        const requestEvent = yield* Queue.take(harness.runtimeRequestReceipts);
+        const request = requestEvent.runtimeRequest;
+        assert.equal(request.responseCapability.type, "live");
+        assert.isTrue(
+          request.responseCapability.type === "live" &&
+            request.responseCapability.supportsEditedEmail,
+        );
+
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: request.id,
+          decision: "accept",
+          editedEmail: {
+            to: "alice@example.com, bob@example.com",
+            cc: "lead@example.com",
+            subject: "Updated Status",
+            body: "Updated body from UI",
+          },
+        });
+
+        const result = yield* Fiber.join(decisionFiber);
+        assert.equal(result?.behavior, "allow");
+        if (result?.behavior === "allow") {
+          assert.deepEqual(result.updatedInput, {
+            to: ["alice@example.com", "bob@example.com"],
+            cc: ["lead@example.com"],
+            subject: "Updated Status",
+            body: "Updated body from UI",
+            replyThreadId: "gmail-thread-42",
+          });
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
     it.effect("still captures ExitPlanMode when Plan approvals are never allowed", () =>
       Effect.gen(function* () {
         const turn = yield* openPlanTurn("full-access", "never");

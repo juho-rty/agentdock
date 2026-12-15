@@ -110,12 +110,66 @@ export function formatRoutineScheduleSummary(schedule: ScheduledTaskSchedule): s
   }
 }
 
-export interface ParsedAssistantEmailApproval {
-  readonly kind: "send" | "reply" | "forward";
+export interface AssistantEmailApprovalFields {
   readonly to: string;
   readonly cc: string;
   readonly subject: string;
   readonly body: string;
+}
+
+export interface ParsedAssistantEmailApproval extends AssistantEmailApprovalFields {
+  readonly kind: "send" | "reply" | "forward";
+}
+
+/**
+ * Formats outgoing email fields into the structured approval prompt used by
+ * `formatAssistantApprovalDetail` and persisted approval history.
+ */
+export function formatAssistantEmailApprovalPrompt(fields: AssistantEmailApprovalFields): string {
+  const to = fields.to.trim();
+  const cc = fields.cc.trim();
+  const subject = fields.subject.trim();
+  const body = fields.body.trim();
+  const lines = [
+    to ? `To: ${to}` : null,
+    cc ? `Cc: ${cc}` : null,
+    subject ? `Subject: ${subject}` : null,
+    body ? (to || cc || subject ? `\n${body}` : body) : null,
+  ].filter((line): line is string => line !== null);
+  return lines.join("\n");
+}
+
+/** Returns true when the user modified any field of an email approval draft. */
+export function hasAssistantEmailApprovalEdits(
+  original: ParsedAssistantEmailApproval,
+  draft: AssistantEmailApprovalFields,
+): boolean {
+  return (
+    draft.to.trim() !== original.to.trim() ||
+    draft.cc.trim() !== original.cc.trim() ||
+    draft.subject.trim() !== original.subject.trim() ||
+    draft.body.trim() !== original.body.trim()
+  );
+}
+
+/** Validates whether an email approval draft has enough fields to send. */
+export function canSendAssistantEmailApproval(
+  original: ParsedAssistantEmailApproval,
+  draft: AssistantEmailApprovalFields,
+): boolean {
+  const requiresRecipient =
+    original.to.trim().length > 0 ||
+    original.cc.trim().length > 0 ||
+    original.kind === "send" ||
+    original.kind === "forward";
+  if (requiresRecipient && draft.to.trim().length === 0 && draft.cc.trim().length === 0) {
+    return false;
+  }
+  const requiresBody = original.body.trim().length > 0 || original.kind !== "forward";
+  if (requiresBody && draft.body.trim().length === 0) {
+    return false;
+  }
+  return true;
 }
 
 /**

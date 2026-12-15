@@ -24,6 +24,7 @@ import {
   type ProjectId,
   ProviderDriverKind,
   ThreadId,
+  type AssistantEmailApprovalEdit,
   type AssistantModelPickAnswerInput,
   type AssistantModelPickId,
   type AssistantModelPickRequest,
@@ -1058,12 +1059,18 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   async function respondToApproval(
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
+    options?: { readonly editedEmail?: AssistantEmailApprovalEdit },
   ) {
     if (!activeThreadRef) return;
     setRespondingApprovalId(requestId);
     const result = await respondToApprovalCmd({
       environmentId: activeThreadRef.environmentId,
-      input: { threadId: activeThreadRef.threadId, requestId, decision },
+      input: {
+        threadId: activeThreadRef.threadId,
+        requestId,
+        decision,
+        ...(options?.editedEmail === undefined ? {} : { editedEmail: options.editedEmail }),
+      },
     }).finally(() =>
       setRespondingApprovalId((current) => (current === requestId ? null : current)),
     );
@@ -1075,10 +1082,16 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     ref: ScopedThreadRef,
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
+    options?: { readonly editedEmail?: AssistantEmailApprovalEdit },
   ) {
     const result = await respondToApprovalCmd({
       environmentId: ref.environmentId,
-      input: { threadId: ref.threadId, requestId, decision },
+      input: {
+        threadId: ref.threadId,
+        requestId,
+        decision,
+        ...(options?.editedEmail === undefined ? {} : { editedEmail: options.editedEmail }),
+      },
     });
     if (result._tag !== "Success") setError(gt("Could not submit your decision. Try again."));
     return result;

@@ -62,6 +62,7 @@ export interface ThreadPendingApproval {
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
+  readonly supportsEditedEmail?: boolean;
 }
 
 export const FULL_ACCESS_OVERRIDE_QUESTION = msg("Why am I being asked this?");
@@ -295,6 +296,10 @@ export function derivePendingThreadRequests(
       responseCapability: responseCapability === "live" ? "live" : "not_resumable",
       ...(request.responseCapability.type === "live" && request.responseCapability.supportsFeedback
         ? { supportsFeedback: true }
+        : {}),
+      ...(request.responseCapability.type === "live" &&
+      request.responseCapability.supportsEditedEmail
+        ? { supportsEditedEmail: true }
         : {}),
     });
   }

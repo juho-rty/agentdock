@@ -1,5 +1,6 @@
 import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
+  AssistantEmailApprovalEdit,
   ChatAttachment,
   CheckpointId,
   MessageId,
@@ -609,6 +610,7 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly requestId: RuntimeRequestId;
   readonly decision?: ProviderApprovalDecision;
   readonly feedback?: string;
+  readonly editedEmail?: AssistantEmailApprovalEdit;
   readonly answers?: ProviderUserInputAnswers;
 }
 

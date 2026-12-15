@@ -4,7 +4,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   ASSISTANT_ROUTINE_PRESETS,
   buildAssistantRoutineUpsertInput,
+  canSendAssistantEmailApproval,
+  formatAssistantEmailApprovalPrompt,
   formatRoutineScheduleSummary,
+  hasAssistantEmailApprovalEdits,
   matchAssistantRoutinePreset,
   parseAssistantEmailApproval,
   resolveAssistantRoutinePrompt,
@@ -115,5 +118,77 @@ describe("assistantRoutines", () => {
 
     expect(parseAssistantEmailApproval({ appName: "Bash", detail: "rm -rf /tmp/foo" })).toBeNull();
     expect(parseAssistantEmailApproval({ appName: undefined, detail: undefined })).toBeNull();
+  });
+
+  it("formats email approval prompts, detects edits, and validates sendability", () => {
+    const original = parseAssistantEmailApproval({
+      appName: "Send email",
+      detail: [
+        "To: alice@example.com",
+        "Cc: bob@example.com",
+        "Subject: Q4 status update",
+        "",
+        "Hi Alice,",
+        "All checks are green.",
+      ].join("\n"),
+    })!;
+
+    const formatted = formatAssistantEmailApprovalPrompt({
+      to: ` ${original.to} `,
+      cc: original.cc,
+      subject: original.subject,
+      body: ` ${original.body}\n`,
+    });
+    expect(parseAssistantEmailApproval({ appName: "Send email", detail: formatted })).toEqual(
+      original,
+    );
+    expect(
+      hasAssistantEmailApprovalEdits(original, {
+        to: original.to,
+        cc: original.cc,
+        subject: original.subject,
+        body: `  ${original.body}  `,
+      }),
+    ).toBe(false);
+    expect(
+      hasAssistantEmailApprovalEdits(original, {
+        to: original.to,
+        cc: original.cc,
+        subject: "Revised Q4 update",
+        body: original.body,
+      }),
+    ).toBe(true);
+
+    expect(canSendAssistantEmailApproval(original, original)).toBe(true);
+    expect(
+      canSendAssistantEmailApproval(original, {
+        to: "",
+        cc: "",
+        subject: original.subject,
+        body: original.body,
+      }),
+    ).toBe(false);
+    expect(
+      canSendAssistantEmailApproval(original, {
+        to: original.to,
+        cc: "",
+        subject: original.subject,
+        body: "   ",
+      }),
+    ).toBe(false);
+
+    // Reply approvals may omit recipients in detail when Gmail replies use thread_id.
+    const threadReply = parseAssistantEmailApproval({
+      appName: "Reply to email",
+      detail: "Subject: Re: Friday\n\nSounds good!",
+    })!;
+    expect(
+      canSendAssistantEmailApproval(threadReply, {
+        to: "",
+        cc: "",
+        subject: "Re: Friday",
+        body: "Works for me!",
+      }),
+    ).toBe(true);
   });
 });

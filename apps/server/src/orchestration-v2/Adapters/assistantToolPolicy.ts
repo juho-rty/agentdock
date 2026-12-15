@@ -1,5 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- path containment checks run on the local server filesystem.
 import * as NodePath from "node:path";
+import type { AssistantEmailApprovalEdit } from "@t3tools/contracts";
+import { formatAssistantEmailApprovalPrompt } from "@t3tools/shared/assistantRoutines";
 
 /**
  * T3 orchestration tools the Assistant may call autonomously without pausing for approval.
@@ -155,6 +157,108 @@ function stringList(value: unknown): string {
   return "";
 }
 
+function isAssistantMailApprovalTool(toolName: string): boolean {
+  const leaf = mcpLeafName(toolName);
+  if (leaf === null) return false;
+  const lower = toolName.toLowerCase();
+  const isMailTool =
+    lower.includes("gmail") ||
+    lower.includes("mail") ||
+    leaf === "send_message" ||
+    leaf === "reply" ||
+    leaf === "forward";
+  return isMailTool && (leaf === "send_message" || leaf === "reply" || leaf === "forward");
+}
+
+/**
+ * Splits a recipient string on commas, semicolons, or newlines outside quotes and angle
+ * brackets so display names like `"Kim, Alice" <alice@example.com>` stay intact.
+ */
+export function splitAssistantEmailRecipients(value: string): string[] {
+  const recipients: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let angleDepth = 0;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === "<") {
+        angleDepth += 1;
+      } else if (ch === ">" && angleDepth > 0) {
+        angleDepth -= 1;
+      } else if ((ch === "," || ch === ";" || ch === "\n") && angleDepth === 0) {
+        const trimmed = current.trim();
+        if (trimmed.length > 0) recipients.push(trimmed);
+        current = "";
+        continue;
+      }
+    }
+    current += ch;
+  }
+
+  const trailing = current.trim();
+  if (trailing.length > 0) recipients.push(trailing);
+  return recipients;
+}
+
+/**
+ * Applies user edits from the Assistant email approval card back onto the underlying MCP mail
+ * tool input while preserving hidden correlation fields such as `replyThreadId` or `thread_id`.
+ */
+export function applyAssistantEmailApprovalEdit(
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  edit: AssistantEmailApprovalEdit,
+): Record<string, unknown> {
+  if (!isAssistantMailApprovalTool(toolName)) {
+    return toolInput;
+  }
+  const next: Record<string, unknown> = { ...toolInput };
+  const toList = splitAssistantEmailRecipients(edit.to);
+  const ccList = splitAssistantEmailRecipients(edit.cc);
+
+  const toKey = !("to" in toolInput) && "recipients" in toolInput ? "recipients" : "to";
+  if (typeof toolInput[toKey] === "string") {
+    next[toKey] = toList.join(", ");
+  } else if (toList.length > 0 || toKey in toolInput) {
+    next[toKey] = toList;
+  }
+
+  if (ccList.length === 0) {
+    if (Array.isArray(toolInput.cc) && toolInput.cc.length === 0) {
+      next.cc = [];
+    } else {
+      delete next.cc;
+    }
+  } else {
+    next.cc = typeof toolInput.cc === "string" ? ccList.join(", ") : ccList;
+  }
+
+  const subject = edit.subject.trim();
+  if (subject.length > 0 || "subject" in toolInput) {
+    next.subject = subject;
+  }
+
+  const body = edit.body.trim();
+  const bodyKey =
+    typeof toolInput.body !== "string" && typeof toolInput.text === "string" ? "text" : "body";
+  const previousBody = typeof toolInput[bodyKey] === "string" ? toolInput[bodyKey].trim() : "";
+  if (body.length > 0 || bodyKey in toolInput) {
+    next[bodyKey] = body;
+  }
+  if ("html" in next && body !== previousBody) {
+    delete next.html;
+  }
+
+  return next;
+}
+
 /**
  * Formats a concise human-readable approval prompt for external Assistant actions (especially
  * email send/reply/forward) so Mobile and Web approval cards show the exact outgoing content.
@@ -163,38 +267,24 @@ export function formatAssistantApprovalDetail(
   toolName: string,
   toolInput: Record<string, unknown>,
 ): { readonly appName?: string; readonly prompt: string } | null {
+  if (!isAssistantMailApprovalTool(toolName)) return null;
   const leaf = mcpLeafName(toolName);
-  if (leaf === null) return null;
-  const lower = toolName.toLowerCase();
-  const isMailTool =
-    lower.includes("gmail") ||
-    lower.includes("mail") ||
-    leaf === "send_message" ||
-    leaf === "reply" ||
-    leaf === "forward";
-  if (isMailTool && (leaf === "send_message" || leaf === "reply" || leaf === "forward")) {
-    const to = stringList(toolInput.to ?? toolInput.recipients);
-    const cc = stringList(toolInput.cc);
-    const subject = typeof toolInput.subject === "string" ? toolInput.subject.trim() : "";
-    const body =
-      typeof toolInput.body === "string"
-        ? toolInput.body.trim()
-        : typeof toolInput.text === "string"
-          ? toolInput.text.trim()
-          : "";
-    const lines = [
-      to ? `To: ${to}` : null,
-      cc ? `Cc: ${cc}` : null,
-      subject ? `Subject: ${subject}` : null,
-      body ? `\n${body}` : null,
-    ].filter((line): line is string => line !== null);
-    if (lines.length > 0) {
-      return {
-        appName:
-          leaf === "reply" ? "Reply to email" : leaf === "forward" ? "Forward email" : "Send email",
-        prompt: lines.join("\n"),
-      };
-    }
+  const to = stringList(toolInput.to ?? toolInput.recipients);
+  const cc = stringList(toolInput.cc);
+  const subject = typeof toolInput.subject === "string" ? toolInput.subject.trim() : "";
+  const body =
+    typeof toolInput.body === "string"
+      ? toolInput.body.trim()
+      : typeof toolInput.text === "string"
+        ? toolInput.text.trim()
+        : "";
+  const prompt = formatAssistantEmailApprovalPrompt({ to, cc, subject, body });
+  if (prompt.length > 0) {
+    return {
+      appName:
+        leaf === "reply" ? "Reply to email" : leaf === "forward" ? "Forward email" : "Send email",
+      prompt,
+    };
   }
   return null;
 }

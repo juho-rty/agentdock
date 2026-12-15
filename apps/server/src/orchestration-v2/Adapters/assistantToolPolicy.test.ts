@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  applyAssistantEmailApprovalEdit,
   formatAssistantApprovalDetail,
   isAssistantAutoAllowedTool,
   isAssistantConsequentialExternalTool,
+  splitAssistantEmailRecipients,
 } from "./assistantToolPolicy.ts";
 
 describe("isAssistantConsequentialExternalTool", () => {
@@ -130,5 +132,80 @@ describe("formatAssistantApprovalDetail", () => {
 
   it("returns null for non-mail tools", () => {
     expect(formatAssistantApprovalDetail("Bash", { command: "rm -rf /tmp/x" })).toBeNull();
+  });
+});
+
+describe("splitAssistantEmailRecipients & applyAssistantEmailApprovalEdit", () => {
+  it("splits recipient lists while keeping quoted display names intact", () => {
+    expect(
+      splitAssistantEmailRecipients(
+        `"Kim, Alice" <alice@example.com>, bob@example.com; carol@example.com\ndave@example.com`,
+      ),
+    ).toEqual([
+      '"Kim, Alice" <alice@example.com>',
+      "bob@example.com",
+      "carol@example.com",
+      "dave@example.com",
+    ]);
+  });
+
+  it("updates outgoing mail fields while preserving replyThreadId and stripping stale html", () => {
+    const edited = applyAssistantEmailApprovalEdit(
+      "mcp__claude_ai_Gmail__send_message",
+      {
+        to: ["alice@example.com"],
+        cc: ["bob@example.com"],
+        subject: "Original subject",
+        body: "Original body",
+        html: "<p>Original body</p>",
+        replyThreadId: "thread-123",
+      },
+      {
+        to: "alice@example.com, carol@example.com",
+        cc: "",
+        subject: "  Updated subject ",
+        body: "Updated body line 1\nLine 2",
+      },
+    );
+    expect(edited).toEqual({
+      to: ["alice@example.com", "carol@example.com"],
+      subject: "Updated subject",
+      body: "Updated body line 1\nLine 2",
+      replyThreadId: "thread-123",
+    });
+
+    const stringTyped = applyAssistantEmailApprovalEdit(
+      "mcp__mail__reply",
+      {
+        recipients: "one@example.com",
+        cc: "two@example.com",
+        subject: "Re: Hi",
+        text: "Draft text",
+        thread_id: "t-9",
+      },
+      {
+        to: "one@example.com; three@example.com",
+        cc: "four@example.com",
+        subject: "Re: Hi!",
+        body: "Edited text",
+      },
+    );
+    expect(stringTyped).toEqual({
+      recipients: "one@example.com, three@example.com",
+      cc: "four@example.com",
+      subject: "Re: Hi!",
+      text: "Edited text",
+      thread_id: "t-9",
+    });
+
+    const bashInput = { command: "echo hi" };
+    expect(
+      applyAssistantEmailApprovalEdit("Bash", bashInput, {
+        to: "x@example.com",
+        cc: "",
+        subject: "S",
+        body: "B",
+      }),
+    ).toBe(bashInput);
   });
 });

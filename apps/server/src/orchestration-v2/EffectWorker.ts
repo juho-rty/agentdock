@@ -508,6 +508,9 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.feedback === undefined
                   ? {}
                   : { feedback: effect.request.feedback }),
+                ...(effect.request.editedEmail === undefined
+                  ? {}
+                  : { editedEmail: effect.request.editedEmail }),
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),

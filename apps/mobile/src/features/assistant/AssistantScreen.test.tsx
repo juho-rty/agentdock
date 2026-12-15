@@ -1051,6 +1051,99 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     });
   });
 
+  it("lets the user edit email fields directly in the Email Approval Card before sending", async () => {
+    const requestId = RuntimeRequestId.make("req:email-edit");
+    ports.pendingRequests = {
+      approvals: [
+        {
+          requestId,
+          requestKind: "mcp",
+          appName: "Send email",
+          detail: "To: boss@example.com\nSubject: Weekly update\n\nHi, here is the summary.",
+          responseCapability: "live",
+          supportsFeedback: true,
+          supportsEditedEmail: true,
+        } as unknown as PendingThreadRequests["approvals"][number],
+      ],
+      userInputs: [],
+    };
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    const editButton = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Edit"),
+    );
+    expect(editButton).toBeTruthy();
+    await act(async () => {
+      editButton!.click();
+    });
+
+    const toInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Recipients (comma-separated)"]',
+    );
+    const ccInput = container.querySelector<HTMLInputElement>('input[placeholder="Optional"]');
+    const subjectInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Subject line"]',
+    );
+    const bodyInput = container.querySelector<HTMLInputElement>(
+      'input[placeholder="Email message…"]',
+    );
+    expect(toInput).toBeTruthy();
+    expect(ccInput).toBeTruthy();
+    expect(subjectInput).toBeTruthy();
+    expect(bodyInput).toBeTruthy();
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(ccInput!, "lead@example.com");
+      ccInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      setter?.call(subjectInput!, "Edited weekly update");
+      subjectInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      setter?.call(bodyInput!, "Edited summary text.");
+      bodyInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("Edited");
+    expect(container.textContent).toContain("Reset");
+
+    const doneButton = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Done"),
+    );
+    expect(doneButton).toBeTruthy();
+    await act(async () => {
+      doneButton!.click();
+    });
+
+    expect(container.textContent).toContain("lead@example.com");
+    expect(container.textContent).toContain("Edited weekly update");
+    expect(container.textContent).toContain("Edited summary text.");
+
+    const sendEmailButton = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Send" && btn.getAttribute("aria-label") !== "Send",
+    );
+    expect(sendEmailButton).toBeTruthy();
+    await act(async () => {
+      sendEmailButton!.click();
+    });
+
+    expect(ports.respondToApproval).toHaveBeenCalledWith({
+      environmentId: EnvironmentId.make("mac"),
+      input: {
+        threadId: ThreadId.make("thread:assistant-main"),
+        requestId,
+        decision: "accept",
+        editedEmail: {
+          to: "boss@example.com",
+          cc: "lead@example.com",
+          subject: "Edited weekly update",
+          body: "Edited summary text.",
+        },
+      },
+    });
+  });
+
   it("switches to the Tasks & Routines view and enables the Morning briefing preset", async () => {
     await act(async () => {
       root.render(<AssistantWorkspaceScreen />);

@@ -1,4 +1,5 @@
 import {
+  AssistantEmailApprovalEdit,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
@@ -98,6 +99,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     requestId: RuntimeRequestId,
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
+    editedEmail: Schema.optional(AssistantEmailApprovalEdit),
     answers: Schema.optional(ProviderUserInputAnswers),
   }),
   Schema.Struct({

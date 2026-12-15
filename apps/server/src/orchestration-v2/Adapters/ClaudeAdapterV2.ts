@@ -5,6 +5,7 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 import {
+  applyAssistantEmailApprovalEdit,
   CLAUDE_ASSISTANT_T3_MCP_ALLOWED_TOOLS,
   formatAssistantApprovalDetail,
   isAssistantAutoAllowedTool,
@@ -102,6 +103,7 @@ import {
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ClaudeSettings,
+  type AssistantEmailApprovalEdit,
   TrimmedNonEmptyString,
   defaultInstanceIdForDriver,
   isCompactionCommandMessage,
@@ -5342,6 +5344,7 @@ function rememberClaudeSubagentLaunch(
 type ClaudeApprovalResponse = {
   readonly decision: ProviderApprovalDecision;
   readonly feedback?: string;
+  readonly editedEmail?: AssistantEmailApprovalEdit;
 };
 
 type PendingClaudeRuntimeRequest =
@@ -8974,6 +8977,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly requestKind: OrchestrationV2RuntimeRequest["kind"];
           readonly prompt?: string;
           readonly appName?: string;
+          readonly supportsEditedEmail?: boolean;
           readonly options?: ReadonlyArray<ProviderApprovalOption>;
           readonly presentation?: ReturnType<typeof claudeApprovalPresentation>;
 
@@ -9041,6 +9045,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ...(input.questions === undefined && input.requestKind !== "mcp-elicitation"
                 ? { supportsFeedback: true }
                 : {}),
+              ...(input.supportsEditedEmail === true ? { supportsEditedEmail: true } : {}),
             },
             createdAt,
             resolvedAt: null,
@@ -12535,6 +12540,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(assistantApproval?.appName === undefined
               ? {}
               : { appName: assistantApproval.appName }),
+            ...(assistantApproval !== null ? { supportsEditedEmail: true } : {}),
             ...(assistantApproval !== null ? { options: CLAUDE_NO_STANDING_GRANT_OPTIONS } : {}),
             presentation: claudeApprovalPresentation({
               permissionMode: context.queryPolicy.permissionMode,
@@ -12587,10 +12593,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           if (!(yield* Deferred.isDone(decision))) yield* cancelWithdrawnRequest(artifacts);
 
+          const effectiveToolInput =
+            resolvedDecision.editedEmail === undefined
+              ? toolInput
+              : applyAssistantEmailApprovalEdit(toolName, toolInput, resolvedDecision.editedEmail);
+
           return permissionResultFromDecision({
             toolName,
             ...resolvedDecision,
-            toolInput,
+            toolInput: effectiveToolInput,
             toolUseID: callbackOptions.toolUseID,
             managedCeiling: context.input.runtimePolicy.maxRuntimeMode !== undefined,
             ...(callbackOptions.suggestions === undefined
@@ -14596,6 +14607,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* Deferred.succeed(pending.decision, {
                 decision: requestInput.decision,
                 ...(requestInput.feedback === undefined ? {} : { feedback: requestInput.feedback }),
+                ...(requestInput.editedEmail === undefined
+                  ? {}
+                  : { editedEmail: requestInput.editedEmail }),
               });
             },
             (effect, requestInput) =>
