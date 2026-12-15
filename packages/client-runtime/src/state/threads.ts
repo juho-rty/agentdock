@@ -171,6 +171,15 @@ function settleTurnItems(
   settled: ReadonlyMap<string, OrchestrationV2TurnItem>,
 ): OrchestrationV2ThreadProjection {
   let changed = false;
+  const settledSubagents = new Map<
+    string,
+    Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>
+  >();
+  for (const item of settled.values()) {
+    if (item.type === "subagent" && !isOrchestrationV2WorkActive(item.status)) {
+      settledSubagents.set(item.subagentId, item);
+    }
+  }
   const settle = (item: OrchestrationV2TurnItem, id: string) => {
     const server = settled.get(id);
     if (server === undefined || !isOrchestrationV2WorkActive(item.status)) return item;
@@ -183,7 +192,23 @@ function settleTurnItems(
     const item = settle(row.item, row.sourceItemId);
     return item === row.item ? row : { ...row, item };
   });
-  return changed ? { ...projection, turnItems, visibleTurnItems } : projection;
+  const subagents =
+    settledSubagents.size === 0
+      ? projection.subagents
+      : projection.subagents.map((subagent) => {
+          if (!isOrchestrationV2WorkActive(subagent.status)) return subagent;
+          const server = settledSubagents.get(subagent.id);
+          if (server === undefined) return subagent;
+          changed = true;
+          return {
+            ...subagent,
+            status: server.status,
+            result: server.result,
+            completedAt: server.completedAt,
+            updatedAt: server.updatedAt,
+          };
+        });
+  return changed ? { ...projection, turnItems, visibleTurnItems, subagents } : projection;
 }
 
 interface ThreadResumeSnapshot {

@@ -2,6 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   assistantPendingMessages,
   assistantTaskCalendarMessage,
+  isAssistantRunActiveStatus,
+  isAssistantShellActive,
+  isAssistantThreadParkedOnBackgroundWork,
   selectAssistantConversationThreads,
 } from "@t3tools/client-runtime/assistant-feed";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -29,7 +32,6 @@ import {
   type ChatAttachment,
   type EnvironmentId,
   type ModelSelection,
-  type OrchestrationV2RunStatus,
   type OrchestrationV2Subagent,
   type ProviderApprovalDecision,
   type ProviderUserInputAnswers,
@@ -117,16 +119,6 @@ const EMPTY_REQUESTS_ATOM = Atom.make<PendingThreadRequests>(EMPTY_PENDING_REQUE
 const EMPTY_CHILD_APPROVALS_ATOM = Atom.make<ReadonlyArray<ChildThreadApproval>>([]).pipe(
   Atom.withLabel("web-assistant:empty-child-approvals"),
 );
-
-function isRunActiveStatus(status: OrchestrationV2RunStatus | string | null | undefined): boolean {
-  return (
-    status === "queued" ||
-    status === "preparing" ||
-    status === "starting" ||
-    status === "running" ||
-    status === "waiting"
-  );
-}
 
 function selectAssistantClaudeModel(
   config: Pick<ServerConfig, "assistantOpus"> | null | undefined,
@@ -331,14 +323,20 @@ export function useWebPersistentAssistant() {
     knownMessageIds,
   });
 
+  const queueHeld = queueWorkflow?.isHeld === true;
+  const parkedOnBackgroundWork =
+    activeThreadShell !== null && isAssistantThreadParkedOnBackgroundWork(activeThreadShell.source);
   const activeThreadBusy =
     sending ||
+    (!queueHeld && activeThreadShell !== null && isAssistantShellActive(activeThreadShell)) ||
     Boolean(
-      activeThreadShell &&
-      (isRunActiveStatus(activeThreadShell.source.activityRunStatus) ||
-        isRunActiveStatus(activeThreadShell.source.status)),
-    ) ||
-    Boolean(projection?.runs.some((run) => isRunActiveStatus(run.status)));
+      projection?.runs.some(
+        (run) =>
+          isAssistantRunActiveStatus(run.status) &&
+          !(run.status === "queued" && run.queueHeld) &&
+          !(parkedOnBackgroundWork && run.status === "waiting"),
+      ),
+    );
 
   const projectNameByKey = new Map(
     projects.map((project) => [`${project.environmentId}:${project.id}`, project.title] as const),
@@ -370,10 +368,7 @@ export function useWebPersistentAssistant() {
       seen.add(dedupeKey);
       const childShell = targetThreadRef ? (shellByKey.get(dedupeKey) ?? null) : null;
       const childApproval = targetThreadRef ? (approvalByChildKey.get(dedupeKey) ?? null) : null;
-      const shellActive =
-        childShell !== null &&
-        (isRunActiveStatus(childShell.source.activityRunStatus) ||
-          isRunActiveStatus(childShell.source.status));
+      const shellActive = childShell !== null && isAssistantShellActive(childShell);
       const isActive = isActiveSubagentStatus(subagent.status) || shellActive;
       const effectiveSubagent =
         shellActive && !isActiveSubagentStatus(subagent.status)
@@ -428,8 +423,7 @@ export function useWebPersistentAssistant() {
       }
       const key = scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
       if (seen.has(key)) continue;
-      const shellActive =
-        isRunActiveStatus(shell.source.activityRunStatus) || isRunActiveStatus(shell.source.status);
+      const shellActive = isAssistantShellActive(shell);
       const status = shellActive
         ? "running"
         : shell.source.status === "failed"

@@ -3,6 +3,9 @@ import {
   assistantTaskCalendarMessage,
   assistantTaskStartMessage,
   isAssistantBackgroundThread,
+  isAssistantRunActiveStatus,
+  isAssistantShellActive,
+  isAssistantThreadParkedOnBackgroundWork,
   selectAssistantConversationThreads,
 } from "@t3tools/client-runtime/assistant-feed";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -32,7 +35,6 @@ import {
   type AssistantTaskCreateInput,
   type AssistantTaskStep,
   type AssistantTaskUpdateInput,
-  type OrchestrationV2RunStatus,
   type ProviderApprovalDecision,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
@@ -130,33 +132,6 @@ const preferredHostEnv = process.env.EXPO_PUBLIC_AGENTDOCK_ASSISTANT_ENVIRONMENT
 // Brief reconnects after launch or app resume usually finish within this window, so cached
 // Assistant conversations stay uninterrupted without flashing a reconnecting notice.
 const QUIET_STATUS_DELAY_MS = 2_500;
-
-function isRunActiveStatus(status: OrchestrationV2RunStatus | null | undefined): boolean {
-  return (
-    status === "queued" ||
-    status === "preparing" ||
-    status === "starting" ||
-    status === "running" ||
-    status === "waiting"
-  );
-}
-
-function isShellActive(shell: {
-  readonly source: {
-    readonly activityRunStatus?: OrchestrationV2RunStatus | null | undefined;
-    readonly status: string;
-  };
-}): boolean {
-  if (isRunActiveStatus(shell.source.activityRunStatus)) return true;
-  const status = shell.source.status;
-  return (
-    status === "queued" ||
-    status === "preparing" ||
-    status === "starting" ||
-    status === "running" ||
-    status === "waiting"
-  );
-}
 
 function extractDraftText(draft: ReturnType<typeof getComposerDraftSnapshot>): string {
   const refs = new Set(
@@ -453,15 +428,21 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
 
   const activeThreadBusy = useMemo(() => {
     if (activeQueuedMessages.length > 0) return true;
+    const parkedOnBackgroundWork =
+      activeThreadShell !== null &&
+      isAssistantThreadParkedOnBackgroundWork(activeThreadShell.source);
     // A held queue waits for the user to resume it, not for the Assistant.
     if (
       projection?.runs.some(
-        (run) => isRunActiveStatus(run.status) && !(run.status === "queued" && run.queueHeld),
+        (run) =>
+          isAssistantRunActiveStatus(run.status) &&
+          !(run.status === "queued" && run.queueHeld) &&
+          !(parkedOnBackgroundWork && run.status === "waiting"),
       )
     ) {
       return true;
     }
-    return !queueHeld && activeThreadShell !== null && isShellActive(activeThreadShell);
+    return !queueHeld && activeThreadShell !== null && isAssistantShellActive(activeThreadShell);
   }, [activeQueuedMessages.length, activeThreadShell, projection, queueHeld]);
 
   // Build Duet Tasks list (combining active thread's subagents + any live child shells across Assistant threads).
@@ -490,7 +471,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       seen.add(dedupeKey);
       const childShell = shellByKey.get(dedupeKey) ?? null;
       const childApproval = approvalByChildKey.get(dedupeKey) ?? null;
-      const shellActive = childShell !== null && isShellActive(childShell);
+      const shellActive = childShell !== null && isAssistantShellActive(childShell);
       const isActive = isActiveSubagentStatus(subagent.status) || shellActive;
       const effectiveSubagent =
         shellActive && !isActiveSubagentStatus(subagent.status)
@@ -530,7 +511,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       }
       const key = scopedThreadKey(shell.environmentId, shell.id);
       if (seen.has(key)) continue;
-      const status = isShellActive(shell)
+      const status = isAssistantShellActive(shell)
         ? "running"
         : shell.source.status === "failed"
           ? "failed"

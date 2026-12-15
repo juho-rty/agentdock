@@ -5,10 +5,13 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderDriverKind,
+  ProviderInstanceId,
   RuntimeRequestId,
   RunId,
   ThreadId,
   TurnItemId,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
@@ -1716,6 +1719,94 @@ describe("EnvironmentThreads", () => {
         expect(Option.getOrThrow(after.data).thread.title).toBe("Renamed");
         expect(statuses(after)).toEqual(settledStatuses);
       }),
+    );
+
+    it.effect(
+      "also settles the matching projection subagent record when settling a subagent item",
+      () =>
+        Effect.gen(function* () {
+          const subagentId = NodeId.make("subagent:stale");
+          const completedAt = DateTime.makeUnsafe("2026-06-20T00:05:00.000Z");
+          const makeSubagentItem = (
+            status: "running" | "completed",
+            result: string | null,
+          ): Extract<OrchestrationV2TurnItem, { type: "subagent" }> => ({
+            id: TurnItemId.make("cached-subagent"),
+            threadId: THREAD_ID,
+            runId: null,
+            nodeId: subagentId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status,
+            title: "Background task",
+            startedAt: at,
+            completedAt: status === "completed" ? completedAt : null,
+            updatedAt: status === "completed" ? completedAt : at,
+            type: "subagent",
+            subagentId,
+            origin: "app_owned",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: ProviderInstanceId.make("claude"),
+            childThreadId: ThreadId.make("thread:child"),
+            prompt: "Check inbox",
+            result,
+          });
+          const cachedSubagent: OrchestrationV2Subagent = {
+            id: subagentId,
+            threadId: THREAD_ID,
+            runId: null,
+            parentNodeId: NodeId.make("parent-node"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: ProviderInstanceId.make("claude"),
+            providerThreadId: null,
+            childThreadId: ThreadId.make("thread:child"),
+            nativeTaskRef: null,
+            prompt: "Check inbox",
+            title: "Background task",
+            model: null,
+            status: "running",
+            result: null,
+            startedAt: at,
+            completedAt: null,
+            updatedAt: at,
+          };
+          const staleItem = makeSubagentItem("running", null);
+          const settledItem = makeSubagentItem("completed", "Done");
+          const written = yield* Deferred.make<OrchestrationV2ThreadDetailSnapshot>();
+          const harness = yield* makeHarness({
+            cached: {
+              ...BASE_PROJECTION,
+              subagents: [cachedSubagent],
+              turnItems: [staleItem],
+              visibleTurnItems: [localRow(staleItem, 0)],
+            },
+            cachedHistory,
+            saveThread: (_environmentId, thread) => Deferred.succeed(written, thread),
+            ...serverItems({ "cached-subagent": settledItem }),
+          });
+
+          yield* harness.reconcilePendingWork;
+
+          const after = Option.getOrThrow((yield* SubscriptionRef.get(harness.threadState)).data);
+          expect(after.subagents[0]).toMatchObject({
+            id: subagentId,
+            status: "completed",
+            result: "Done",
+            completedAt,
+          });
+          yield* TestClock.adjust("500 millis");
+          const saved = yield* Deferred.await(written);
+          expect(saved.projection.subagents[0]).toMatchObject({
+            id: subagentId,
+            status: "completed",
+            result: "Done",
+          });
+        }),
     );
   });
 

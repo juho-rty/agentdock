@@ -143,30 +143,48 @@ function userMessageText(text: string): string {
   return task.startedTitle === null ? task.body : (task.body.split("\n")[0] ?? task.body);
 }
 
-/** The Assistant chat's rows: the conversation, then what the user sent that is not in it yet. */
+/** The Assistant chat's rows: the conversation, active unmirrored tasks, then pending user sends. */
 export function buildAssistantFeedRows(input: {
   readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly environmentId: EnvironmentId | null;
   readonly taskByChildKey: ReadonlyMap<string, WebAssistantTaskEntry>;
+  readonly tasks?: ReadonlyArray<WebAssistantTaskEntry> | undefined;
   readonly pending: ReadonlyArray<AssistantPendingMessage>;
 }): ReadonlyArray<AssistantFeedRow> {
   const { environmentId } = input;
-  const keptTaskItemIds = latestAssistantTaskItemIds(
-    input.items.flatMap((projected) => {
-      if (projected.visibility === "synthetic" || projected.item.type !== "subagent") return [];
-      const childKey = assistantTaskChildKey(projected.item, environmentId);
-      const known =
-        (childKey ? input.taskByChildKey.get(childKey) : undefined) ??
-        input.taskByChildKey.get(projected.item.subagentId);
-      return [
-        {
-          id: projected.item.id,
-          childKey,
-          active: known ? known.isActive : isActiveSubagentStatus(projected.item.status),
-        },
-      ];
-    }),
-  );
+  const seenSubagentIds = new Set<string>();
+  const taskCandidates: Array<{
+    readonly id: string;
+    readonly childKey: string | null;
+    readonly active: boolean;
+  }> = [];
+  for (const projected of input.items) {
+    if (projected.visibility === "synthetic" || projected.item.type !== "subagent") continue;
+    seenSubagentIds.add(projected.item.subagentId);
+    const childKey = assistantTaskChildKey(projected.item, environmentId);
+    const known =
+      (childKey ? input.taskByChildKey.get(childKey) : undefined) ??
+      input.taskByChildKey.get(projected.item.subagentId);
+    taskCandidates.push({
+      id: projected.item.id,
+      childKey,
+      active: known ? known.isActive : isActiveSubagentStatus(projected.item.status),
+    });
+  }
+  const liveUnmirroredTasks: Array<{
+    readonly id: string;
+    readonly entry: WebAssistantTaskEntry;
+  }> = [];
+  for (const entry of input.tasks ?? []) {
+    if (!entry.isActive || seenSubagentIds.has(entry.subagent.id)) continue;
+    const id = `subagent:${entry.subagent.id}`;
+    const childKey = entry.targetThreadRef
+      ? scopedThreadKey(entry.targetThreadRef)
+      : assistantTaskChildKey(entry.subagent, environmentId);
+    taskCandidates.push({ id, childKey, active: true });
+    liveUnmirroredTasks.push({ id, entry });
+  }
+  const keptTaskItemIds = latestAssistantTaskItemIds(taskCandidates);
   const rows: AssistantFeedRow[] = [];
 
   for (const projected of input.items) {
@@ -297,6 +315,12 @@ export function buildAssistantFeedRows(input: {
       }
       const render = htmlRenderFromToolItem(item);
       if (render) rows.push({ kind: "html", id: `${item.id}:html`, render });
+    }
+  }
+
+  for (const { id, entry } of liveUnmirroredTasks) {
+    if (keptTaskItemIds.has(id)) {
+      rows.push({ kind: "task", id, entry });
     }
   }
 

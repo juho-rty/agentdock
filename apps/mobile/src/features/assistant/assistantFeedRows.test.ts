@@ -29,7 +29,12 @@ function assistant(id: string, text: string, streaming = false): OrchestrationV2
   } as unknown as OrchestrationV2ProjectedTurnItem;
 }
 
-function subagentItem(id: string, childThreadId: string, title: string) {
+function subagentItem(
+  id: string,
+  childThreadId: string,
+  title: string,
+  status: OrchestrationV2Subagent["status"] = "completed",
+) {
   return {
     visibility: "local",
     item: {
@@ -40,7 +45,7 @@ function subagentItem(id: string, childThreadId: string, title: string) {
       childThreadId: ThreadId.make(childThreadId),
       title,
       prompt: title,
-      status: "completed",
+      status,
       result: null,
       startedAt: null,
       completedAt: null,
@@ -268,5 +273,106 @@ describe("buildAssistantFeedRows", () => {
         row.kind === "saved-task" ? `saved:${row.taskId}:${row.title}` : row.kind,
       ),
     ).toEqual(["saved:t-inline:Final title", "assistant"]);
+  });
+
+  it("never appends settled out-of-window subagents to the bottom of the chat", () => {
+    const olderCancelled = {
+      id: "subagent:s-old-cancelled",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-a"),
+      title: "Earlier run",
+      status: "cancelled",
+    } as unknown as OrchestrationV2Subagent;
+    const latestCompleted = {
+      id: "subagent:s-latest",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-a"),
+      title: "Latest run",
+      status: "completed",
+    } as unknown as OrchestrationV2Subagent;
+    const otherFailed = {
+      id: "subagent:s-other-failed",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-b"),
+      title: "Failed out-of-window",
+      status: "failed",
+    } as unknown as OrchestrationV2Subagent;
+
+    // Older settled subagent in `subagents` must not displace `s-latest` to the bottom.
+    const withInWindowCard = rows({
+      items: [
+        subagentItem("s-latest", "thread:child-a", "Latest run", "completed"),
+        user("u-next", "Follow-up message"),
+        assistant("a-next", "Follow-up answer"),
+      ],
+      subagents: [olderCancelled, latestCompleted, otherFailed],
+    });
+    expect(
+      withInWindowCard.map((row) => (row.kind === "task" ? `${row.kind}:${row.id}` : row.kind)),
+    ).toEqual(["task:s-latest", "user", "assistant"]);
+
+    // When all settled subagent turn items scrolled out of window, none appear at the bottom.
+    const allOutOfWindow = rows({
+      items: [user("u-next", "Follow-up message"), assistant("a-next", "Follow-up answer")],
+      subagents: [olderCancelled, latestCompleted, otherFailed],
+    });
+    expect(allOutOfWindow.map((row) => row.kind)).toEqual(["user", "assistant"]);
+  });
+
+  it("shows an active unmirrored subagent at the bottom and clears it once terminal", () => {
+    const runningFollowUp = {
+      id: "subagent:s-followup",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-a"),
+      title: "Follow-up run",
+      status: "running",
+    } as unknown as OrchestrationV2Subagent;
+    const baseItems = [
+      subagentItem("s-initial", "thread:child-a", "Initial run", "completed"),
+      user("u-chat", "Something else"),
+      assistant("a-chat", "Answer"),
+    ];
+
+    const whileRunning = rows({
+      items: baseItems,
+      subagents: [runningFollowUp],
+    });
+    expect(
+      whileRunning.map((row) =>
+        row.kind === "task" ? `${row.id}:${row.subagent.status}` : row.kind,
+      ),
+    ).toEqual(["user", "assistant", "subagent:subagent:s-followup:running"]);
+
+    for (const status of ["completed", "failed", "cancelled", "interrupted"] as const) {
+      const afterTerminal = rows({
+        items: baseItems,
+        subagents: [{ ...runningFollowUp, status }],
+      });
+      expect(
+        afterTerminal.map((row) =>
+          row.kind === "task" ? `${row.id}:${row.subagent.status}` : row.kind,
+        ),
+      ).toEqual(["s-initial:completed", "user", "assistant"]);
+    }
+  });
+
+  it("settles a running inline subagent item when its live subagent record completes", () => {
+    const completedLive = {
+      id: "subagent:s1",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-a"),
+      title: "Finished work",
+      status: "completed",
+      result: "Done",
+    } as unknown as OrchestrationV2Subagent;
+    const result = rows({
+      items: [subagentItem("s1", "thread:child-a", "Finished work", "running")],
+      subagents: [completedLive],
+    });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      kind: "task",
+      subagent: { id: "subagent:s1", status: "completed", result: "Done" },
+    });
   });
 });

@@ -263,7 +263,9 @@ export function buildAssistantFeedRows(input: {
 
   // Live subagents not yet mirrored into the turn items.
   for (const subagent of input.subagents) {
-    if (!seenSubagentIds.has(subagent.id)) pushTask(`subagent:${subagent.id}`, subagent);
+    if (!seenSubagentIds.has(subagent.id) && isActiveSubagentStatus(subagent.status)) {
+      pushTask(`subagent:${subagent.id}`, subagent);
+    }
   }
 
   const keptTaskIds = latestAssistantTaskItemIds(taskItems);

@@ -1019,4 +1019,149 @@ describe("threadHistoryPaging", () => {
       detailInTurnItem: true,
     });
   });
+
+  it("drops settled non-workflow subagents outside the bounded window while keeping visible, active, and latest-run subagents", () => {
+    const oldSettledRunId = RunId.make("run-old-settled");
+    const olderRunId = RunId.make("run-older");
+    const visibleRunId = RunId.make("run-visible");
+    const latestRunId = RunId.make("run-latest");
+    const makeSubagentRow = (
+      id: string,
+      ordinal: number,
+      runId: RunId,
+      status: "completed" | "running",
+    ) => {
+      const subagentId = NodeId.make(id);
+      const item: OrchestrationV2TurnItem = {
+        id: TurnItemId.make(`item-${ordinal}`),
+        type: "subagent",
+        threadId: THREAD,
+        runId,
+        nodeId: subagentId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: ordinal + 1,
+        status,
+        title: id,
+        startedAt: NOW,
+        completedAt: status === "completed" ? NOW : null,
+        updatedAt: NOW,
+        subagentId,
+        origin: "app_owned",
+        driver: "claudeAgent" as never,
+        providerInstanceId: "claude" as never,
+        childThreadId: ThreadId.make(`child-${id}`),
+        prompt: `Prompt ${id}`,
+        result: status === "completed" ? "Done" : null,
+      };
+      return {
+        position: ordinal,
+        visibility: "local" as const,
+        sourceThreadId: THREAD,
+        sourceItemId: item.id,
+        item,
+      } satisfies OrchestrationV2ProjectedTurnItem;
+    };
+    const rows = [
+      makeSubagentRow("sub-old-settled", 0, oldSettledRunId, "completed"),
+      makeSubagentRow("sub-active-out", 1, olderRunId, "running"),
+      ...Array.from({ length: 10 }, (_, turn) => {
+        const row = makeTurnStart(turn + 2, "user");
+        return {
+          ...row,
+          item: {
+            ...row.item,
+            providerThreadId: null,
+            creationSource: "web" as const,
+            messageId: MessageId.make(`msg-${turn}`),
+            text: `Turn ${turn}`,
+            runId: turn === 9 ? latestRunId : visibleRunId,
+          },
+        } as OrchestrationV2ProjectedTurnItem;
+      }),
+      makeSubagentRow("sub-in-window", 12, visibleRunId, "completed"),
+    ];
+    const base = makeProjection(rows);
+    const makeSubagentRecord = (
+      id: string,
+      runId: RunId,
+      status: "completed" | "running" | "failed" | "cancelled",
+      extra?: Record<string, unknown>,
+    ) => ({
+      id: NodeId.make(id),
+      threadId: THREAD,
+      runId,
+      parentNodeId: NodeId.make(`parent-${id}`),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "claudeAgent",
+      providerInstanceId: "claude",
+      providerThreadId: null,
+      childThreadId: ThreadId.make(`child-${id}`),
+      nativeTaskRef: null,
+      prompt: `Prompt ${id}`,
+      title: id,
+      model: null,
+      status,
+      result: status === "completed" ? "Done" : null,
+      startedAt: NOW,
+      completedAt: status === "running" ? null : NOW,
+      updatedAt: NOW,
+      ...extra,
+    });
+    const projection = {
+      ...base,
+      runs: [
+        {
+          id: oldSettledRunId,
+          ordinal: 1,
+          status: "completed",
+          startedAt: NOW,
+          userMessageId: MessageId.make("m0"),
+        },
+        {
+          id: olderRunId,
+          ordinal: 2,
+          status: "running",
+          startedAt: NOW,
+          userMessageId: MessageId.make("m1"),
+        },
+        {
+          id: visibleRunId,
+          ordinal: 3,
+          status: "completed",
+          startedAt: NOW,
+          userMessageId: MessageId.make("msg-0"),
+        },
+        {
+          id: latestRunId,
+          ordinal: 12,
+          status: "completed",
+          startedAt: NOW,
+          userMessageId: MessageId.make("msg-9"),
+        },
+      ],
+      subagents: [
+        makeSubagentRecord("sub-old-settled", oldSettledRunId, "completed"),
+        makeSubagentRecord("sub-old-workflow", oldSettledRunId, "completed", {
+          workflow: { workflowId: "wf-1" },
+        }),
+        makeSubagentRecord("sub-active-out", olderRunId, "running"),
+        makeSubagentRecord("sub-in-window", visibleRunId, "completed"),
+        makeSubagentRecord("sub-latest-run-out", latestRunId, "cancelled"),
+      ],
+    } as unknown as typeof base;
+
+    const bounded = buildBoundedThreadProjection({ projection, snapshotSequence: 9 });
+
+    expect(bounded.hasMoreHistory).toBe(true);
+    expect(bounded.projection.subagents.map((s) => s.id)).toEqual([
+      "sub-old-workflow",
+      "sub-active-out",
+      "sub-in-window",
+      "sub-latest-run-out",
+    ]);
+  });
 });

@@ -1,17 +1,9 @@
-import { isAssistantBackgroundThread } from "@t3tools/client-runtime/assistant-feed";
-import type { OrchestrationV2RunStatus } from "@t3tools/contracts";
+import {
+  isAssistantBackgroundThread,
+  isAssistantShellActive,
+} from "@t3tools/client-runtime/assistant-feed";
 
 import { useProjects, useQuietThreadShells } from "../../state/entities";
-
-function isActiveStatus(status: OrchestrationV2RunStatus | string | null | undefined): boolean {
-  return (
-    status === "queued" ||
-    status === "preparing" ||
-    status === "starting" ||
-    status === "running" ||
-    status === "waiting"
-  );
-}
 
 /**
  * Lightweight badge summary for the top-level Sidebar Assistant button.
@@ -45,10 +37,7 @@ export function useAssistantSidebarSummary(): {
     if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
       attentionCount += 1;
     }
-    if (
-      !isAssistantBackgroundThread(shell) &&
-      (isActiveStatus(shell.source.activityRunStatus) || isActiveStatus(shell.source.status))
-    ) {
+    if (!isAssistantBackgroundThread(shell) && isAssistantShellActive(shell)) {
       activeCount += 1;
     }
   }
@@ -68,7 +57,7 @@ export function useAssistantSidebarSummary(): {
     if (shell.hasPendingApprovals || shell.hasPendingUserInput) {
       attentionCount += 1;
     }
-    if (isActiveStatus(shell.source.activityRunStatus) || isActiveStatus(shell.source.status)) {
+    if (isAssistantShellActive(shell)) {
       activeCount += 1;
     }
   }

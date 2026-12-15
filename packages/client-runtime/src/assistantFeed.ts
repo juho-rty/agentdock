@@ -2,8 +2,11 @@ import type {
   ChatAttachment,
   ComposerContextId,
   OrchestrationMessageContext,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2RunStatus,
 } from "@t3tools/contracts";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveUserMessagePresentation } from "./userMessage.ts";
 
 export type AssistantPendingMessageStatus = "sending" | "queued";
@@ -199,6 +202,55 @@ export interface AssistantConversationThreadCandidate {
 export interface AssistantScheduledRoutineBinding {
   readonly threadId: string | null;
   readonly threadMode?: "new_thread" | "continue" | "fresh_session" | undefined;
+}
+
+export function isAssistantRunActiveStatus(
+  status: OrchestrationV2RunStatus | string | null | undefined,
+): boolean {
+  return (
+    status === "queued" ||
+    status === "preparing" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting"
+  );
+}
+
+/**
+ * True when an idle-like Assistant run is only parked waiting on background subagents/tasks
+ * that hold completion, matching `shellRuntime`'s `parkAtIdle`.
+ */
+export function isAssistantThreadParkedOnBackgroundWork(source: {
+  readonly status: string;
+  readonly pendingBackgroundTasks?:
+    | ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind" | "awaited">>
+    | undefined;
+}): boolean {
+  return (
+    backgroundWorkHoldsCompletion(source.pendingBackgroundTasks ?? []) && source.status !== "failed"
+  );
+}
+
+/**
+ * Whether an Assistant or child thread shell represents actively running work.
+ * Matches `shellRuntime` so parked background-wait shells stop reporting as busy.
+ */
+export function isAssistantShellActive(shell: {
+  readonly source: {
+    readonly activityRunStatus?: OrchestrationV2RunStatus | null | undefined;
+    readonly status: string;
+    readonly pendingBackgroundTasks?:
+      | ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind" | "awaited">>
+      | undefined;
+  };
+}): boolean {
+  if (isAssistantThreadParkedOnBackgroundWork(shell.source)) return false;
+  if (shell.source.activityRunStatus !== undefined) {
+    return (
+      isAssistantRunActiveStatus(shell.source.activityRunStatus) || shell.source.status === "queued"
+    );
+  }
+  return isAssistantRunActiveStatus(shell.source.status);
 }
 
 /**

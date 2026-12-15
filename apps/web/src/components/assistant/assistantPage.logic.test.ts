@@ -26,6 +26,7 @@ import {
   groupAssistantTodos,
   resolveAssistantTaskDetail,
   validateAssistantSearch,
+  type WebAssistantTaskEntry,
 } from "./assistantPage.logic";
 
 const environmentId = EnvironmentId.make("env-assistant");
@@ -281,6 +282,60 @@ describe("buildAssistantFeedRows", () => {
         row.kind === "saved-task" ? `${row.kind}:${row.taskId}:${row.title}` : row.kind,
       ),
     ).toEqual(["saved-task:task-inline:Updated title", "assistant"]);
+  });
+
+  it("shows active unmirrored tasks at the bottom and removes them once terminal", () => {
+    const childRef = { environmentId, threadId: ThreadId.make("child-a") };
+    const makeEntry = (
+      id: string,
+      status: WebAssistantTaskEntry["subagent"]["status"],
+      isActive: boolean,
+    ): WebAssistantTaskEntry => ({
+      subagent: {
+        id: NodeId.make(id),
+        threadId,
+        childThreadId: childRef.threadId,
+        model: "claude-sonnet-5-5",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId: ProviderInstanceId.make("claude"),
+        title: "Background job",
+        prompt: "Do work",
+        status,
+        progress: undefined,
+        result: status === "completed" ? "Done" : null,
+        startedAt: DateTime.makeUnsafe(time(0)),
+        completedAt: isActive ? null : DateTime.makeUnsafe(time(5)),
+      },
+      childApproval: null,
+      isActive,
+      needsAttention: false,
+      targetProjectName: null,
+      targetEnvironmentLabel: null,
+      targetThreadRef: childRef,
+    });
+
+    const items = [subagent("first", 0, "child-a"), reply("later", 1, "Chat continues.")];
+    const runningEntry = makeEntry("followup-node", "running", true);
+    const activeRows = buildAssistantFeedRows({
+      items: project(items),
+      environmentId,
+      taskByChildKey: new Map([[`${environmentId}:${childRef.threadId}`, runningEntry]]),
+      tasks: [runningEntry],
+      pending: [],
+    });
+    expect(activeRows.map((row) => row.id)).toEqual(["later", "subagent:followup-node"]);
+
+    for (const status of ["completed", "failed", "cancelled"] as const) {
+      const doneEntry = makeEntry("followup-node", status, false);
+      const settledRows = buildAssistantFeedRows({
+        items: project(items),
+        environmentId,
+        taskByChildKey: new Map([[`${environmentId}:${childRef.threadId}`, doneEntry]]),
+        tasks: [doneEntry],
+        pending: [],
+      });
+      expect(settledRows.map((row) => row.id)).toEqual(["first", "later"]);
+    }
   });
 });
 

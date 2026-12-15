@@ -1,9 +1,10 @@
-import type {
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2TurnItem,
-  ThreadId,
-  TurnItemId,
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+  type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -591,6 +592,50 @@ function localTurnItemsForVisibleWindow(
   return visible.filter((row) => isLocalProjectedRow(projection, row)).map((row) => row.item);
 }
 
+function isBoundedActiveRunStatus(
+  status: OrchestrationV2ThreadProjection["runs"][number]["status"],
+): boolean {
+  return (
+    status === "preparing" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting" ||
+    status === "queued"
+  );
+}
+
+function retainedRunIdsForBoundedProjection(
+  runs: OrchestrationV2ThreadProjection["runs"],
+  includeLatestStartedRun = false,
+): Set<string> {
+  const latestRun = runs.reduce<(typeof runs)[number] | null>(
+    (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
+    null,
+  );
+  const latestStartedRun = includeLatestStartedRun
+    ? runs.reduce<(typeof runs)[number] | null>(
+        (latest, run) =>
+          run.startedAt !== null &&
+          run.status !== "rolled_back" &&
+          (latest === null || run.ordinal > latest.ordinal)
+            ? run
+            : latest,
+        null,
+      )
+    : null;
+  const retained = new Set<string>();
+  for (const run of runs) {
+    if (
+      run.id === latestRun?.id ||
+      run.id === latestStartedRun?.id ||
+      isBoundedActiveRunStatus(run.status)
+    ) {
+      retained.add(String(run.id));
+    }
+  }
+  return retained;
+}
+
 function messagesForBoundedProjection(
   projection: OrchestrationV2ThreadProjection,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
@@ -602,21 +647,9 @@ function messagesForBoundedProjection(
     }
   }
 
-  const latestRun = projection.runs.reduce<(typeof projection.runs)[number] | null>(
-    (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
-    null,
-  );
-  const retainedRunIds = new Set<string>();
+  const retainedRunIds = retainedRunIdsForBoundedProjection(projection.runs);
   for (const run of projection.runs) {
-    if (
-      run.id === latestRun?.id ||
-      run.status === "preparing" ||
-      run.status === "starting" ||
-      run.status === "running" ||
-      run.status === "waiting" ||
-      run.status === "queued"
-    ) {
-      retainedRunIds.add(String(run.id));
+    if (retainedRunIds.has(String(run.id))) {
       retainedMessageIds.add(String(run.userMessageId));
     }
   }
@@ -628,6 +661,30 @@ function messagesForBoundedProjection(
       message.delegatedCompletion !== undefined ||
       // Keep the workflow script outside the history window; clients use it to open the coordinator thread.
       message.workflowScript === true,
+  );
+}
+
+/**
+ * Drops settled non-workflow subagents outside the visible window so long threads
+ * do not keep carrying historical out-of-window tasks in initial bounded snapshots.
+ */
+function subagentsForBoundedProjection(
+  projection: OrchestrationV2ThreadProjection,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+): OrchestrationV2ThreadProjection["subagents"] {
+  const visibleSubagentIds = new Set<string>();
+  for (const item of turnItems) {
+    if (item.type === "subagent") {
+      visibleSubagentIds.add(String(item.subagentId));
+    }
+  }
+  const retainedRunIds = retainedRunIdsForBoundedProjection(projection.runs, true);
+  return projection.subagents.filter(
+    (subagent) =>
+      visibleSubagentIds.has(String(subagent.id)) ||
+      isOrchestrationV2WorkActive(subagent.status) ||
+      subagent.workflow !== undefined ||
+      (subagent.runId !== null && retainedRunIds.has(String(subagent.runId))),
   );
 }
 
@@ -772,6 +829,7 @@ export function buildBoundedThreadProjection(input: {
 
   const projection = {
     ...controlProjection,
+    subagents: subagentsForBoundedProjection(controlProjection, turnItems),
     plans,
     contextHandoffs,
     messages: messagesForBoundedProjection(controlProjection, turnItems),

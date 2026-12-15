@@ -8,6 +8,9 @@ import {
   cleanAssistantUserMessageText,
   groupAssistantTasksForDuetView,
   isAssistantBackgroundThread,
+  isAssistantRunActiveStatus,
+  isAssistantShellActive,
+  isAssistantThreadParkedOnBackgroundWork,
   latestAssistantTaskItemIds,
   parseAssistantTaskMessage,
   selectAssistantConversationThreads,
@@ -291,5 +294,58 @@ describe("groupAssistantTasksForDuetView", () => {
     expect(onlySuggested.important).toEqual([]);
     expect(onlySuggested.suggested.map((t) => t.id)).toEqual(["t-sug"]);
     expect(onlySuggested.done).toEqual([]);
+  });
+});
+
+describe("isAssistantShellActive", () => {
+  it("tracks active runs and treats background-wait parked shells as idle unless failed", () => {
+    expect(isAssistantRunActiveStatus("running")).toBe(true);
+    expect(isAssistantRunActiveStatus("waiting")).toBe(true);
+    expect(isAssistantRunActiveStatus("completed")).toBe(false);
+
+    expect(isAssistantShellActive({ source: { status: "idle", activityRunStatus: null } })).toBe(
+      false,
+    );
+    expect(
+      isAssistantShellActive({ source: { status: "waiting", activityRunStatus: "running" } }),
+    ).toBe(true);
+    expect(isAssistantShellActive({ source: { status: "queued", activityRunStatus: null } })).toBe(
+      true,
+    );
+    // Legacy server omitting activityRunStatus falls back to source.status.
+    expect(isAssistantShellActive({ source: { status: "running" } })).toBe(true);
+    expect(isAssistantShellActive({ source: { status: "completed" } })).toBe(false);
+
+    const parkedTasks = [{ kind: "subagent" as const }];
+    expect(
+      isAssistantThreadParkedOnBackgroundWork({
+        status: "waiting",
+        pendingBackgroundTasks: parkedTasks,
+      }),
+    ).toBe(true);
+    expect(
+      isAssistantShellActive({
+        source: {
+          status: "waiting",
+          activityRunStatus: "waiting",
+          pendingBackgroundTasks: parkedTasks,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isAssistantThreadParkedOnBackgroundWork({
+        status: "failed",
+        pendingBackgroundTasks: parkedTasks,
+      }),
+    ).toBe(false);
+    expect(
+      isAssistantShellActive({
+        source: {
+          status: "failed",
+          activityRunStatus: "waiting",
+          pendingBackgroundTasks: parkedTasks,
+        },
+      }),
+    ).toBe(true);
   });
 });

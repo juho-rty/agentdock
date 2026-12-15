@@ -845,6 +845,7 @@ export function AssistantPage() {
     items: assistant.visibleTurnItems,
     environmentId: assistant.environmentId,
     taskByChildKey: assistant.taskByChildKey,
+    tasks: assistant.tasks,
     pending: assistant.pendingMessages,
   });
   const savedTaskRowIdsInFeed = new Set(
