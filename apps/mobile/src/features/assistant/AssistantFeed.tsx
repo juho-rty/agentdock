@@ -1,8 +1,9 @@
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import type {
-  AssistantLocalMessageInput,
-  AssistantQueuedRunInput,
+import {
+  type AssistantLocalMessageInput,
+  type AssistantQueuedRunInput,
+  savedTaskGroupTailRowIds,
 } from "@t3tools/client-runtime/assistant-feed";
 import {
   classifyMarkdownImageSource,
@@ -292,6 +293,7 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
   readonly onFarFromEndChange: (far: boolean) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onOpenTask: (target: AssistantTaskTarget) => void;
+  readonly onShowTasks: () => void;
   readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
   readonly onSetTaskDone: (task: AssistantTask, done: boolean) => void;
   readonly onStartTask: (task: AssistantTask) => void;
@@ -391,6 +393,31 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
     }
     return byMessage;
   }, [props.savedTasks, savedTaskRowIdsInFeed]);
+  const savedTaskTailRowIds = useMemo(() => {
+    const linkedTaskCountByMessageId = new Map<string, number>();
+    for (const [messageId, list] of manualTasksByMessageId) {
+      linkedTaskCountByMessageId.set(messageId, list.length);
+    }
+    return savedTaskGroupTailRowIds(
+      rows.map((row) =>
+        row.kind === "saved-task"
+          ? { id: row.id, kind: row.kind, taskId: row.taskId }
+          : row.kind === "assistant"
+            ? {
+                id: row.id,
+                kind: row.kind,
+                hasText: row.text.length > 0,
+                hasBriefing: row.briefing !== null,
+              }
+            : { id: row.id, kind: row.kind },
+      ),
+      {
+        tasksLoaded: props.tasksLoaded,
+        savedTaskById,
+        linkedTaskCountByMessageId,
+      },
+    );
+  }, [manualTasksByMessageId, props.tasksLoaded, rows, savedTaskById]);
 
   const frameWidth = Math.max(240, (viewportSize.width > 0 ? viewportSize.width : width) - 32);
   const markdownWidth = frameWidth - CARD_PADDING * 2;
@@ -476,6 +503,7 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
           props.childApprovals,
           props.doneTaskIds,
           props.savedTasks,
+          savedTaskTailRowIds,
           props.tasksLoaded,
           props.canAddTask,
           props.canOperateTasks,
@@ -635,6 +663,12 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
                           onDelete={props.onDeleteTask}
                         />
                       ))}
+                      {savedTaskTailRowIds.has(item.id) ? (
+                        <ViewAllTasksButton
+                          label={gt("View all tasks")}
+                          onPress={props.onShowTasks}
+                        />
+                      ) : null}
                     </View>
                   ) : null}
                   {item.briefing ? (
@@ -652,9 +686,10 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
             case "saved-task": {
               const live = savedTaskById.get(item.taskId as AssistantTask["id"]) ?? null;
               if (live?.status === "dismissed" || (props.tasksLoaded && !live)) return null;
-              if (live) {
-                return (
-                  <View className="py-1.5">
+              const showViewAllTasks = savedTaskTailRowIds.has(item.id);
+              return (
+                <View className="gap-2 py-1.5">
+                  {live ? (
                     <AssistantDuetTaskRow
                       variant="card"
                       task={live}
@@ -666,46 +701,46 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
                       onSetDone={props.onSetTaskDone}
                       onDelete={props.onDeleteTask}
                     />
-                  </View>
-                );
-              }
-              return (
-                <View className="py-1.5">
-                  <View className="flex-row items-center gap-3 rounded-2xl border border-border/70 bg-grouped-card px-3.5 py-2.5">
-                    <View className="w-6 items-center justify-center">
-                      <SymbolView
-                        name="circle.dashed"
-                        size={20}
-                        tintColorClassName="accent-icon-muted"
-                      />
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityHint={gt("Opens the task")}
-                      onPress={() =>
-                        props.onOpenTask({ kind: "task", taskId: item.taskId, title: item.title })
-                      }
-                      className="min-w-0 flex-1 gap-0.5 active:opacity-60"
-                    >
-                      <Text
-                        numberOfLines={1}
-                        className="text-[15.5px] leading-5 font-t3-semibold text-foreground"
+                  ) : (
+                    <View className="flex-row items-center gap-3 rounded-2xl border border-border/70 bg-grouped-card px-3.5 py-2.5">
+                      <View className="w-6 items-center justify-center">
+                        <SymbolView
+                          name="circle.dashed"
+                          size={20}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityHint={gt("Opens the task")}
+                        onPress={() =>
+                          props.onOpenTask({ kind: "task", taskId: item.taskId, title: item.title })
+                        }
+                        className="min-w-0 flex-1 gap-0.5 active:opacity-60"
                       >
-                        {item.title}
-                      </Text>
-                      <Text
-                        numberOfLines={1}
-                        className="text-[13.5px] leading-5 text-foreground-muted"
-                      >
-                        {gt("Suggested", { $context: "task status, proposed by the Assistant" })}
-                      </Text>
-                    </Pressable>
-                    <View className="h-9 items-center justify-center rounded-full border border-border/80 bg-card px-4 opacity-45">
-                      <Text className="text-sm font-t3-semibold text-foreground">
-                        {gt("Start")}
-                      </Text>
+                        <Text
+                          numberOfLines={1}
+                          className="text-[15.5px] leading-5 font-t3-semibold text-foreground"
+                        >
+                          {item.title}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          className="text-[13.5px] leading-5 text-foreground-muted"
+                        >
+                          {gt("Suggested", { $context: "task status, proposed by the Assistant" })}
+                        </Text>
+                      </Pressable>
+                      <View className="h-9 items-center justify-center rounded-full border border-border/80 bg-card px-4 opacity-45">
+                        <Text className="text-sm font-t3-semibold text-foreground">
+                          {gt("Start")}
+                        </Text>
+                      </View>
                     </View>
-                  </View>
+                  )}
+                  {showViewAllTasks ? (
+                    <ViewAllTasksButton label={gt("View all tasks")} onPress={props.onShowTasks} />
+                  ) : null}
                 </View>
               );
             }
@@ -758,3 +793,20 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
     </View>
   );
 });
+
+function ViewAllTasksButton(props: { readonly label: string; readonly onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      className="mt-0.5 self-start flex-row items-center gap-1.5 rounded-full border border-border/80 bg-card px-3.5 py-2 active:opacity-70"
+    >
+      <SymbolView name="checklist" size={14} tintColorClassName="accent-foreground" />
+      <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+        {props.label}
+      </Text>
+      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
+    </Pressable>
+  );
+}

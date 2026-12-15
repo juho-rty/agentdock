@@ -1,3 +1,4 @@
+import { savedTaskGroupTailRowIds } from "@t3tools/client-runtime/assistant-feed";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
@@ -29,6 +30,7 @@ import {
   CircleDashedIcon,
   EllipsisIcon,
   FileIcon,
+  ListChecksIcon,
   ListPlusIcon,
   PlayIcon,
   Redo2Icon,
@@ -354,7 +356,9 @@ interface AssistantFeedRowItemProps {
   readonly doneTaskIds: ReadonlySet<string>;
   readonly busyTaskId: AssistantTask["id"] | null;
   readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly showViewAllTasks: boolean;
   readonly onOpenDetail: (search: AssistantTaskSearch) => void;
+  readonly onShowTasks?: (() => void) | undefined;
   readonly onOpenSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onOpenMessageAddTask: (messageId: string, text: string) => void;
@@ -388,6 +392,8 @@ function assistantFeedRowItemPropsEqual(
     prev.savedTask === next.savedTask &&
     prev.busyTaskId === next.busyTaskId &&
     prev.respondingApprovalId === next.respondingApprovalId &&
+    prev.showViewAllTasks === next.showViewAllTasks &&
+    prev.onShowTasks === next.onShowTasks &&
     (prev.linkedTasks === next.linkedTasks ||
       (prev.linkedTasks.length === next.linkedTasks.length &&
         prev.linkedTasks.every((task, index) => task === next.linkedTasks[index]))) &&
@@ -404,6 +410,25 @@ function assistantFeedRowItemPropsEqual(
     prev.onStopTask === next.onStopTask &&
     prev.onRespondApproval === next.onRespondApproval &&
     prev.onExpandImage === next.onExpandImage
+  );
+}
+
+function ViewAllTasksButton(props: {
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card px-3.5 py-1.5 text-sm font-medium text-foreground shadow-2xs transition-colors outline-none hover:border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
+    >
+      <ListChecksIcon aria-hidden className="size-4 shrink-0 text-foreground" />
+      <span>{props.label}</span>
+      <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>
   );
 }
 
@@ -542,6 +567,13 @@ const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: Assistant
               onDelete={props.ready ? props.onRequestDeleteTask : undefined}
             />
           ))}
+          {props.linkedTasks.length > 0 && props.showViewAllTasks && props.onShowTasks ? (
+            <ViewAllTasksButton
+              label={gt("View all tasks")}
+              disabled={!props.ready}
+              onClick={props.onShowTasks}
+            />
+          ) : null}
           {row.briefing ? (
             fixedAt ? (
               <AssistantBriefingCard
@@ -564,32 +596,40 @@ const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: Assistant
     case "saved-task": {
       const live = props.savedTask;
       if (live?.status === "dismissed" || (props.tasksAvailable && !live)) return null;
-      if (live) {
-        return (
-          <AssistantDuetTaskRow
-            variant="card"
-            task={live}
-            busy={props.busyTaskId === live.id}
-            disabled={!props.ready}
-            onOpen={(task) => props.onOpenDetail({ task: task.id })}
-            onStart={props.onStartSavedTask}
-            onSetDone={props.onSetTaskDone}
-            onDelete={props.ready ? props.onRequestDeleteTask : undefined}
-          />
-        );
-      }
       return (
-        <button
-          type="button"
-          onClick={() => props.onOpenDetail({ task: row.taskId })}
-          className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border/70 bg-card px-4 py-2.5 text-left shadow-2xs transition-colors outline-none hover:border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        >
-          <CircleDashedIcon aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-            {row.title}
-          </span>
-          <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
-        </button>
+        <div className="flex flex-col gap-2">
+          {live ? (
+            <AssistantDuetTaskRow
+              variant="card"
+              task={live}
+              busy={props.busyTaskId === live.id}
+              disabled={!props.ready}
+              onOpen={(task) => props.onOpenDetail({ task: task.id })}
+              onStart={props.onStartSavedTask}
+              onSetDone={props.onSetTaskDone}
+              onDelete={props.ready ? props.onRequestDeleteTask : undefined}
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => props.onOpenDetail({ task: row.taskId })}
+              className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border/70 bg-card px-4 py-2.5 text-left shadow-2xs transition-colors outline-none hover:border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <CircleDashedIcon aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+                {row.title}
+              </span>
+              <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
+            </button>
+          )}
+          {props.showViewAllTasks && props.onShowTasks ? (
+            <ViewAllTasksButton
+              label={gt("View all tasks")}
+              disabled={!props.ready}
+              onClick={props.onShowTasks}
+            />
+          ) : null}
+        </div>
       );
     }
     case "task":
@@ -637,6 +677,7 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
   readonly capturePrependAnchor: () => StickToBottomPrependAnchor | null;
   readonly restorePrependAnchor: (anchor: StickToBottomPrependAnchor) => void;
   readonly onOpenDetail: (search: AssistantTaskSearch) => void;
+  readonly onShowTasks?: (() => void) | undefined;
   readonly onOpenSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
   readonly onOpenThread: (ref: ScopedThreadRef) => void;
   readonly onOpenMessageAddTask: (messageId: string, text: string) => void;
@@ -676,6 +717,29 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
   const hasHiddenLocalRows = anchorIndex > 0;
   const canLoadEarlier = hasHiddenLocalRows || props.hasMoreHistory || props.historyError !== null;
   const showFeed = props.rows.length > 0 || props.liveStatusLabel !== null;
+  const linkedTaskCountByMessageId = new Map<string, number>();
+  for (const [messageId, list] of props.manualLinkedTasksByMessageId) {
+    linkedTaskCountByMessageId.set(messageId, list.length);
+  }
+  const savedTaskTailRowIds = savedTaskGroupTailRowIds(
+    visibleRows.map((row) =>
+      row.kind === "saved-task"
+        ? { id: row.id, kind: row.kind, taskId: row.taskId }
+        : row.kind === "assistant"
+          ? {
+              id: row.id,
+              kind: row.kind,
+              hasText: row.text.length > 0,
+              hasBriefing: row.briefing !== null,
+            }
+          : { id: row.id, kind: row.kind },
+    ),
+    {
+      tasksLoaded: props.tasksAvailable,
+      savedTaskById: props.savedTaskById,
+      linkedTaskCountByMessageId,
+    },
+  );
 
   const firstVisibleRowId = visibleRows[0]?.id ?? null;
   const pendingPrependRef = useRef<{
@@ -779,7 +843,9 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
               }
               busyTaskId={rowBusyTaskId}
               respondingApprovalId={rowRespondingApprovalId}
+              showViewAllTasks={Boolean(props.onShowTasks) && savedTaskTailRowIds.has(row.id)}
               onOpenDetail={props.onOpenDetail}
+              onShowTasks={props.onShowTasks}
               onOpenSuggestion={props.onOpenSuggestion}
               onOpenThread={props.onOpenThread}
               onOpenMessageAddTask={props.onOpenMessageAddTask}
@@ -948,7 +1014,8 @@ export function AssistantPage() {
     });
   });
   const openGeneralSettings = () => void navigate({ to: "/settings/general" });
-  const toggleView = () => assistant.setView(assistant.view === "tasks" ? "chat" : "tasks");
+  const showTasksView = useStableCallback(() => assistant.setView("tasks"));
+  const backToChat = () => assistant.setView("chat");
   const openManualAddTask = () => {
     setAddTaskSource((current) => ({ kind: "manual", nonce: (current?.nonce ?? 0) + 1 }));
   };
@@ -1214,6 +1281,7 @@ export function AssistantPage() {
             capturePrependAnchor={capturePrependAnchor}
             restorePrependAnchor={restorePrependAnchor}
             onOpenDetail={openDetail}
+            onShowTasks={showTasksView}
             onOpenSuggestion={openSuggestion}
             onOpenThread={openThread}
             onOpenMessageAddTask={openMessageAddTask}
@@ -1254,12 +1322,12 @@ export function AssistantPage() {
             tasksActive={assistant.view === "tasks"}
             tasksBadge={assistant.attentionCount + assistant.activeTaskCount}
             ready={ready}
-            onToggleView={toggleView}
+            onBackToChat={backToChat}
             onAvatarPress={() => {
               assistant.setView("chat");
               stickToBottom();
             }}
-            onTasksPress={toggleView}
+            onTasksPress={showTasksView}
             onAddTask={openManualAddTask}
           />
         </AssistantFloatingHeader>

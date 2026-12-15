@@ -431,3 +431,68 @@ export function groupAssistantTasksForDuetView<T extends AssistantDuetTaskLike>(
     done: filter === "all" || filter === "done" ? doneAll : [],
   };
 }
+
+export interface AssistantSavedTaskGroupCandidateRow {
+  readonly id: string;
+  readonly kind: string;
+  readonly taskId?: string | undefined;
+  readonly hasText?: boolean | undefined;
+  readonly hasBriefing?: boolean | undefined;
+}
+
+/**
+ * Row IDs that finish a consecutive run of visible saved-task cards in the Assistant chat feed,
+ * so "View all tasks" renders once at the end of each single card or multi-card bundle.
+ */
+export function savedTaskGroupTailRowIds(
+  rows: ReadonlyArray<AssistantSavedTaskGroupCandidateRow>,
+  options: {
+    readonly tasksLoaded: boolean;
+    readonly savedTaskById: ReadonlyMap<string, { readonly status: string }>;
+    readonly linkedTaskCountByMessageId: ReadonlyMap<string, number>;
+  },
+): ReadonlySet<string> {
+  const isVisibleSavedTaskRow = (row: AssistantSavedTaskGroupCandidateRow): boolean => {
+    if (row.kind !== "saved-task" || !row.taskId) return false;
+    const live = options.savedTaskById.get(row.taskId);
+    return !(live?.status === "dismissed" || (options.tasksLoaded && !live));
+  };
+
+  const linkedCount = (row: AssistantSavedTaskGroupCandidateRow): number =>
+    row.kind === "assistant" ? (options.linkedTaskCountByMessageId.get(row.id) ?? 0) : 0;
+
+  const isInvisibleRow = (row: AssistantSavedTaskGroupCandidateRow): boolean =>
+    (row.kind === "saved-task" && !isVisibleSavedTaskRow(row)) ||
+    (row.kind === "assistant" && !row.hasText && !row.hasBriefing && linkedCount(row) === 0);
+
+  const nextRenderedRowAfter = (startIndex: number): AssistantSavedTaskGroupCandidateRow | null => {
+    for (let index = startIndex + 1; index < rows.length; index++) {
+      const candidate = rows[index]!;
+      if (!isInvisibleRow(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  const continuesSavedTaskBundle = (row: AssistantSavedTaskGroupCandidateRow | null): boolean => {
+    if (row === null) return false;
+    if (isVisibleSavedTaskRow(row)) return true;
+    return row.kind === "assistant" && !row.hasText && linkedCount(row) > 0;
+  };
+
+  const tailIds = new Set<string>();
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    if (isVisibleSavedTaskRow(row)) {
+      if (!continuesSavedTaskBundle(nextRenderedRowAfter(index))) {
+        tailIds.add(row.id);
+      }
+      continue;
+    }
+    if (linkedCount(row) > 0) {
+      if (row.hasBriefing || !continuesSavedTaskBundle(nextRenderedRowAfter(index))) {
+        tailIds.add(row.id);
+      }
+    }
+  }
+  return tailIds;
+}

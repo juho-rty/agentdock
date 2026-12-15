@@ -244,7 +244,7 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="left">
           {rootBack ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("Back")}
+              accessibilityLabel={props.backAccessibilityLabel ?? gt("Back")}
               icon="chevron.left"
               onPress={rootBack}
               separateBackground
@@ -304,7 +304,11 @@ export function AppBar(props: AppBarProps) {
             ),
           )}
           {visibleMenus.map(createNativeHeaderMenu)}
-          {props.trailing}
+          {props.trailing ? (
+            <Toolbar.Custom>
+              <View collapsable={false}>{props.trailing}</View>
+            </Toolbar.Custom>
+          ) : null}
           {props.confirm?.loading ? (
             <Toolbar.Custom>
               <View

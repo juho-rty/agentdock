@@ -45,6 +45,7 @@ import { useHardwareBack } from "../../lib/backHandler";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { fileRoutePathSegments } from "../files/filePath";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -70,8 +71,97 @@ interface AssistantHeader {
   readonly titleContent: ReactNode;
   readonly leading: AppBarAction | null;
   readonly trailing: ReadonlyArray<AppBarAction>;
+  readonly trailingNode: ReactNode;
   readonly deleteTask: (() => void) | null;
   readonly back: (() => void) | null;
+  readonly backLabel: string | null;
+}
+
+function AssistantChatBarActions(props: {
+  readonly label: string;
+  readonly addTaskLabel: string;
+  readonly badge: number;
+  readonly attention: boolean;
+  readonly compact: boolean;
+  readonly tasksDisabled: boolean;
+  readonly addDisabled: boolean;
+  readonly onOpenTasks: () => void;
+  readonly onAddTask: () => void;
+}) {
+  const tasksAccessibilityLabel = props.badge > 0 ? `${props.label}, ${props.badge}` : props.label;
+  return (
+    <View
+      className={cn(
+        "h-9 flex-row items-center",
+        !NATIVE_LIQUID_GLASS_SUPPORTED && "rounded-full border border-border/80 bg-card",
+      )}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tasksAccessibilityLabel}
+        disabled={props.tasksDisabled}
+        onPress={props.onOpenTasks}
+        className={cn(
+          "h-9 flex-row items-center gap-1 active:opacity-60",
+          props.compact ? "pl-2.5 pr-2" : "pl-3 pr-2.5",
+        )}
+        style={{ opacity: props.tasksDisabled ? 0.45 : 1 }}
+      >
+        <SymbolView
+          name="checklist"
+          size={props.compact ? 14 : 15}
+          tintColorClassName="accent-foreground"
+        />
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.15}
+          className={cn(
+            "shrink-0 font-t3-semibold text-foreground",
+            props.compact ? "text-[13px]" : "text-[14px]",
+          )}
+        >
+          {props.label}
+        </Text>
+        {props.badge > 0 ? (
+          <View
+            className={cn(
+              "min-w-[18px] items-center justify-center rounded-full px-1 py-0.5",
+              props.attention ? "border border-warning-border bg-warning" : "bg-primary",
+            )}
+          >
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.15}
+              className={cn(
+                "text-[11px] leading-[13px] font-t3-bold tabular-nums",
+                props.attention ? "text-warning-foreground" : "text-primary-foreground",
+              )}
+            >
+              {props.badge}
+            </Text>
+          </View>
+        ) : null}
+      </Pressable>
+      <View className="h-4 w-px bg-border/70" />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.addTaskLabel}
+        disabled={props.addDisabled}
+        onPress={props.onAddTask}
+        className={cn(
+          "h-9 items-center justify-center active:opacity-60",
+          props.compact ? "w-8" : "w-9",
+        )}
+        style={{ opacity: props.addDisabled ? 0.45 : 1 }}
+      >
+        <SymbolView
+          name="plus"
+          size={props.compact ? 15 : 16}
+          tintColorClassName="accent-foreground"
+        />
+      </Pressable>
+    </View>
+  );
 }
 
 /** Breathing room between the last message row and the floating composer overlay. */
@@ -111,6 +201,7 @@ function Assistant({
   const bar = useBarOverlap();
   const insets = useSafeAreaInsets();
   const composerInset = useComposerBottomInset();
+  const compactHeader = useWindowDimensions().width < 390;
   const state = usePersistentAssistant(workspace, source);
   // Resting tab-bar clearance stays constant while the keyboard animates so the composer and
   // chat feed never double-shift or bounce when the keyboard opens or closes.
@@ -150,6 +241,14 @@ function Assistant({
   const working = state.activeThreadBusy;
   const attention = state.attentionCount > 0;
   const taskBadge = state.attentionCount + state.activeTaskCount;
+  const addTaskAction: AppBarAction = {
+    icon: "plus",
+    accessibilityLabel: gt("Add task"),
+    separateBackground: false,
+    onPress: openManualAddTask,
+    disabled: !state.canOperate || !state.tasksLoaded,
+  };
+  const openTasksView = () => state.showView("tasks");
 
   let header: AssistantHeader;
   if (detail) {
@@ -178,6 +277,7 @@ function Assistant({
             },
           ]
         : [],
+      trailingNode: null,
       deleteTask:
         task && state.canOperate
           ? () =>
@@ -186,64 +286,81 @@ function Assistant({
               })
           : null,
       back: state.goBack,
+      backLabel: gt("Back"),
+    };
+  } else if (view === "tasks") {
+    header = {
+      title: gt("Tasks"),
+      titleContent: (
+        <Text className="text-[17px] font-t3-semibold text-foreground">{gt("Tasks")}</Text>
+      ),
+      leading: null,
+      trailing: [addTaskAction],
+      trailingNode: null,
+      deleteTask: null,
+      back: () => state.showView("chat"),
+      backLabel: gt("Back to chat"),
     };
   } else {
     header = {
-      title: view === "tasks" ? gt("Tasks") : gt("Assistant"),
-      // Centered "Tasks" title on Tasks view (Claude Duet); centered Assistant avatar on Chat view.
-      titleContent:
-        view === "tasks" ? (
-          <Text className="text-[17px] font-t3-semibold text-foreground">{gt("Tasks")}</Text>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              attention
-                ? gt("Assistant needs your attention")
-                : working
-                  ? gt("Assistant is working")
-                  : gt("Assistant")
-            }
-            onPress={() => state.showView("chat")}
-            className="size-11 items-center justify-center rounded-full border border-border/80 bg-card"
-          >
-            <AssistantAvatar size={24} />
-            {working || attention ? (
-              <View
-                className={cn(
-                  "absolute right-0.5 bottom-0.5 size-3 rounded-full border-2 border-card",
-                  attention ? "bg-warning-foreground" : "bg-foreground",
-                )}
-              />
-            ) : null}
-          </Pressable>
-        ),
-      leading: {
-        icon: view === "chat" ? "bubble.left" : "checklist",
-        accessibilityLabel: view === "chat" ? gt("Show tasks") : gt("Show chat"),
-        disabled: !ready,
-        onPress: () => state.showView(view === "chat" ? "tasks" : "chat"),
-      },
+      title: gt("Assistant"),
+      titleContent: (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            attention
+              ? gt("Assistant needs your attention")
+              : working
+                ? gt("Assistant is working")
+                : gt("Assistant")
+          }
+          onPress={() => state.showView("chat")}
+          className={cn(
+            "items-center justify-center rounded-full border border-border/80 bg-card",
+            compactHeader ? "size-9" : "size-10",
+          )}
+        >
+          <AssistantAvatar size={compactHeader ? 20 : 22} />
+          {working || attention ? (
+            <View
+              className={cn(
+                "absolute right-0.5 bottom-0.5 size-2.5 rounded-full border-2 border-card",
+                attention ? "bg-warning-foreground" : "bg-foreground",
+              )}
+            />
+          ) : null}
+        </Pressable>
+      ),
+      leading: null,
       trailing: [
         {
-          icon: "square.grid.2x2",
+          icon: "checklist",
+          label: gt("Tasks"),
           accessibilityLabel: gt("Tasks"),
-          selected: view === "tasks",
           badge: taskBadge,
+          badgeTone: attention ? "warning" : "default",
           separateBackground: false,
-          onPress: () => state.showView(view === "tasks" ? "chat" : "tasks"),
+          onPress: openTasksView,
           disabled: !ready,
         },
-        {
-          icon: "plus",
-          accessibilityLabel: gt("Add task"),
-          separateBackground: false,
-          onPress: openManualAddTask,
-          disabled: !state.canOperate || !state.tasksLoaded,
-        },
+        addTaskAction,
       ],
+      trailingNode: (
+        <AssistantChatBarActions
+          label={gt("Tasks")}
+          addTaskLabel={gt("Add task")}
+          badge={taskBadge}
+          attention={attention}
+          compact={compactHeader}
+          tasksDisabled={!ready}
+          addDisabled={!state.canOperate || !state.tasksLoaded}
+          onOpenTasks={openTasksView}
+          onAddTask={openManualAddTask}
+        />
+      ),
       deleteTask: null,
       back: null,
+      backLabel: null,
     };
   }
   const deleteAction: AppBarAction | null = header.deleteTask
@@ -255,7 +372,11 @@ function Assistant({
       }
     : null;
   const backAction: AppBarAction | null = header.back
-    ? { icon: "arrow.left", accessibilityLabel: gt("Back"), onPress: header.back }
+    ? {
+        icon: "arrow.left",
+        accessibilityLabel: header.backLabel ?? gt("Back"),
+        onPress: header.back,
+      }
     : null;
 
   const notice = state.error
@@ -286,14 +407,21 @@ function Assistant({
           topScrollEdgeEffect="hidden"
           {...(header.titleContent ? { titleContent: header.titleContent } : {})}
           {...(header.leading ? { leadingAction: header.leading } : {})}
-          actions={inBarOrder([...header.trailing, ...(deleteAction ? [deleteAction] : [])])}
+          actions={
+            header.trailingNode
+              ? []
+              : inBarOrder([...header.trailing, ...(deleteAction ? [deleteAction] : [])])
+          }
+          {...(header.trailingNode ? { trailing: header.trailingNode } : {})}
           {...(header.back ? { onBack: header.back, guardBack: true } : {})}
+          {...(header.backLabel ? { backAccessibilityLabel: header.backLabel } : {})}
           optionsVersion={[
             view,
             ready,
             working,
             attention,
             taskBadge,
+            compactHeader,
             detail?.title,
             detail?.done,
             header.deleteTask !== null,
@@ -304,9 +432,14 @@ function Assistant({
       ) : (
         <SheetHeader
           title={header.title}
-          actions={inBarOrder([...header.trailing, ...(deleteAction ? [deleteAction] : [])])}
+          actions={
+            header.trailingNode
+              ? []
+              : inBarOrder([...header.trailing, ...(deleteAction ? [deleteAction] : [])])
+          }
+          {...(header.trailingNode ? { trailing: header.trailingNode } : {})}
           {...(header.back
-            ? { onClose: header.back, accessibilityLabel: gt("Back") }
+            ? { onClose: header.back, accessibilityLabel: header.backLabel ?? gt("Back") }
             : { onClose: () => navigation.goBack() })}
         />
       )}
@@ -648,6 +781,7 @@ function AssistantMainPane({
             onFarFromEndChange={setFarFromEnd}
             onOpenThread={state.openThread}
             onOpenTask={state.openTaskDetail}
+            onShowTasks={() => state.showView("tasks")}
             onAddTaskFromMessage={handleAddTaskFromMessage}
             onSetTaskDone={handleSetTaskDoneFromFeed}
             onDeleteTask={handleDeleteTaskFromFeed}

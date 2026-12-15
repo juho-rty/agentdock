@@ -241,6 +241,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("gt-react-native", () => ({
   useGT: () => (text: string) => text,
+  useLocale: () => "en",
   useMessages: () => (msg: unknown) => (typeof msg === "string" ? msg : String(msg)),
   msg: (text: string) => text,
 }));
@@ -267,6 +268,9 @@ vi.mock("@effect/atom-react", () => ({
     if (label.startsWith("childApprovals:")) return ports.childApprovals;
     return null;
   },
+}));
+vi.mock("../../native/native-glass", () => ({
+  NATIVE_LIQUID_GLASS_SUPPORTED: true,
 }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollView: Box,
@@ -421,12 +425,28 @@ vi.mock("../../components/ui/AppBar", () => ({
     title,
     leadingAction,
     actions,
+    trailing,
+    onBack,
+    backAccessibilityLabel,
   }: {
     title: string;
     leadingAction?: { accessibilityLabel?: string; onPress: () => void; disabled?: boolean };
-    actions?: Array<{ accessibilityLabel?: string; onPress: () => void; disabled?: boolean }>;
+    actions?: Array<{
+      accessibilityLabel?: string;
+      label?: string;
+      onPress: () => void;
+      disabled?: boolean;
+    }>;
+    trailing?: ReactNode;
+    onBack?: () => void;
+    backAccessibilityLabel?: string;
   }) => (
     <header>
+      {onBack ? (
+        <button data-slot="back" aria-label={backAccessibilityLabel ?? "Back"} onClick={onBack}>
+          {backAccessibilityLabel ?? "Back"}
+        </button>
+      ) : null}
       {leadingAction ? (
         <button
           data-slot="leading"
@@ -445,9 +465,10 @@ vi.mock("../../components/ui/AppBar", () => ({
           disabled={action.disabled}
           onClick={action.onPress}
         >
-          {action.accessibilityLabel}
+          {action.label ?? action.accessibilityLabel}
         </button>
       ))}
+      {trailing}
     </header>
   ),
 }));
@@ -1323,7 +1344,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
   });
 
-  it("places the view toggle in the top-left AppBar slot, hides heuristic chips, renders Duet inline task cards, and supports manual Add as task", async () => {
+  it("labels the Chat Tasks button, hides duplicate toggles, opens Tasks from bundled saved cards, and preserves Task detail back navigation", async () => {
     ports.assistantTasks = {
       tasks: [
         {
@@ -1343,6 +1364,20 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
           resources: [],
           createdAt: "2026-12-14T10:00:00.000Z",
           updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+        {
+          id: "task:inline-2",
+          title: "Enable GitHub 2FA",
+          summary: "Turn on two-factor authentication.",
+          description: "Security policy update.",
+          priority: "important",
+          status: "suggested",
+          noticedAt: "2026-12-14T10:05:00.000Z",
+          steps: [],
+          updates: [],
+          resources: [],
+          createdAt: "2026-12-14T10:05:00.000Z",
+          updatedAt: "2026-12-14T10:05:00.000Z",
         },
       ],
       reminders: { status: "ok", listName: "AgentDock" },
@@ -1372,6 +1407,21 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
           },
         },
       } as unknown as OrchestrationV2ProjectedTurnItem,
+      {
+        visibility: "visible",
+        item: {
+          type: "dynamic_tool",
+          id: "item:save-task-2",
+          toolName: "assistant_task_save",
+          status: "completed",
+          output: {
+            task: {
+              id: "task:inline-2",
+              title: "Enable GitHub 2FA",
+            },
+          },
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
     ];
 
     await act(async () => {
@@ -1380,22 +1430,25 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
 
     expect(container.querySelector('button[aria-label="New conversation"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Conversations"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Add task"]')).toBeTruthy();
-
-    const leadingToggle = container.querySelector(
-      'header button[data-slot="leading"][aria-label="Show tasks"]',
+    expect(container.querySelector('header button[data-slot="leading"]')).toBeNull();
+    expect(container.querySelector('header button[data-slot="back"]')).toBeNull();
+    const headerTasksButton = container.querySelector(
+      'header button[aria-label="Tasks"]',
     ) as HTMLButtonElement | null;
-    expect(leadingToggle).toBeTruthy();
+    expect(headerTasksButton?.textContent).toContain("Tasks");
+    expect(container.querySelector('header button[aria-label="Add task"]')).toBeTruthy();
 
     // No heuristic chip buttons appear under multi-bullet Assistant replies.
     expect(container.querySelector('button[aria-label="Add task: {title}"]')).toBeNull();
     expect(container.textContent).not.toContain("Add to tasks");
     expect(container.textContent).not.toContain("Add another task");
 
-    // Inline saved-task renders the Duet card row without step counters, with a direct Delete control.
+    // Consecutive saved-task cards show one shared "View all tasks" button at the end.
     expect(container.textContent).toContain("Submit exposure list");
-    expect(container.textContent).toContain("Send six names to the office.");
-    expect(container.textContent).not.toContain("steps");
+    expect(container.textContent).toContain("Enable GitHub 2FA");
+    const viewAllButtons = container.querySelectorAll('button[aria-label="View all tasks"]');
+    expect(viewAllButtons).toHaveLength(1);
+
     const deleteTaskButton = container.querySelector(
       'button[aria-label="Delete task"]',
     ) as HTMLButtonElement | null;
@@ -1456,12 +1509,35 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
       },
     });
 
-    // Tapping the top-left button switches to Tasks and flips its label to Show chat.
+    // Tapping "View all tasks" switches to Tasks view with Back to chat left and only Add task right.
     await act(async () => {
-      leadingToggle!.click();
+      (viewAllButtons[0] as HTMLButtonElement).click();
+    });
+    expect(container.querySelector("header h1")?.textContent).toBe("Tasks");
+    const backToChat = container.querySelector(
+      'header button[data-slot="back"][aria-label="Back to chat"]',
+    ) as HTMLButtonElement | null;
+    expect(backToChat).toBeTruthy();
+    expect(container.querySelector('header button[aria-label="Tasks"]')).toBeNull();
+    expect(container.querySelector('header button[aria-label="Add task"]')).toBeTruthy();
+
+    // Opening Task detail keeps Back returning to Tasks, then Back to chat returns to Chat.
+    const detailTrigger = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Submit exposure list"),
+    );
+    expect(detailTrigger).toBeTruthy();
+    await act(async () => {
+      detailTrigger!.click();
+    });
+    const detailBack = container.querySelector(
+      'header button[data-slot="back"][aria-label="Back"]',
+    ) as HTMLButtonElement | null;
+    expect(detailBack).toBeTruthy();
+    await act(async () => {
+      detailBack!.click();
     });
     expect(
-      container.querySelector('header button[data-slot="leading"][aria-label="Show chat"]'),
+      container.querySelector('header button[data-slot="back"][aria-label="Back to chat"]'),
     ).toBeTruthy();
 
     // Quick-adding a bulleted list in Tasks creates one separate task per job.
@@ -1487,6 +1563,16 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(ports.createAssistantTask.mock.calls[1]?.[0]).toMatchObject({
       input: { title: "Send email" },
     });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          'header button[data-slot="back"][aria-label="Back to chat"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+    expect(container.querySelector('header button[data-slot="back"]')).toBeNull();
+    expect(container.querySelector('header button[aria-label="Tasks"]')).toBeTruthy();
   });
 
   it("renders the inline model & effort picker card, hides disabled providers, and submits the chosen target on Start", async () => {

@@ -13,6 +13,7 @@ import {
   isAssistantThreadParkedOnBackgroundWork,
   latestAssistantTaskItemIds,
   parseAssistantTaskMessage,
+  savedTaskGroupTailRowIds,
   selectAssistantConversationThreads,
 } from "./assistantFeed.ts";
 
@@ -347,5 +348,58 @@ describe("isAssistantShellActive", () => {
         },
       }),
     ).toBe(true);
+  });
+});
+
+describe("savedTaskGroupTailRowIds", () => {
+  it("marks only the last visible card in each consecutive saved-task bundle", () => {
+    const savedTaskById = new Map([
+      ["t1", { status: "suggested" }],
+      ["t2", { status: "suggested" }],
+      ["t3", { status: "dismissed" }],
+      ["t4", { status: "started" }],
+    ]);
+
+    const tails = savedTaskGroupTailRowIds(
+      [
+        { id: "a1", kind: "assistant", hasText: true, hasBriefing: false },
+        { id: "st1", kind: "saved-task", taskId: "t1" },
+        { id: "st2", kind: "saved-task", taskId: "t2" },
+        { id: "st3", kind: "saved-task", taskId: "t3" },
+        { id: "u1", kind: "user" },
+        { id: "a2", kind: "assistant", hasText: true, hasBriefing: false },
+        { id: "st4", kind: "saved-task", taskId: "t4" },
+      ],
+      {
+        tasksLoaded: true,
+        savedTaskById,
+        linkedTaskCountByMessageId: new Map([["a2", 2]]),
+      },
+    );
+
+    expect([...tails]).toEqual(["st2", "st4"]);
+  });
+
+  it("handles manual linked tasks alone and deleted trailing saved tasks", () => {
+    const savedTaskById = new Map([
+      ["t1", { status: "suggested" }],
+      ["t2", { status: "suggested" }],
+    ]);
+
+    const tails = savedTaskGroupTailRowIds(
+      [
+        { id: "st1", kind: "saved-task", taskId: "t1" },
+        { id: "st-missing", kind: "saved-task", taskId: "deleted" },
+        { id: "u1", kind: "user" },
+        { id: "a1", kind: "assistant", hasText: true, hasBriefing: false },
+      ],
+      {
+        tasksLoaded: true,
+        savedTaskById,
+        linkedTaskCountByMessageId: new Map([["a1", 1]]),
+      },
+    );
+
+    expect([...tails]).toEqual(["st1", "a1"]);
   });
 });

@@ -5,8 +5,8 @@ import type {
 import { assistantDayPeriod } from "@t3tools/shared/assistantBriefing";
 import { useGT } from "gt-react";
 import {
+  ChevronLeftIcon,
   CircleCheckIcon,
-  LayoutGridIcon,
   ListChecksIcon,
   MessageCircleIcon,
   PlusIcon,
@@ -68,41 +68,49 @@ function PillIconButton({
   );
 }
 
-/** Floats over the conversation: view toggle left, monochrome avatar centered, Tasks and Add task on the right. */
+/** Floats over the conversation: Tasks/Add on chat right, Back-to-chat + Add on Tasks view. */
 export function AssistantTopBar(props: {
   readonly working: boolean;
   readonly attention: boolean;
   readonly tasksActive: boolean;
   readonly tasksBadge: number;
   readonly ready: boolean;
-  readonly onToggleView: () => void;
+  readonly onBackToChat: () => void;
   readonly onAvatarPress: () => void;
   readonly onTasksPress: () => void;
   readonly onAddTask: () => void;
 }) {
   const gt = useGT();
+  const tasksLabel = gt("Tasks");
+  const tasksAriaLabel = props.tasksBadge > 0 ? `${tasksLabel}, ${props.tasksBadge}` : tasksLabel;
   return (
-    <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3">
-      <div className="flex justify-start">
-        <Button
-          variant="glass"
-          size="icon-xl"
-          aria-label={props.tasksActive ? gt("Show chat") : gt("Show tasks")}
-          disabled={!props.ready}
-          onClick={props.onToggleView}
-        >
-          {props.tasksActive ? <ListChecksIcon /> : <MessageCircleIcon />}
-        </Button>
+    <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
+      <div className="flex min-w-0 justify-start">
+        {props.tasksActive ? (
+          <Button
+            variant="glass"
+            size="icon-xl"
+            aria-label={gt("Back to chat")}
+            disabled={!props.ready}
+            onClick={props.onBackToChat}
+          >
+            <ChevronLeftIcon />
+          </Button>
+        ) : null}
       </div>
       {props.tasksActive ? (
-        <span className="text-base font-semibold tracking-tight text-foreground">
-          {gt("Tasks")}
-        </span>
+        <span className="text-base font-semibold tracking-tight text-foreground">{tasksLabel}</span>
       ) : (
         <Button
           variant="glass"
           size="icon-xl"
-          aria-label={props.working ? gt("Assistant is working") : gt("Assistant")}
+          aria-label={
+            props.attention
+              ? gt("Assistant needs your attention")
+              : props.working
+                ? gt("Assistant is working")
+                : gt("Assistant")
+          }
           onClick={props.onAvatarPress}
         >
           <AgentDockMark className="size-5 text-foreground" />
@@ -117,37 +125,51 @@ export function AssistantTopBar(props: {
           ) : null}
         </Button>
       )}
-      <div className="flex justify-end">
-        <AssistantGlassPill>
-          <PillIconButton
-            active={props.tasksActive}
-            aria-pressed={props.tasksActive}
-            aria-label={gt("Tasks and routines")}
-            disabled={!props.ready}
-            onClick={props.onTasksPress}
-          >
-            <LayoutGridIcon />
-            {props.tasksBadge > 0 ? (
-              <span
-                className={cn(
-                  "absolute top-0 right-0 inline-flex min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
-                  props.attention
-                    ? "bg-warning text-warning-foreground"
-                    : "bg-foreground text-background",
-                )}
-              >
-                {props.tasksBadge}
-              </span>
-            ) : null}
-          </PillIconButton>
-          <PillIconButton
+      <div className="flex min-w-0 justify-end">
+        {props.tasksActive ? (
+          <Button
+            variant="glass"
+            size="icon-xl"
             aria-label={gt("Add task")}
             disabled={!props.ready}
             onClick={props.onAddTask}
           >
             <PlusIcon />
-          </PillIconButton>
-        </AssistantGlassPill>
+          </Button>
+        ) : (
+          <AssistantGlassPill>
+            <button
+              type="button"
+              aria-label={tasksAriaLabel}
+              disabled={!props.ready}
+              onClick={props.onTasksPress}
+              className="relative inline-flex h-9 cursor-pointer items-center gap-1 rounded-full ps-2.5 pe-2 text-sm font-medium text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60 sm:gap-1.5 sm:ps-3 sm:pe-2.5 [&_svg]:size-4"
+            >
+              <ListChecksIcon aria-hidden />
+              <span className="whitespace-nowrap">{tasksLabel}</span>
+              {props.tasksBadge > 0 ? (
+                <span
+                  className={cn(
+                    "inline-flex min-w-4 items-center justify-center rounded-full px-1.5 py-0.5 text-3xs leading-none font-semibold tabular-nums",
+                    props.attention
+                      ? "bg-warning text-warning-foreground"
+                      : "bg-foreground text-background",
+                  )}
+                >
+                  {props.tasksBadge}
+                </span>
+              ) : null}
+            </button>
+            <PillIconButton
+              aria-label={gt("Add task")}
+              disabled={!props.ready}
+              onClick={props.onAddTask}
+              className="size-9"
+            >
+              <PlusIcon />
+            </PillIconButton>
+          </AssistantGlassPill>
+        )}
       </div>
     </div>
   );

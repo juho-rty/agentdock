@@ -5,6 +5,8 @@ import type { AppSymbolName } from "./AppSymbol";
 
 export interface AppBarAction {
   readonly accessibilityLabel: string;
+  /** Optional short label rendered beside the icon in Assistant inline/custom bars. */
+  readonly label?: string;
   readonly icon: AppSymbolName;
   readonly onPress: () => void;
   readonly disabled?: boolean;
@@ -20,6 +22,7 @@ export interface AppBarAction {
   readonly separateBackground?: boolean;
   /** iOS 26: a count on the button; 0 hides it. */
   readonly badge?: number;
+  readonly badgeTone?: "default" | "warning";
 }
 
 export type AppBarMenuItem =
@@ -97,6 +100,7 @@ export interface AppBarProps {
   readonly menus?: ReadonlyArray<AppBarMenu>;
   readonly search?: AppBarSearch;
   readonly onBack?: () => void;
+  readonly backAccessibilityLabel?: string;
   /** Back runs `onBack` and swipe-back is off, so a `usePreventRemove` guard sees it first. */
   readonly guardBack?: boolean;
   /**

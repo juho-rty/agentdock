@@ -192,6 +192,9 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       titleContent={props.titleContent}
       subtitle={props.subtitle}
       onBack={props.onClose ? undefined : props.onBack}
+      {...(props.backAccessibilityLabel
+        ? { backAccessibilityLabel: props.backAccessibilityLabel }
+        : {})}
       leading={
         (props.onClose ? (
           <AndroidHeaderIconButton
@@ -278,7 +281,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
                   />
                 ) : props.onBack ? (
                   <ScreenHeaderButton
-                    accessibilityLabel={gt("Navigate up")}
+                    accessibilityLabel={props.backAccessibilityLabel ?? gt("Navigate up")}
                     icon="arrow.left"
                     onPress={props.onBack}
                   />
