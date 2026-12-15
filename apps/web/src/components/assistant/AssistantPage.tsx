@@ -77,16 +77,15 @@ import {
   ASSISTANT_FEED_INITIAL_WINDOW,
   ASSISTANT_FEED_WINDOW_STEP,
   assistantFeedBriefings,
+  assistantFeedRowsEqual,
   assistantSuggestionSearch,
   assistantTaskDetailFromTask,
   buildAssistantFeedRows,
   resolveAssistantTaskDetail,
-  stabilizeAssistantFeedRows,
   type AssistantFeedRow,
   type AssistantRoutineKind,
   type AssistantTaskDetail as AssistantTaskDetailModel,
   type AssistantTaskSearch,
-  type StableAssistantFeedRowsState,
 } from "./assistantPage.logic";
 import {
   useFarFromBottom,
@@ -325,7 +324,6 @@ const USER_BUBBLE_CLASS_NAME =
 
 const EMPTY_LINKED_TASKS: ReadonlyArray<AssistantTask> = [];
 const EMPTY_DONE_TASK_IDS: ReadonlySet<string> = new Set();
-const EMPTY_STABLE_ROWS: StableAssistantFeedRowsState = { rows: [], byId: new Map() };
 
 function AssistantLiveBriefingCard(props: {
   readonly briefing: AssistantBriefing;
@@ -344,7 +342,7 @@ function AssistantLiveBriefingCard(props: {
   );
 }
 
-const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: {
+interface AssistantFeedRowItemProps {
   readonly row: AssistantFeedRow;
   readonly environmentId: EnvironmentId | null;
   readonly workspaceRoot: string | undefined;
@@ -370,7 +368,46 @@ const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: {
     targetRef: ScopedThreadRef,
   ) => Promise<unknown>;
   readonly onExpandImage: (preview: ExpandedImagePreview) => void;
-}) {
+}
+
+function assistantFeedRowItemPropsEqual(
+  prev: AssistantFeedRowItemProps,
+  next: AssistantFeedRowItemProps,
+): boolean {
+  return (
+    assistantFeedRowsEqual(prev.row, next.row) &&
+    prev.environmentId === next.environmentId &&
+    prev.workspaceRoot === next.workspaceRoot &&
+    (prev.activeThreadRef === next.activeThreadRef ||
+      (prev.activeThreadRef !== null &&
+        next.activeThreadRef !== null &&
+        prev.activeThreadRef.environmentId === next.activeThreadRef.environmentId &&
+        prev.activeThreadRef.threadId === next.activeThreadRef.threadId)) &&
+    prev.tasksAvailable === next.tasksAvailable &&
+    prev.ready === next.ready &&
+    prev.savedTask === next.savedTask &&
+    prev.busyTaskId === next.busyTaskId &&
+    prev.respondingApprovalId === next.respondingApprovalId &&
+    (prev.linkedTasks === next.linkedTasks ||
+      (prev.linkedTasks.length === next.linkedTasks.length &&
+        prev.linkedTasks.every((task, index) => task === next.linkedTasks[index]))) &&
+    (prev.doneTaskIds === next.doneTaskIds ||
+      (prev.doneTaskIds.size === next.doneTaskIds.size &&
+        [...prev.doneTaskIds].every((id) => next.doneTaskIds.has(id)))) &&
+    prev.onOpenDetail === next.onOpenDetail &&
+    prev.onOpenSuggestion === next.onOpenSuggestion &&
+    prev.onOpenThread === next.onOpenThread &&
+    prev.onOpenMessageAddTask === next.onOpenMessageAddTask &&
+    prev.onStartSavedTask === next.onStartSavedTask &&
+    prev.onSetTaskDone === next.onSetTaskDone &&
+    prev.onRequestDeleteTask === next.onRequestDeleteTask &&
+    prev.onStopTask === next.onStopTask &&
+    prev.onRespondApproval === next.onRespondApproval &&
+    prev.onExpandImage === next.onExpandImage
+  );
+}
+
+const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: AssistantFeedRowItemProps) {
   const gt = useGT();
   const { row } = props;
   const fixedAt = row.kind === "assistant" && row.at !== null ? new Date(row.at) : null;
@@ -576,13 +613,7 @@ const AssistantFeedRowItem = memo(function AssistantFeedRowItem(props: {
         </div>
       ) : null;
   }
-});
-
-function initialWindowAnchor(rows: ReadonlyArray<AssistantFeedRow>): string | null {
-  return rows.length > ASSISTANT_FEED_INITIAL_WINDOW
-    ? rows[rows.length - ASSISTANT_FEED_INITIAL_WINDOW]!.id
-    : null;
-}
+}, assistantFeedRowItemPropsEqual);
 
 export const AssistantFeed = memo(function AssistantFeed(props: {
   readonly threadKey: string;
@@ -622,33 +653,25 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const [windowState, setWindowState] = useState<{
+  const [windowOverride, setWindowOverride] = useState<{
     readonly threadKey: string;
-    readonly hydrated: boolean;
+    readonly visibleCount: number;
     readonly anchorRowId: string | null;
-  }>(() => ({
-    threadKey: props.threadKey,
-    hydrated: props.rows.length > 0,
-    anchorRowId: initialWindowAnchor(props.rows),
-  }));
-  if (
-    windowState.threadKey !== props.threadKey ||
-    (!windowState.hydrated && props.rows.length > 0)
-  ) {
-    setWindowState({
-      threadKey: props.threadKey,
-      hydrated: props.rows.length > 0,
-      anchorRowId: initialWindowAnchor(props.rows),
-    });
+  } | null>(null);
+  const activeOverride =
+    windowOverride !== null && windowOverride.threadKey === props.threadKey ? windowOverride : null;
+  let anchorIndex = 0;
+  if (activeOverride !== null) {
+    if (activeOverride.anchorRowId === null) {
+      anchorIndex = 0;
+    } else {
+      const found = props.rows.findIndex((row) => row.id === activeOverride.anchorRowId);
+      anchorIndex =
+        found >= 0 ? found : Math.max(0, props.rows.length - activeOverride.visibleCount);
+    }
+  } else if (props.rows.length > ASSISTANT_FEED_INITIAL_WINDOW) {
+    anchorIndex = props.rows.length - ASSISTANT_FEED_INITIAL_WINDOW;
   }
-
-  const anchorIndex =
-    windowState.anchorRowId === null
-      ? 0
-      : Math.max(
-          0,
-          props.rows.findIndex((row) => row.id === windowState.anchorRowId),
-        );
   const visibleRows = anchorIndex > 0 ? props.rows.slice(anchorIndex) : props.rows;
   const hasHiddenLocalRows = anchorIndex > 0;
   const canLoadEarlier = hasHiddenLocalRows || props.hasMoreHistory || props.historyError !== null;
@@ -675,10 +698,11 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
     };
     if (hasHiddenLocalRows) {
       const nextIndex = Math.max(0, anchorIndex - ASSISTANT_FEED_WINDOW_STEP);
-      setWindowState((current) => ({
-        ...current,
+      setWindowOverride({
+        threadKey: props.threadKey,
+        visibleCount: props.rows.length - nextIndex,
         anchorRowId: nextIndex === 0 ? null : props.rows[nextIndex]!.id,
-      }));
+      });
       return;
     }
     if (props.hasMoreHistory && !props.loadingHistory) {
@@ -789,24 +813,6 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
   );
 });
 
-function useStableAssistantFeedRows(
-  identity: string,
-  rawRows: ReadonlyArray<AssistantFeedRow>,
-): ReadonlyArray<AssistantFeedRow> {
-  const [state, setState] = useState<{
-    readonly identity: string;
-    readonly source: ReadonlyArray<AssistantFeedRow> | null;
-    readonly stable: StableAssistantFeedRowsState;
-  }>({ identity, source: null, stable: EMPTY_STABLE_ROWS });
-  if (state.identity === identity && state.source === rawRows) return state.stable.rows;
-  const stable = stabilizeAssistantFeedRows(
-    rawRows,
-    state.identity === identity ? state.stable : EMPTY_STABLE_ROWS,
-  );
-  setState({ identity, source: rawRows, stable });
-  return stable.rows;
-}
-
 const EMPTY_SAVED_TASKS: ReadonlyArray<AssistantTask> = [];
 
 export function AssistantPage() {
@@ -835,13 +841,12 @@ export function AssistantPage() {
   const activeThreadKey = assistant.activeThreadRef
     ? scopedThreadKey(assistant.activeThreadRef)
     : null;
-  const rawRows = buildAssistantFeedRows({
+  const rows = buildAssistantFeedRows({
     items: assistant.visibleTurnItems,
     environmentId: assistant.environmentId,
     taskByChildKey: assistant.taskByChildKey,
     pending: assistant.pendingMessages,
   });
-  const rows = useStableAssistantFeedRows(activeThreadKey ?? "empty", rawRows);
   const savedTaskRowIdsInFeed = new Set(
     rows
       .filter(

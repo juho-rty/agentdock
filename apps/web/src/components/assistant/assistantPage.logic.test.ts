@@ -18,13 +18,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   advanceAssistantVoice,
+  assistantFeedRowsEqual,
   assistantReplyAfter,
   assistantSpeechChunks,
   assistantSpeechText,
   buildAssistantFeedRows,
   groupAssistantTodos,
   resolveAssistantTaskDetail,
-  stabilizeAssistantFeedRows,
   validateAssistantSearch,
 } from "./assistantPage.logic";
 
@@ -467,26 +467,28 @@ describe("assistantSpeechChunks", () => {
   });
 });
 
-describe("stabilizeAssistantFeedRows", () => {
-  it("preserves unchanged row references when streaming appends or updates only the tail row", () => {
-    const initial = stabilizeAssistantFeedRows(
-      feed([user("u1", 0, "Hi"), reply("a1", 1, "Hello"), reply("a2", 2, "Streaming", true)]),
-      { rows: [], byId: new Map() },
-    );
+describe("assistantFeedRowsEqual", () => {
+  it("matches rebuilt unchanged rows while rejecting streamed text updates", () => {
+    const base = feed([
+      user("u1", 0, "Hi"),
+      reply("a1", 1, "Hello"),
+      reply("a2", 2, "Stream", true),
+    ]);
+    const rebuilt = feed([
+      user("u1", 0, "Hi"),
+      reply("a1", 1, "Hello"),
+      reply("a2", 2, "Stream", true),
+    ]);
+    const streamed = feed([
+      user("u1", 0, "Hi"),
+      reply("a1", 1, "Hello"),
+      reply("a2", 2, "Stream more", true),
+    ]);
 
-    const sameAgain = stabilizeAssistantFeedRows(
-      feed([user("u1", 0, "Hi"), reply("a1", 1, "Hello"), reply("a2", 2, "Streaming", true)]),
-      initial,
-    );
-    expect(sameAgain).toBe(initial);
-
-    const streamed = stabilizeAssistantFeedRows(
-      feed([user("u1", 0, "Hi"), reply("a1", 1, "Hello"), reply("a2", 2, "Streaming more", true)]),
-      initial,
-    );
-    expect(streamed.rows[0]).toBe(initial.rows[0]);
-    expect(streamed.rows[1]).toBe(initial.rows[1]);
-    expect(streamed.rows[2]).not.toBe(initial.rows[2]);
+    expect(assistantFeedRowsEqual(base[0]!, rebuilt[0]!)).toBe(true);
+    expect(assistantFeedRowsEqual(base[1]!, rebuilt[1]!)).toBe(true);
+    expect(assistantFeedRowsEqual(base[2]!, rebuilt[2]!)).toBe(true);
+    expect(assistantFeedRowsEqual(base[2]!, streamed[2]!)).toBe(false);
   });
 });
 

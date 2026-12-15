@@ -342,11 +342,6 @@ export function buildAssistantFeedRows(input: {
 export const ASSISTANT_FEED_INITIAL_WINDOW = 40;
 export const ASSISTANT_FEED_WINDOW_STEP = 40;
 
-export interface StableAssistantFeedRowsState {
-  readonly rows: ReadonlyArray<AssistantFeedRow>;
-  readonly byId: ReadonlyMap<string, AssistantFeedRow>;
-}
-
 function sameChatAttachments(
   left: ReadonlyArray<ChatAttachment>,
   right: ReadonlyArray<ChatAttachment>,
@@ -456,7 +451,7 @@ function sameSubagentSummary(
   );
 }
 
-function assistantFeedRowsEqual(left: AssistantFeedRow, right: AssistantFeedRow): boolean {
+export function assistantFeedRowsEqual(left: AssistantFeedRow, right: AssistantFeedRow): boolean {
   if (left === right) return true;
   if (left.kind !== right.kind || left.id !== right.id) return false;
   switch (left.kind) {
@@ -512,29 +507,6 @@ function assistantFeedRowsEqual(left: AssistantFeedRow, right: AssistantFeedRow)
     case "html":
       return right.kind === "html" && htmlRenderReferencesEqual(left.render, right.render);
   }
-}
-
-/** Reuses unchanged row objects across renders so memoized feed rows bail out cleanly. */
-export function stabilizeAssistantFeedRows(
-  nextRows: ReadonlyArray<AssistantFeedRow>,
-  previous: StableAssistantFeedRowsState,
-): StableAssistantFeedRowsState {
-  const byId = new Map<string, AssistantFeedRow>();
-  const rows: AssistantFeedRow[] = new Array(nextRows.length);
-  for (let i = 0; i < nextRows.length; i++) {
-    const candidate = nextRows[i]!;
-    const prev = previous.byId.get(candidate.id);
-    const stable = prev && assistantFeedRowsEqual(prev, candidate) ? prev : candidate;
-    rows[i] = stable;
-    byId.set(stable.id, stable);
-  }
-  if (
-    rows.length === previous.rows.length &&
-    rows.every((row, index) => row === previous.rows[index])
-  ) {
-    return previous;
-  }
-  return { rows, byId };
 }
 
 export interface AssistantBriefingAt {
