@@ -102,12 +102,14 @@ const ports = vi.hoisted(() => ({
   dismissUserInput: vi.fn(),
   interruptTurn: vi.fn(),
   createAssistantTask: vi.fn(),
+  deleteAssistantTask: vi.fn(),
   syncAssistantReminders: vi.fn(),
   answerAssistantModelPick: vi.fn(),
   upsertScheduledTask: vi.fn(),
   setScheduledTaskEnabled: vi.fn(),
   runScheduledTaskNow: vi.fn(),
   deleteScheduledTask: vi.fn(),
+  alert: vi.fn(),
 }));
 
 type ButtonProps = {
@@ -170,7 +172,7 @@ vi.mock("react-native", () => ({
   ),
   Platform: { OS: "ios" },
   Keyboard: { dismiss: () => {} },
-  Alert: { alert: vi.fn() },
+  Alert: { alert: (...args: unknown[]) => ports.alert(...args) },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
 }));
 vi.mock("@legendapp/list/react-native", () => ({
@@ -368,8 +370,16 @@ vi.mock("../../components/ui/List", () => ({
   ),
 }));
 vi.mock("./AssistantAvatar", () => ({ AssistantAvatar: () => null }));
+vi.mock("../../components/AgentDockMark", () => ({
+  AgentDockMark: ({ size, colorClassName }: { size: number; colorClassName?: string }) => (
+    <span
+      data-testid="agentdock-mark"
+      data-size={size}
+      data-color-class={colorClassName ?? "accent-foreground"}
+    />
+  ),
+}));
 vi.mock("./AssistantArt", () => ({
-  AssistantBoatArt: () => null,
   AssistantGmailMark: () => null,
   AssistantWavyDivider: () => null,
 }));
@@ -712,6 +722,8 @@ vi.mock("../../state/use-atom-command", () => ({
         return ports.interruptTurn;
       case "createAssistantTask":
         return ports.createAssistantTask;
+      case "deleteAssistantTask":
+        return ports.deleteAssistantTask;
       case "syncAssistantReminders":
         return ports.syncAssistantReminders;
       case "answerAssistantModelPick":
@@ -838,6 +850,9 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
       value: ports.projects[0],
     });
     ports.respondToApproval.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.respondToUserInput.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.dismissUserInput.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.interruptTurn.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
     ports.createAssistantTask.mockReset().mockResolvedValue({
       _tag: "Success",
       value: {
@@ -855,14 +870,23 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
         },
       },
     });
+    ports.deleteAssistantTask.mockReset().mockResolvedValue({
+      _tag: "Success",
+      value: { deleted: true, id: "task:inline-1" },
+    });
     ports.syncAssistantReminders
       .mockReset()
       .mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.answerAssistantModelPick
+      .mockReset()
+      .mockResolvedValue({ _tag: "Success", value: { accepted: true } });
     ports.upsertScheduledTask.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
     ports.setScheduledTaskEnabled
       .mockReset()
       .mockResolvedValue({ _tag: "Success", value: undefined });
     ports.runScheduledTaskNow.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.deleteScheduledTask.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+    ports.alert.mockReset();
   });
 
   afterEach(async () => {
@@ -1268,10 +1292,34 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(container.textContent).not.toContain("Add to tasks");
     expect(container.textContent).not.toContain("Add another task");
 
-    // Inline saved-task renders the Duet card row without step counters.
+    // Inline saved-task renders the Duet card row without step counters, with a direct Delete control.
     expect(container.textContent).toContain("Submit exposure list");
     expect(container.textContent).toContain("Send six names to the office.");
     expect(container.textContent).not.toContain("steps");
+    const deleteTaskButton = container.querySelector(
+      'button[aria-label="Delete task"]',
+    ) as HTMLButtonElement | null;
+    expect(deleteTaskButton).toBeTruthy();
+
+    await act(async () => {
+      deleteTaskButton!.click();
+    });
+    expect(ports.alert).toHaveBeenCalledTimes(1);
+    expect(ports.alert.mock.calls[0]?.[0]).toBe("Delete this task?");
+    expect(ports.alert.mock.calls[0]?.[1]).toBe("Submit exposure list");
+    const alertButtons = ports.alert.mock.calls[0]?.[2] as Array<{
+      text?: string;
+      onPress?: () => void;
+    }>;
+    const confirmDeleteButton = alertButtons.find((btn) => btn.text === "Delete");
+    expect(confirmDeleteButton?.onPress).toBeTypeOf("function");
+    await act(async () => {
+      confirmDeleteButton!.onPress!();
+    });
+    expect(ports.deleteAssistantTask).toHaveBeenCalledWith({
+      environmentId: EnvironmentId.make("mac"),
+      input: { id: "task:inline-1", deleteReminder: false },
+    });
 
     const addAsTaskMenuButton = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-menu"] button'),
@@ -1457,5 +1505,46 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
         },
       },
     });
+  });
+
+  it("renders the monochrome AgentDockMark tinted with foreground color on morning briefing cards", async () => {
+    const briefingJson = JSON.stringify({
+      name: "Juho",
+      summary: "Two priorities for this morning.",
+      suggestions: [
+        {
+          taskId: "task-1",
+          kind: "mail",
+          title: "노출도 명단 학부사무실 제출",
+          detail: "학부사무실에서 연구원 6명 명단을 요청했어요.",
+          prompt: "노출도 명단 확인해줘",
+        },
+      ],
+    });
+    ports.visibleTurnItems = [
+      {
+        visibility: "visible",
+        item: {
+          type: "assistant_message",
+          id: "item:briefing-1",
+          startedAt: new Date(2026, 11, 15, 8, 30, 0).toISOString(),
+          text: `\`\`\`agentdock-briefing\n${briefingJson}\n\`\`\``,
+          streaming: false,
+        },
+      } as unknown as OrchestrationV2ProjectedTurnItem,
+    ];
+
+    await act(async () => {
+      root.render(<AssistantWorkspaceScreen />);
+    });
+
+    expect(container.textContent).toContain("Good morning, {name}!");
+    expect(container.textContent).toContain("Two priorities for this morning.");
+    expect(container.textContent).toContain("노출도 명단 학부사무실 제출");
+    const mark = container.querySelector(
+      '[data-testid="agentdock-mark"][data-color-class="accent-foreground"]',
+    );
+    expect(mark).toBeTruthy();
+    expect(mark?.getAttribute("data-size")).toBe("32");
   });
 });

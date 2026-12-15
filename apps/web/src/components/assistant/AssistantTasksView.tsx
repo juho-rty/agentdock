@@ -309,7 +309,7 @@ export function AssistantDuetTaskRow(props: {
   readonly onOpen: (task: AssistantTask) => void;
   readonly onStart: (task: AssistantTask) => void;
   readonly onSetDone: (task: AssistantTask, done: boolean) => void;
-  readonly onDelete?: (task: AssistantTask) => void;
+  readonly onDelete?: ((task: AssistantTask) => void) | undefined;
 }) {
   const gt = useGT();
   const { task } = props;
@@ -360,18 +360,16 @@ export function AssistantDuetTaskRow(props: {
         </span>
       </button>
       <div className="flex shrink-0 items-center gap-1">
-        {variant === "list" && props.onDelete ? (
-          <span className="opacity-0 transition-opacity group-hover/todo:opacity-100 focus-within:opacity-100">
-            <Button
-              size="icon-xs"
-              variant="ghost-destructive"
-              aria-label={gt("Delete task")}
-              disabled={busy}
-              onClick={() => props.onDelete?.(task)}
-            >
-              <Trash2Icon />
-            </Button>
-          </span>
+        {props.onDelete ? (
+          <Button
+            size="icon-xs"
+            variant="ghost-destructive"
+            aria-label={gt("Delete task")}
+            disabled={busy}
+            onClick={() => props.onDelete?.(task)}
+          >
+            <Trash2Icon />
+          </Button>
         ) : null}
         <button
           type="button"

@@ -395,11 +395,38 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     });
     return {
       queuedRuns: queueWorkflow?.queuedRuns ?? [],
-      local: [...activeQueuedMessages, ...accepted].map((message) => ({
-        key: message.messageId,
-        messageId: message.messageId,
-        text: message.text.trim() || message.attachments.map((file) => file.name).join("\n"),
-      })),
+      local: [...activeQueuedMessages, ...accepted].map((message) => {
+        const previewUrls: Record<string, string> = {};
+        const attachments = message.attachments.map((attachment) => {
+          const uploadId = attachment.uploadedAttachmentId ?? attachment.id;
+          if (attachment.type === "image") {
+            const uri = attachment.previewUri ?? attachment.fileUri ?? attachment.dataUrl;
+            if (uri) previewUrls[uploadId] = uri;
+            return {
+              type: "image" as const,
+              id: uploadId,
+              name: attachment.name,
+              mimeType: attachment.mimeType,
+              sizeBytes: attachment.sizeBytes,
+            };
+          }
+          return {
+            type: "file" as const,
+            id: uploadId,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+            ...(attachment.source ? { source: attachment.source } : {}),
+          };
+        });
+        return {
+          key: message.messageId,
+          messageId: message.messageId,
+          text: message.text.trim(),
+          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(Object.keys(previewUrls).length > 0 ? { previewUrls } : {}),
+        };
+      }),
       knownMessageIds: new Set<string>(projectedMessages?.map((message) => message.id)),
     };
   }, [
@@ -464,14 +491,27 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       const childApproval = approvalByChildKey.get(dedupeKey) ?? null;
       const shellActive = childShell !== null && isShellActive(childShell);
       const isActive = isActiveSubagentStatus(subagent.status) || shellActive;
+      const effectiveSubagent =
+        shellActive && !isActiveSubagentStatus(subagent.status)
+          ? {
+              ...subagent,
+              status: "running" as const,
+              result: null,
+              completedAt: null,
+            }
+          : subagent;
       const needsAttention =
         childApproval !== null ||
         childShell?.hasPendingApprovals === true ||
         childShell?.hasPendingUserInput === true;
-      entries.push({ subagent, childApproval, isActive, needsAttention });
+      entries.push({ subagent: effectiveSubagent, childApproval, isActive, needsAttention });
     };
 
-    for (const subagent of [...subagents].reverse()) {
+    const prioritizedSubagents = [
+      ...[...subagents].reverse().filter((subagent) => isActiveSubagentStatus(subagent.status)),
+      ...[...subagents].reverse().filter((subagent) => !isActiveSubagentStatus(subagent.status)),
+    ];
+    for (const subagent of prioritizedSubagents) {
       pushSubagent(subagent);
     }
 
@@ -836,7 +876,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         text: finalText,
         attachments,
         ...(context ? { context } : {}),
-        dispatchMode: "queue",
+        dispatchMode: "auto",
         createdAt: metadata.createdAt,
       });
       return { messageId, threadId: activeThreadId };

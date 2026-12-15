@@ -7,7 +7,7 @@ import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -20,6 +20,10 @@ import {
 } from "../../../native/v5-workspace-context";
 import { isDuoDevice } from "../../../lib/device-type";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
+import {
+  HIDDEN_HEADER_SCROLL_EDGE_EFFECTS,
+  nativeHeaderScrollEdgeEffects,
+} from "../../../native/scrollEdgeEffects";
 import {
   useDeviceType,
   useNativeColumnLayoutMetrics,
@@ -171,6 +175,14 @@ function WorkspaceRootContent() {
             headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
               ? { backgroundColor: "transparent" }
               : undefined,
+            ...(NATIVE_LIQUID_GLASS_SUPPORTED
+              ? {
+                  scrollEdgeEffects:
+                    !settingsOpen && state.selectedTab === "assistant"
+                      ? HIDDEN_HEADER_SCROLL_EDGE_EFFECTS
+                      : nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version),
+                }
+              : {}),
             contentStyle: undefined,
             ...(enabled.length === 0
               ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }

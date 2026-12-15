@@ -171,9 +171,31 @@ const PickModelTool = Tool.make("assistant_pick_model", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const TaskDeleteTool = Tool.make("assistant_task_delete", {
+  ...shared,
+  description:
+    "Delete a suggested or saved Assistant task by `id`. Leave `deleteReminder` false unless the user explicitly asked to delete the linked Apple Reminder too.",
+  parameters: Schema.Struct({
+    id: AssistantTaskId.annotate({
+      description: "Id of the task to delete, from `assistant_task_list` or `assistant_task_save`.",
+    }),
+    deleteReminder: Schema.optionalKey(Schema.Boolean).annotate({
+      description: "Also delete the linked Apple Reminder. Defaults to false.",
+    }),
+  }),
+  success: Schema.Struct({ id: AssistantTaskId }),
+})
+  .annotate(Tool.Title, "Delete an Assistant task")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const AssistantToolkit = Toolkit.make(
   TaskSaveTool,
   TaskListTool,
+  TaskDeleteTool,
   RemindersDueTool,
   PickModelTool,
 );

@@ -5,6 +5,7 @@ import {
   assistantTaskCalendarMessage,
   assistantTaskSourceKind,
   assistantTaskStartMessage,
+  cleanAssistantUserMessageText,
   groupAssistantTasksForDuetView,
   isAssistantBackgroundThread,
   latestAssistantTaskItemIds,
@@ -53,7 +54,7 @@ describe("assistantPendingMessages", () => {
 });
 
 describe("latestAssistantTaskItemIds", () => {
-  it("keeps the newest card per thread and every card without a thread", () => {
+  it("keeps the newest card per thread and every card without a thread, preferring active cards over settled ones", () => {
     expect(
       latestAssistantTaskItemIds([
         { id: "send-1", childKey: "thread-a" },
@@ -62,6 +63,49 @@ describe("latestAssistantTaskItemIds", () => {
         { id: "send-2", childKey: "thread-a" },
       ]),
     ).toEqual(new Set(["send-2", "delegate", "pending"]));
+
+    expect(
+      latestAssistantTaskItemIds([
+        { id: "active-run", childKey: "thread-a", active: true },
+        { id: "cancelled-follow-up", childKey: "thread-a", active: false },
+      ]),
+    ).toEqual(new Set(["active-run"]));
+  });
+});
+
+describe("cleanAssistantUserMessageText", () => {
+  it("strips attachment bootstrap prompts, raw attachment path lines, and t3_context envelopes", () => {
+    const attachment = {
+      type: "image" as const,
+      id: "att-1" as never,
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 123,
+    };
+    expect(
+      cleanAssistantUserMessageText({
+        text: 'Check this photo\n\n[Attached image "photo.png" is saved at: /tmp/photo.png]\n\n<t3_context version="1"><context kind="image" id="c1"/></t3_context>',
+        attachments: [attachment],
+      }),
+    ).toBe("Check this photo");
+
+    expect(
+      cleanAssistantUserMessageText({
+        text: '[Image: photo.png; ref=c1]\n\n[Attached image "photo.png" is saved at: /tmp/photo.png]',
+        attachments: [attachment],
+        context: {
+          version: 1,
+          records: [
+            {
+              kind: "image",
+              contextId: "c1",
+              label: "photo.png",
+              attachmentId: attachment.id,
+            } as never,
+          ],
+        },
+      }),
+    ).toBe("");
   });
 });
 

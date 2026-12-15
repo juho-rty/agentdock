@@ -5,7 +5,9 @@ import { AppActivityIndicator } from "./AppActivityIndicator";
 import type { HeaderBarButtonMailSearchToolbarItem, SearchBarCommands } from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
 import { createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
@@ -157,7 +159,12 @@ export function AppBar(props: AppBarProps) {
   return (
     <>
       <NativeStackScreenOptions
-        optionsVersion={[props.optionsVersion, compactSearch ? menu : undefined, locale]}
+        optionsVersion={[
+          props.optionsVersion,
+          props.topScrollEdgeEffect,
+          compactSearch ? menu : undefined,
+          locale,
+        ]}
         options={{
           headerShown: true,
           headerBackVisible:
@@ -169,6 +176,14 @@ export function AppBar(props: AppBarProps) {
           title: props.title,
           ...(props.titleContent ? { headerTitle: () => props.titleContent } : undefined),
           unstable_headerSubtitle: props.subtitle || undefined,
+          ...(props.topScrollEdgeEffect && NATIVE_LIQUID_GLASS_SUPPORTED
+            ? {
+                scrollEdgeEffects: {
+                  ...nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version),
+                  top: props.topScrollEdgeEffect,
+                },
+              }
+            : undefined),
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }
             : undefined),

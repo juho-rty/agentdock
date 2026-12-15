@@ -1,5 +1,6 @@
 import {
   assistantTaskStartMessage,
+  cleanAssistantUserMessageText,
   latestAssistantTaskItemIds,
   parseAssistantTaskMessage,
   type AssistantPendingMessage,
@@ -12,6 +13,7 @@ import type {
   AssistantTaskResource,
   AssistantTaskStep,
   AssistantTaskUpdate,
+  ChatAttachment,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2RemoteTaskChild,
@@ -71,7 +73,7 @@ export type AssistantFeedRow =
       readonly kind: "user";
       readonly id: string;
       readonly text: string;
-      readonly attachmentNames: ReadonlyArray<string>;
+      readonly attachments: ReadonlyArray<ChatAttachment>;
       /** Delivered into the running turn, as the regular chat's "Steer" marker shows. */
       readonly steer: boolean;
     }
@@ -103,6 +105,8 @@ export type AssistantFeedRow =
       readonly kind: "pending";
       readonly id: string;
       readonly text: string;
+      readonly attachments: ReadonlyArray<ChatAttachment>;
+      readonly previewUrls?: Readonly<Record<string, string>> | undefined;
       readonly status: AssistantPendingMessage["status"];
       readonly held: boolean;
     };
@@ -147,16 +151,20 @@ export function buildAssistantFeedRows(input: {
 }): ReadonlyArray<AssistantFeedRow> {
   const { environmentId } = input;
   const keptTaskItemIds = latestAssistantTaskItemIds(
-    input.items.flatMap((projected) =>
-      projected.visibility !== "synthetic" && projected.item.type === "subagent"
-        ? [
-            {
-              id: projected.item.id,
-              childKey: assistantTaskChildKey(projected.item, environmentId),
-            },
-          ]
-        : [],
-    ),
+    input.items.flatMap((projected) => {
+      if (projected.visibility === "synthetic" || projected.item.type !== "subagent") return [];
+      const childKey = assistantTaskChildKey(projected.item, environmentId);
+      const known =
+        (childKey ? input.taskByChildKey.get(childKey) : undefined) ??
+        input.taskByChildKey.get(projected.item.subagentId);
+      return [
+        {
+          id: projected.item.id,
+          childKey,
+          active: known ? known.isActive : isActiveSubagentStatus(projected.item.status),
+        },
+      ];
+    }),
   );
   const rows: AssistantFeedRow[] = [];
 
@@ -188,13 +196,17 @@ export function buildAssistantFeedRows(input: {
         });
         continue;
       }
-      const shown = task ? task.body.trim() : text;
+      const shown = cleanAssistantUserMessageText({
+        text: task ? task.body.trim() : text,
+        attachments: item.attachments,
+        context: item.context,
+      });
       if (shown.length > 0 || item.attachments.length > 0) {
         rows.push({
           kind: "user",
           id: item.id,
           text: shown,
-          attachmentNames: item.attachments.map((file) => file.name),
+          attachments: item.attachments,
           steer: item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer",
         });
       }
@@ -307,10 +319,18 @@ export function buildAssistantFeedRows(input: {
   );
 
   for (const message of input.pending) {
+    const attachments = message.attachments ?? [];
+    const cleaned = cleanAssistantUserMessageText({
+      text: userMessageText(message.text),
+      attachments,
+    });
+    if (!cleaned && attachments.length === 0) continue;
     visibleRows.push({
       kind: "pending",
       id: `pending:${message.key}`,
-      text: userMessageText(message.text),
+      text: cleaned,
+      attachments,
+      ...(message.previewUrls ? { previewUrls: message.previewUrls } : {}),
       status: message.status,
       held: message.held,
     });

@@ -134,10 +134,10 @@ describe("buildAssistantFeedRows", () => {
         kind: "user",
         id: "calendar",
         text: 'Add "Visit" on 2026-12-20 to my Google Calendar.',
-        attachmentNames: [],
+        attachments: [],
         steer: false,
       },
-      { kind: "user", id: "steer", text: "Also check the fee", attachmentNames: [], steer: true },
+      { kind: "user", id: "steer", text: "Also check the fee", attachments: [], steer: true },
     ]);
   });
 
@@ -165,11 +165,70 @@ describe("buildAssistantFeedRows", () => {
       ],
     );
     expect(rows.slice(1)).toEqual([
-      { kind: "pending", id: "pending:m1", text: "Then email Sam", status: "queued", held: true },
+      {
+        kind: "pending",
+        id: "pending:m1",
+        text: "Then email Sam",
+        attachments: [],
+        status: "queued",
+        held: true,
+      },
       {
         kind: "pending",
         id: "pending:local-1",
         text: 'Start the task "Call the bank".',
+        attachments: [],
+        status: "sending",
+        held: false,
+      },
+    ]);
+  });
+
+  it("keeps image attachments on user and pending rows and strips server path notices", () => {
+    const image = {
+      type: "image" as const,
+      id: "att-web-1" as never,
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+    };
+    const photoItem: OrchestrationV2TurnItem = {
+      ...base("u-photo", 0),
+      type: "user_message",
+      messageId: MessageId.make("msg-photo"),
+      text: '[Attached image "photo.png" is saved at: /tmp/photo.png]',
+      attachments: [image],
+      inputIntent: "turn_start",
+      createdBy: "user",
+      creationSource: "web",
+    };
+    const rows = feed(
+      [photoItem],
+      [
+        {
+          key: "sending-photo",
+          text: "",
+          attachments: [image],
+          previewUrls: { "att-web-1": "data:image/png;base64,AAA" },
+          status: "sending",
+          held: false,
+        },
+      ],
+    );
+    expect(rows).toEqual([
+      {
+        kind: "user",
+        id: "u-photo",
+        text: "",
+        attachments: [image],
+        steer: false,
+      },
+      {
+        kind: "pending",
+        id: "pending:sending-photo",
+        text: "",
+        attachments: [image],
+        previewUrls: { "att-web-1": "data:image/png;base64,AAA" },
         status: "sending",
         held: false,
       },

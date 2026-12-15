@@ -1,12 +1,15 @@
 import {
   assistantPendingMessages,
+  cleanAssistantUserMessageText,
   latestAssistantTaskItemIds,
   parseAssistantTaskMessage,
   type AssistantLocalMessageInput,
   type AssistantQueuedRunInput,
 } from "@t3tools/client-runtime/assistant-feed";
+import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
+  ChatAttachment,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2Subagent,
@@ -30,6 +33,7 @@ export type AssistantFeedRow =
       readonly kind: "user";
       readonly id: string;
       readonly text: string;
+      readonly attachments: ReadonlyArray<ChatAttachment>;
       readonly intent: OrchestrationV2UserMessageInputIntent | undefined;
     }
   | {
@@ -47,6 +51,8 @@ export type AssistantFeedRow =
       readonly kind: "pending";
       readonly id: string;
       readonly text: string;
+      readonly attachments: ReadonlyArray<ChatAttachment>;
+      readonly previewUrls?: Readonly<Record<string, string>> | undefined;
       readonly status: "sending" | "queued";
       readonly held: boolean;
     }
@@ -132,12 +138,16 @@ export function buildAssistantFeedRows(input: {
     );
   }
   const rows: AssistantFeedRow[] = [];
-  const taskChildKeys = new Map<string, string | null>();
+  const taskItems: Array<{
+    readonly id: string;
+    readonly childKey: string | null;
+    readonly active: boolean;
+  }> = [];
   const seenSubagentIds = new Set<string>();
 
   const pushTask = (id: string, subagent: AssistantSubagent) => {
     const childKey = childKeyOf(input.environmentId, subagent);
-    taskChildKeys.set(id, childKey);
+    taskItems.push({ id, childKey, active: isActiveSubagentStatus(subagent.status) });
     rows.push({
       kind: "task",
       id,
@@ -170,11 +180,17 @@ export function buildAssistantFeedRows(input: {
         rows.push({ kind: "task-start", id: item.id, ...message.start });
         continue;
       }
-      if (message.text.length > 0 || item.attachments.length > 0) {
+      const cleaned = cleanAssistantUserMessageText({
+        text: message.text,
+        attachments: item.attachments,
+        context: item.context,
+      });
+      if (cleaned.length > 0 || item.attachments.length > 0) {
         rows.push({
           kind: "user",
           id: item.id,
-          text: message.text || item.attachments.map((file) => file.name).join("\n"),
+          text: cleaned,
+          attachments: item.attachments,
           intent: item.inputIntent,
         });
       }
@@ -250,9 +266,7 @@ export function buildAssistantFeedRows(input: {
     if (!seenSubagentIds.has(subagent.id)) pushTask(`subagent:${subagent.id}`, subagent);
   }
 
-  const keptTaskIds = latestAssistantTaskItemIds(
-    [...taskChildKeys].map(([id, childKey]) => ({ id, childKey })),
-  );
+  const keptTaskIds = latestAssistantTaskItemIds(taskItems);
   const briefingTaskIds = new Set<string>();
   const latestSavedTaskRowId = new Map<string, string>();
   for (const row of rows) {
@@ -278,12 +292,18 @@ export function buildAssistantFeedRows(input: {
   }
 
   for (const pending of assistantPendingMessages(input)) {
-    const text = userMessageText(pending.text.trim()).text;
-    if (!text) continue;
+    const attachments = pending.attachments ?? [];
+    const text = cleanAssistantUserMessageText({
+      text: userMessageText(pending.text.trim()).text,
+      attachments,
+    });
+    if (!text && attachments.length === 0) continue;
     visible.push({
       kind: "pending",
       id: `pending:${pending.key}`,
       text,
+      attachments,
+      ...(pending.previewUrls ? { previewUrls: pending.previewUrls } : {}),
       status: pending.status,
       held: pending.held,
     });

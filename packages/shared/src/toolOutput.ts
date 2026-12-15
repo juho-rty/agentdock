@@ -19,6 +19,8 @@ import { resolveT3McpToolId, resolveT3McpToolName } from "./t3McpToolPresentatio
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 const ASSISTANT_TASK_SAVE_TOOL_NAME = "assistant_task_save";
+const ASSISTANT_TASK_SAVE_PREFIXED_NAME =
+  /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?code(?:[-_ ]?direct)?(?:__|[-_.:/ ]|\s*·\s*))?assistant_task_save(?:\s+(?:complete|completed))?$/i;
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
 
@@ -250,9 +252,16 @@ export function savedAssistantTaskFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): { readonly id: string; readonly title: string } | undefined {
+  const toolName = item.toolName;
   if (
-    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    (item.toolName == null || resolveT3McpToolName(item.toolName) !== ASSISTANT_TASK_SAVE_TOOL_NAME)
+    toolName == null ||
+    (toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
+      resolveT3McpToolName(toolName) !== ASSISTANT_TASK_SAVE_TOOL_NAME &&
+      !(
+        ASSISTANT_TASK_SAVE_PREFIXED_NAME.test(toolName) &&
+        !/^mcp__(?!t3[-_]?code(?:[-_]?direct)?__)/i.test(toolName)
+      ) &&
+      !/^t3-code-.+_assistant_task_save(?:\s+(?:complete|completed))?$/i.test(toolName))
   ) {
     return undefined;
   }

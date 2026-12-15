@@ -40,10 +40,17 @@ export function NativeScrollViewMarker(props: ComponentProps<typeof ScrollViewMa
   return ScrollEdgeBleed ? <ScrollEdgeBleed style={props.style}>{marker}</ScrollEdgeBleed> : marker;
 }
 
-export function NativeScrollView(props: ComponentProps<typeof ScrollView>) {
+export function NativeScrollView({
+  scrollEdgeEffects,
+  ...props
+}: ComponentProps<typeof ScrollView> & {
+  readonly scrollEdgeEffects?: ScrollEdgeEffects;
+}) {
   const scrollView = <ScrollView {...props} />;
   return Platform.OS === "ios" ? (
-    <NativeScrollViewMarker style={{ flex: 1 }}>{scrollView}</NativeScrollViewMarker>
+    <NativeScrollViewMarker style={{ flex: 1 }} scrollEdgeEffects={scrollEdgeEffects}>
+      {scrollView}
+    </NativeScrollViewMarker>
   ) : (
     scrollView
   );

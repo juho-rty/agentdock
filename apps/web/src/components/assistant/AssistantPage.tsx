@@ -5,11 +5,14 @@ import type {
   AssistantTaskCreateInput,
   AssistantTaskResource,
   AssistantTaskStep,
+  ChatAttachment,
+  EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   ScopedThreadRef,
   UploadChatAttachment,
 } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
+import { imageMimeType } from "@t3tools/shared/image";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import {
@@ -19,7 +22,7 @@ import {
   ChevronRightIcon,
   CircleDashedIcon,
   EllipsisIcon,
-  ImageIcon,
+  FileIcon,
   ListPlusIcon,
   PlayIcon,
   Redo2Icon,
@@ -28,6 +31,7 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { useAssetUrls } from "../../assets/assetUrls";
 import { isElectron } from "../../env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
@@ -36,7 +40,10 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { AgentDockMark } from "../AgentDockMark";
 import ChatMarkdown from "../ChatMarkdown";
 import { CompactMediaFallbackContext } from "../chat/ChatMarkdownMedia";
+import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
+import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
 import { HtmlRenderFrame } from "../chat/HtmlRenderFrame";
+import { AttachmentImage } from "../media/AttachmentImage";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
@@ -196,6 +203,108 @@ const ROUTINE_ICONS: Record<AssistantRoutineKind, typeof SunIcon> = {
   scheduled: CalendarClockIcon,
 };
 
+function AssistantUserAttachmentGrid(props: {
+  readonly environmentId: EnvironmentId;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly previewUrls?: Readonly<Record<string, string>> | undefined;
+  readonly onExpandImage: (preview: ExpandedImagePreview) => void;
+}) {
+  const gt = useGT();
+  const images = props.attachments.filter(
+    (attachment) => attachment.type === "image" || imageMimeType(attachment) !== null,
+  );
+  const files = props.attachments.filter(
+    (attachment) => attachment.type !== "image" && imageMimeType(attachment) === null,
+  );
+  const resources = images.map((attachment) => ({
+    _tag: "attachment" as const,
+    attachmentId: attachment.id,
+    fileName: attachment.name,
+    mimeType: attachment.mimeType,
+  }));
+  const hostUrls = useAssetUrls(props.environmentId, resources);
+  const resolvedImages = images.map((attachment, index) => ({
+    attachment,
+    src: props.previewUrls?.[attachment.id] ?? hostUrls[index] ?? null,
+    resource: resources[index]!,
+  }));
+
+  const openPreview = (index: number) => {
+    const items = resolvedImages.map((entry) => ({
+      src: entry.src,
+      name: entry.attachment.name,
+      mimeType: entry.attachment.mimeType,
+      actionsSource: {
+        kind: "image" as const,
+        src: entry.src,
+        name: entry.attachment.name,
+        asset: { environmentId: props.environmentId, resource: entry.resource },
+      },
+    }));
+    props.onExpandImage({ images: items, index });
+  };
+
+  return (
+    <>
+      {resolvedImages.length > 0 ? (
+        <div
+          className={cn(
+            "grid max-w-[82%] justify-items-end gap-1.5",
+            resolvedImages.length === 1 ? "grid-cols-1" : "grid-cols-2",
+          )}
+        >
+          {resolvedImages.map((entry, index) => (
+            <button
+              key={entry.attachment.id}
+              type="button"
+              aria-label={gt("Open {name}", { name: entry.attachment.name })}
+              onClick={() => openPreview(index)}
+              className="group relative cursor-pointer overflow-hidden rounded-2xl border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              {entry.src ? (
+                <AttachmentImage
+                  src={entry.src}
+                  name={entry.attachment.name}
+                  mimeType={entry.attachment.mimeType}
+                  alt={entry.attachment.name}
+                  className={cn(
+                    "block object-cover transition-transform duration-150 group-hover:scale-[1.01]",
+                    resolvedImages.length === 1
+                      ? "max-h-72 max-w-[18rem] w-auto"
+                      : "aspect-[4/3] h-32 w-40",
+                  )}
+                />
+              ) : (
+                <div
+                  className={cn(
+                    "flex items-center justify-center",
+                    resolvedImages.length === 1 ? "h-36 w-48" : "h-32 w-40",
+                  )}
+                >
+                  <Spinner size="xs" />
+                </div>
+              )}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {files.length > 0 ? (
+        <div className="flex max-w-[82%] flex-wrap justify-end gap-1.5">
+          {files.map((file) => (
+            <span
+              key={file.id}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-2.5 py-1 text-xs text-foreground"
+            >
+              <FileIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+              <span className="truncate">{file.name}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 const USER_BUBBLE_CLASS_NAME =
   "max-w-[82%] rounded-3xl px-4 py-2.5 text-base leading-relaxed whitespace-pre-wrap break-words text-primary-foreground sm:text-sm";
 
@@ -212,6 +321,7 @@ export function AssistantPage() {
   const farFromBottom = useFarFromBottom(scroll);
   const [deletingTask, setDeletingTask] = useState<AssistantTask | null>(null);
   const [addTaskSource, setAddTaskSource] = useState<AssistantAddTaskSource | null>(null);
+  const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   // Set when this page pushed the detail entry, so closing it can return to that entry.
   const detailOpenedHere = useRef(false);
 
@@ -475,36 +585,39 @@ export function AssistantPage() {
         );
       case "user":
         return (
-          <div key={row.id} className="flex flex-col items-end gap-1">
+          <div key={row.id} className="flex flex-col items-end gap-1.5">
             {row.steer ? (
               <span className="me-1 flex items-center gap-1 text-xs leading-none text-muted-foreground">
                 <Redo2Icon aria-hidden className="size-3" />
                 {gt("Steer", { $context: "noun, a message that steers the running turn" })}
               </span>
             ) : null}
-            <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary")}>
-              {row.text}
-              {row.attachmentNames.length > 0 ? (
-                <span className={cn("flex flex-wrap gap-1", row.text && "mt-1.5")}>
-                  {row.attachmentNames.map((name, index) => (
-                    <span
-                      // oxlint-disable-next-line react/no-array-index-key -- two attachments can share a name
-                      key={index}
-                      className="inline-flex max-w-full items-center gap-1 rounded-full bg-primary-foreground/15 px-2 py-0.5 text-xs"
-                    >
-                      <ImageIcon aria-hidden className="size-3 shrink-0" />
-                      <span className="truncate">{name}</span>
-                    </span>
-                  ))}
-                </span>
-              ) : null}
-            </div>
+            {assistant.environmentId && row.attachments.length > 0 ? (
+              <AssistantUserAttachmentGrid
+                environmentId={assistant.environmentId}
+                attachments={row.attachments}
+                onExpandImage={setExpandedImage}
+              />
+            ) : null}
+            {row.text.length > 0 ? (
+              <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary")}>{row.text}</div>
+            ) : null}
           </div>
         );
       case "pending":
         return (
-          <div key={row.id} className="flex flex-col items-end gap-1">
-            <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary/55")}>{row.text}</div>
+          <div key={row.id} className="flex flex-col items-end gap-1.5">
+            {assistant.environmentId && row.attachments.length > 0 ? (
+              <AssistantUserAttachmentGrid
+                environmentId={assistant.environmentId}
+                attachments={row.attachments}
+                previewUrls={row.previewUrls}
+                onExpandImage={setExpandedImage}
+              />
+            ) : null}
+            {row.text.length > 0 ? (
+              <div className={cn(USER_BUBBLE_CLASS_NAME, "bg-primary/55")}>{row.text}</div>
+            ) : null}
             <span className="me-1 text-xs leading-none text-muted-foreground">
               {row.status === "sending"
                 ? gt("Sending…")
@@ -572,6 +685,7 @@ export function AssistantPage() {
                 onOpen={(task) => openDetail({ task: task.id })}
                 onStart={(task) => startDetailTask(assistantTaskDetailFromTask(task))}
                 onSetDone={(task, done) => void assistant.setTaskDone(task, done)}
+                onDelete={ready ? setDeletingTask : undefined}
               />
             ))}
             {row.briefing ? (
@@ -599,6 +713,7 @@ export function AssistantPage() {
               onOpen={(task) => openDetail({ task: task.id })}
               onStart={(task) => startDetailTask(assistantTaskDetailFromTask(task))}
               onSetDone={(task, done) => void assistant.setTaskDone(task, done)}
+              onDelete={ready ? setDeletingTask : undefined}
             />
           );
         }
@@ -896,6 +1011,10 @@ export function AssistantPage() {
         onClose={() => setDeletingTask(null)}
         onConfirm={(task, deleteReminder) => void confirmDeleteTask(task, deleteReminder)}
       />
+
+      {expandedImage ? (
+        <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
+      ) : null}
     </SidebarInset>
   );
 }

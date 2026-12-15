@@ -35,7 +35,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { COMPOSER_BOTTOM_GUTTER, useComposerBottomInset } from "../../components/ComposerSurface";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
-import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -254,23 +254,6 @@ function Assistant({
         onPress: header.deleteTask,
       }
     : null;
-  // iOS keeps delete in an overflow menu; Android and the sheet show it as a button.
-  const deleteMenu: AppBarMenu | null =
-    header.deleteTask && Platform.OS === "ios"
-      ? {
-          title: gt("More actions"),
-          icon: "ellipsis",
-          items: [
-            {
-              id: "delete-task",
-              title: gt("Delete task"),
-              icon: "trash",
-              destructive: true,
-              onPress: header.deleteTask,
-            },
-          ],
-        }
-      : null;
   const backAction: AppBarAction | null = header.back
     ? { icon: "arrow.left", accessibilityLabel: gt("Back"), onPress: header.back }
     : null;
@@ -300,12 +283,10 @@ function Assistant({
       {workspace ? (
         <AppBar
           title={header.title}
+          topScrollEdgeEffect="hidden"
           {...(header.titleContent ? { titleContent: header.titleContent } : {})}
           {...(header.leading ? { leadingAction: header.leading } : {})}
-          actions={inBarOrder(
-            deleteAction && !deleteMenu ? [...header.trailing, deleteAction] : header.trailing,
-          )}
-          {...(deleteMenu ? { menus: [deleteMenu] } : {})}
+          actions={inBarOrder([...header.trailing, ...(deleteAction ? [deleteAction] : [])])}
           {...(header.back ? { onBack: header.back, guardBack: true } : {})}
           optionsVersion={[
             view,
@@ -658,6 +639,7 @@ function AssistantMainPane({
             onOpenTask={state.openTaskDetail}
             onAddTaskFromMessage={onAddTaskFromMessage}
             onSetTaskDone={(task, done) => void state.setTaskDone(task, done)}
+            onDeleteTask={(task, deleteReminder) => void state.deleteTask(task, deleteReminder)}
             onStartTask={(task: AssistantTask) =>
               void state.startTask(
                 assistantTaskDetail(
@@ -825,8 +807,8 @@ function AssistantMainPane({
                   state.canOperate && state.activeThreadBusy && state.activeThreadRef !== null
                 }
                 projectCwd={null}
-                followUpBehavior={activeApproval !== null ? "steer" : "queue"}
-                canSteerActiveTurn={activeApproval !== null}
+                followUpBehavior="steer"
+                canSteerActiveTurn={state.activeThreadId !== null}
                 hidden={false}
                 canSwitchProvider={false}
                 onChangeDraftMessage={state.setText}

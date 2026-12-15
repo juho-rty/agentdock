@@ -1,11 +1,18 @@
 // Avoid RN/navigation imports so node checks do not load their untranspiled Flow.
 
-export type NativeTopScrollEdgeEffect = "automatic" | "soft";
+export type NativeTopScrollEdgeEffect = "automatic" | "soft" | "hidden";
 export type NativeHeaderScrollEdgeEffects = {
   readonly top: NativeTopScrollEdgeEffect;
   readonly bottom: "hidden";
   readonly left: "hidden";
   readonly right: "hidden";
+};
+
+export const HIDDEN_HEADER_SCROLL_EDGE_EFFECTS: NativeHeaderScrollEdgeEffects = {
+  top: "hidden",
+  bottom: "hidden",
+  left: "hidden",
+  right: "hidden",
 };
 
 function nativeTopScrollEdgeEffect(

@@ -31,6 +31,7 @@ import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { cn } from "../../lib/cn";
 import type { PendingApproval } from "../../lib/threadActivity";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { HIDDEN_HEADER_SCROLL_EDGE_EFFECTS } from "../../native/scrollEdgeEffects";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { AssistantApprovalCard } from "./AssistantApprovalCard";
 import { AssistantGmailMark } from "./AssistantArt";
@@ -104,6 +105,7 @@ export function AssistantTasksView(props: {
   return (
     <NativeScrollView
       className="flex-1"
+      scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS}
       contentContainerClassName="gap-5 px-4"
       contentContainerStyle={{
         paddingTop: props.topInset + 12,
@@ -691,17 +693,32 @@ export function AssistantDuetTaskRow(props: {
           {subtitle}
         </Text>
       </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        disabled={!props.canOperate}
-        onPress={() => (done ? props.onSetDone(task, false) : props.onStart(task))}
-        className="h-9 items-center justify-center rounded-full border border-border/80 bg-card px-4 active:opacity-70"
-        style={{ opacity: props.canOperate ? 1 : 0.45 }}
-      >
-        <Text className="text-sm font-t3-semibold text-foreground">
-          {done ? gt("Reopen") : started ? gt("Open") : gt("Start")}
-        </Text>
-      </Pressable>
+      <View className="flex-row items-center gap-1.5">
+        {confirmDelete ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Delete task")}
+            disabled={!props.canOperate}
+            hitSlop={8}
+            onPress={confirmDelete}
+            className="size-8 items-center justify-center rounded-full active:opacity-60"
+            style={{ opacity: props.canOperate ? 1 : 0.45 }}
+          >
+            <SymbolView name="trash" size={16} tintColorClassName="accent-icon-muted" />
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          disabled={!props.canOperate}
+          onPress={() => (done ? props.onSetDone(task, false) : props.onStart(task))}
+          className="h-9 items-center justify-center rounded-full border border-border/80 bg-card px-4 active:opacity-70"
+          style={{ opacity: props.canOperate ? 1 : 0.45 }}
+        >
+          <Text className="text-sm font-t3-semibold text-foreground">
+            {done ? gt("Reopen") : started ? gt("Open") : gt("Start")}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }

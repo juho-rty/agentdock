@@ -96,7 +96,12 @@ export function resolveMessageDispatchIntent(
   deliveryIntent?: "auto" | "steer" | "restart",
 ): MessageDispatchMode {
   const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
-  if (mode.type !== "steer_active") return mode;
+  if (
+    mode.type !== "steer_active" &&
+    !(mode.type === "restart_active" && deliveryIntent === "auto")
+  ) {
+    return mode;
+  }
   // Compaction and sign-out cannot accept steers; queue follow-ups.
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
   const targetMessage = projection.messages.find((message) => message.id === target?.userMessageId);
@@ -189,11 +194,14 @@ function resolveDeliveryIntent(
   if (capabilities?.supportsActiveSteering === true) {
     return { type: "steer_active", targetRunId: activeRun.id };
   }
+  if (
+    capabilities?.supportsSteeringByInterruptRestart === true &&
+    capabilities.supportsInterrupt !== false
+  ) {
+    return { type: "restart_active", targetRunId: activeRun.id };
+  }
   if (capabilities?.supportsQueuedMessages === true) {
     return { type: "queue_after_active" };
-  }
-  if (capabilities?.supportsSteeringByInterruptRestart === true) {
-    return { type: "restart_active", targetRunId: activeRun.id };
   }
   return { type: "queue_after_active" };
 }

@@ -69,6 +69,7 @@ const saveAs = (inAssistantProject: boolean) =>
             }),
             Layer.mock(AssistantTaskService.AssistantTaskService)({
               save: () => Effect.succeed(TASK),
+              delete: (input) => Effect.succeed({ id: input.id }),
             }),
           ),
         ),
@@ -76,9 +77,58 @@ const saveAs = (inAssistantProject: boolean) =>
     ),
   );
 
-it.effect("saves tasks only from the Assistant's own threads", () =>
+const deleteAs = (inAssistantProject: boolean, deleteReminder?: boolean) =>
+  Effect.gen(function* () {
+    const toolkit = yield* AssistantToolkit;
+    return yield* toolkit
+      .handle("assistant_task_delete", {
+        id: TASK.id,
+        ...(deleteReminder === undefined ? {} : { deleteReminder }),
+      })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((parts) => parts.at(-1)?.result),
+      );
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(AssistantHandlers.layer).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("environment:assistant"),
+              requestNamespace: "provider:assistant",
+              thread: {
+                threadId,
+                providerSessionId: "provider:assistant",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+              },
+              client: undefined,
+              capabilities: new Set(["orchestration" as const]),
+              issuedAt: 0,
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "",
+              isAssistantProject: () => Effect.succeed(inAssistantProject),
+            }),
+            Layer.mock(AssistantTaskService.AssistantTaskService)({
+              save: () => Effect.succeed(TASK),
+              delete: (input) => Effect.succeed({ id: input.id }),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+it.effect("saves and deletes tasks only from the Assistant's own threads", () =>
   Effect.gen(function* () {
     expect(yield* saveAs(true)).toEqual({ task: TASK });
     expect(yield* saveAs(false)).toMatchObject({ code: "capability_denied" });
+    expect(yield* deleteAs(true)).toEqual({ id: TASK.id });
+    expect(yield* deleteAs(false)).toMatchObject({ code: "capability_denied" });
   }),
 );

@@ -77,9 +77,10 @@ describe("buildAssistantFeedRows", () => {
         kind: "user",
         id: "u2",
         text: 'Add "Measure" on 2026-12-29 to my Google Calendar.',
+        attachments: [],
         intent: undefined,
       },
-      { kind: "user", id: "u3", text: "Plain question", intent: "steer" },
+      { kind: "user", id: "u3", text: "Plain question", attachments: [], intent: "steer" },
     ]);
   });
 
@@ -107,10 +108,101 @@ describe("buildAssistantFeedRows", () => {
         kind: "pending",
         id: "pending:msg:q1",
         text: "Queued on the laptop",
+        attachments: [],
         status: "queued",
         held: true,
       },
-      { kind: "pending", id: "pending:msg:new", text: "Just sent", status: "sending", held: false },
+      {
+        kind: "pending",
+        id: "pending:msg:new",
+        text: "Just sent",
+        attachments: [],
+        status: "sending",
+        held: false,
+      },
+    ]);
+  });
+
+  it("preserves image attachments on user and pending rows and strips raw attachment path text", () => {
+    const image = {
+      type: "image" as const,
+      id: "att-1",
+      name: "snap.png",
+      mimeType: "image/png",
+      sizeBytes: 512,
+    };
+    const result = rows({
+      items: [
+        user(
+          "u-photo",
+          'Please look at this\n\n[Attached image "snap.png" is saved at: /tmp/snap.png]',
+          { attachments: [image] },
+        ),
+        user("u-photo-only", '[Attached image "snap.png" is saved at: /tmp/snap.png]', {
+          attachments: [image],
+        }),
+      ],
+      local: [
+        {
+          key: "local-img",
+          messageId: "msg:local-img",
+          text: "",
+          attachments: [image as never],
+          previewUrls: { "att-1": "file:///tmp/local.png" },
+        },
+      ],
+    });
+    expect(result).toEqual([
+      {
+        kind: "user",
+        id: "u-photo",
+        text: "Please look at this",
+        attachments: [image],
+        intent: undefined,
+      },
+      {
+        kind: "user",
+        id: "u-photo-only",
+        text: "",
+        attachments: [image],
+        intent: undefined,
+      },
+      {
+        kind: "pending",
+        id: "pending:local-img",
+        text: "",
+        attachments: [image],
+        previewUrls: { "att-1": "file:///tmp/local.png" },
+        status: "sending",
+        held: false,
+      },
+    ]);
+  });
+
+  it("prefers an active subagent card over a later cancelled sibling on the same child thread", () => {
+    const running = {
+      id: "subagent:s1",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-a"),
+      title: "Running work",
+      status: "running",
+    } as unknown as OrchestrationV2Subagent;
+    const cancelled = {
+      id: "subagent:s2",
+      threadId: assistantThread,
+      childThreadId: ThreadId.make("thread:child-a"),
+      title: "Superseded followup",
+      status: "cancelled",
+    } as unknown as OrchestrationV2Subagent;
+    const result = rows({
+      items: [
+        subagentItem("s1", "thread:child-a", "Running work"),
+        subagentItem("s2", "thread:child-a", "Superseded followup"),
+      ],
+      subagents: [running, cancelled],
+    });
+    expect(result.map((row) => (row.kind === "task" ? row.subagent.id : row.kind))).toEqual([
+      "subagent:s1",
     ]);
   });
 

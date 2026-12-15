@@ -12,6 +12,7 @@ import { Alert, Platform, Pressable, View } from "react-native";
 import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { HIDDEN_HEADER_SCROLL_EDGE_EFFECTS } from "../../native/scrollEdgeEffects";
 import { AssistantWavyDivider } from "./AssistantArt";
 import type { AssistantTaskDetail } from "./assistantTasks";
 
@@ -136,6 +137,7 @@ export function AssistantTaskDetailView(props: {
     <View className="flex-1">
       <NativeScrollView
         keyboardShouldPersistTaps="handled"
+        scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS}
         contentContainerClassName="px-5"
         contentContainerStyle={{
           paddingTop: props.topInset + 8,

@@ -15,6 +15,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  ChatAttachmentId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   ProviderDriverKind,
   type AssistantModelPickAnswerInput,
@@ -24,6 +25,7 @@ import {
   type AssistantTaskCreateInput,
   type AssistantTaskStep,
   type AssistantTaskUpdateInput,
+  type ChatAttachment,
   type EnvironmentId,
   type ModelSelection,
   type OrchestrationV2RunStatus,
@@ -90,6 +92,8 @@ interface AssistantLocalSend {
   readonly messageId: string;
   readonly threadId: ThreadId;
   readonly text: string;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly previewUrls?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface AssistantSendOptions {
@@ -363,6 +367,15 @@ export function useWebPersistentAssistant() {
         (isRunActiveStatus(childShell.source.activityRunStatus) ||
           isRunActiveStatus(childShell.source.status));
       const isActive = isActiveSubagentStatus(subagent.status) || shellActive;
+      const effectiveSubagent =
+        shellActive && !isActiveSubagentStatus(subagent.status)
+          ? {
+              ...subagent,
+              status: "running" as const,
+              result: null,
+              completedAt: null,
+            }
+          : subagent;
       const needsAttention =
         childApproval !== null ||
         childShell?.hasPendingApprovals === true ||
@@ -376,7 +389,7 @@ export function useWebPersistentAssistant() {
           ? (envLabelById.get(targetThreadRef.environmentId) ?? null)
           : null);
       entries.push({
-        subagent,
+        subagent: effectiveSubagent,
         childApproval,
         isActive,
         needsAttention,
@@ -386,7 +399,11 @@ export function useWebPersistentAssistant() {
       });
     };
 
-    for (const subagent of [...subagents].reverse()) {
+    const prioritizedSubagents = [
+      ...[...subagents].reverse().filter((subagent) => isActiveSubagentStatus(subagent.status)),
+      ...[...subagents].reverse().filter((subagent) => !isActiveSubagentStatus(subagent.status)),
+    ];
+    for (const subagent of prioritizedSubagents) {
       pushSubagent(subagent);
     }
 
@@ -678,13 +695,28 @@ export function useWebPersistentAssistant() {
 
     const messageId = newMessageId();
     const threadId = activeThreadId ?? newThreadId();
+    const previewUrls: Record<string, string> = {};
+    const localAttachments: Array<ChatAttachment> = attachments.map((file, index) => {
+      const id = file.id ?? ChatAttachmentId.make(`${messageId}:att:${index}`);
+      if (file.dataUrl) previewUrls[id] = file.dataUrl;
+      return {
+        type: "image",
+        id,
+        name: file.name,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+        ...(file.source ? { source: file.source } : {}),
+      };
+    });
     setLocalSends((current) => [
       ...current.filter((send) => !knownMessageIds.has(send.messageId)),
       {
         key: messageId,
         messageId,
         threadId,
-        text: text || attachments.map((file) => file.name).join("\n"),
+        text,
+        attachments: localAttachments,
+        ...(Object.keys(previewUrls).length > 0 ? { previewUrls } : {}),
       },
     ]);
     const failed = (message: string) => {
@@ -708,7 +740,7 @@ export function useWebPersistentAssistant() {
           modelSelection: assistantModel,
           runtimeMode: "full-access",
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          dispatchMode: activeThreadBusy ? "queue" : "auto",
+          dispatchMode: "auto",
           createdAt,
         },
       });

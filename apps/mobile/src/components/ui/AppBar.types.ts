@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ColorValue } from "react-native";
+import type { NativeTopScrollEdgeEffect } from "../../native/scrollEdgeEffects";
 import type { AppSymbolName } from "./AppSymbol";
 
 export interface AppBarAction {
@@ -133,6 +134,7 @@ export interface AppBarProps {
     readonly onPress?: () => void;
   };
   readonly hideBottomBorder?: boolean;
+  readonly topScrollEdgeEffect?: NativeTopScrollEdgeEffect;
   readonly trailing?: ReactNode;
   readonly matchSearchSurface?: boolean;
   readonly optionsVersion?: unknown;

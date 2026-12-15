@@ -7,9 +7,9 @@ import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
+import { AgentDockMark } from "../../components/AgentDockMark";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { AssistantBoatArt } from "./AssistantArt";
 
 export function useAssistantGreeting(name: string | null, now: Date) {
   const gt = useGT();
@@ -37,7 +37,7 @@ export function AssistantBriefingCard(props: {
   const greeting = useAssistantGreeting(props.briefing.name, time);
   return (
     <View className="gap-3 rounded-[26px] bg-grouped-card px-5 py-5">
-      <AssistantBoatArt evening={assistantDayPeriod(time.getHours()) === "evening"} />
+      <AgentDockMark size={32} colorClassName="accent-foreground" />
       <View className="gap-1.5">
         <Text
           accessibilityRole="header"

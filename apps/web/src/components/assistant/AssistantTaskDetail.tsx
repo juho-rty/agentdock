@@ -13,7 +13,6 @@ import {
   CalendarPlusIcon,
   CheckIcon,
   ChevronLeftIcon,
-  EllipsisIcon,
   FileIcon,
   FileTextIcon,
   LinkIcon,
@@ -28,7 +27,6 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatCalendarDate, formatWeekdayTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
 import {
   AssistantFloatingHeader,
   AssistantGlassPill,
@@ -129,19 +127,15 @@ export function AssistantTaskDetail(props: {
           </AssistantGlassPill>
           {task ? (
             <div className="flex items-center gap-2">
-              <Menu>
-                <MenuTrigger
-                  render={<Button variant="glass" size="icon-xl" aria-label={gt("More actions")} />}
-                >
-                  <EllipsisIcon />
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  <MenuItem variant="destructive" onClick={() => props.onDelete(task)}>
-                    <Trash2Icon />
-                    <MenuItemLabel>{gt("Delete task")}</MenuItemLabel>
-                  </MenuItem>
-                </MenuPopup>
-              </Menu>
+              <Button
+                variant="glass"
+                size="icon-xl"
+                aria-label={gt("Delete task")}
+                disabled={props.busy}
+                onClick={() => props.onDelete(task)}
+              >
+                <Trash2Icon />
+              </Button>
               <button
                 type="button"
                 aria-label={detail.done ? gt("Reopen") : gt("Mark as done")}

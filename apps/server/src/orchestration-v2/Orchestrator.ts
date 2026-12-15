@@ -10035,18 +10035,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.senderThreadId !== parentThreadId)
     )
       return;
-    const run =
-      pending
+    const readRun = (runId: RunId) => {
+      const written = pending
         .flatMap((event) =>
           (event.type === "run.created" || event.type === "run.updated") &&
-          event.payload.id === message.runId
+          event.payload.id === runId
             ? [event.payload]
             : [],
         )
-        .at(-1) ??
-      (yield* projectionStore.getThreadRecords(command.threadId, ["runs"])).runs.find(
-        (row) => row.id === message.runId,
-      );
+        .at(-1);
+      return written === undefined
+        ? projectionStore
+            .getThreadRecords(command.threadId, ["runs"], { runIds: [runId] })
+            .pipe(Effect.map(({ runs }) => runs.find((row) => row.id === runId)))
+        : Effect.succeed(written);
+    };
+    const messageRun = yield* readRun(message.runId);
+    // A deferred steer joins its target run when that run's turn starts.
+    const run =
+      messageRun?.status === "queued" && messageRun.steerWhenReadyRunId !== undefined
+        ? yield* readRun(messageRun.steerWhenReadyRunId)
+        : messageRun;
     if (run === undefined || run.delegatedTaskId !== undefined) return;
     // A wake continues the latest follow-up while it is open, as it continues the original task.
     const latestFollowupId =
@@ -11986,6 +11995,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    const transferDelegatedTaskToTarget =
+      queuedRun.delegatedTaskId !== undefined &&
+      target !== undefined &&
+      target.delegatedTaskId === undefined &&
+      projection.thread.forkedFrom?.type !== "node";
     yield* emitEvent({
       type: "run.updated",
       threadId: command.threadId,
@@ -11998,6 +12012,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "cancelled",
         queuePosition: null,
         completedAt: now,
+        ...(transferDelegatedTaskToTarget ? { delegatedTaskId: undefined } : {}),
       },
     });
     yield* emitEvent({
@@ -12054,6 +12069,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { idleCompaction: queuedMessage.idleCompaction }),
       forceRestart: false,
     });
+    if (transferDelegatedTaskToTarget) {
+      const latestTarget =
+        (yield* Ref.get(events))
+          .flatMap((event) =>
+            event.type === "run.updated" && event.payload.id === target.id ? [event.payload] : [],
+          )
+          .at(-1) ?? target;
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: command.threadId,
+        runId: latestTarget.id,
+        providerInstanceId: latestTarget.providerInstanceId,
+        occurredAt: now,
+        payload: { ...latestTarget, delegatedTaskId: queuedRun.delegatedTaskId },
+      });
+    }
   });
 
   const dispatchQueuedRunReorder = Effect.fn("Orchestrator.dispatchQueuedRunReorder")(function* (
@@ -14956,9 +14987,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
         return;
       }
+      const promotedToSteer =
+        terminalStatus === "cancelled" &&
+        childRun.startedAt === null &&
+        childControls.messages.some(
+          (candidate) => candidate.id === childRun.userMessageId && candidate.runId !== childRun.id,
+        );
       // A follow-up ends with the work it awaits, as the original task does. A cancelled task
       // does not wait for the background work its cancel is stopping.
       if (
+        !promotedToSteer &&
         delegatedTaskAwaitsWork(
           taskRuns,
           options.task.cancelledRunId === undefined
@@ -14968,11 +15006,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         return;
       if (
-        yield* childAwaitsRestartContinuation(
+        !promotedToSteer &&
+        (yield* childAwaitsRestartContinuation(
           taskRuns.length === 0 ? childControls.runs : taskRuns,
           childRun,
           options?.settledContinuationOf,
-        )
+        ))
       ) {
         return;
       }
@@ -15036,7 +15075,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const result = promotedToSteer
+        ? { text: "Delivered to running turn.", turnItemId: null }
+        : subagentResultForRun(childProjection, { ...childRun, status: outcome });
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -15052,8 +15093,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         result: result.text,
         completedAt: now,
         updatedAt: now,
-        // The cancelling parent gets no wake, and the task records the run it settled from.
-        ...(cancelled
+        // The cancelling parent or a merged queued steer gets no wake, and records the run it settled from.
+        ...(cancelled || promotedToSteer
           ? {
               cancelledRunId: childRun.id,
               completionDelivery: { state: "disposed" as const, observedByRunId: null },
@@ -15159,7 +15200,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ];
       yield* writeSystemEvents(completionEvents, [], { updateDelegatedCompletionOnly: true });
       // A tracked thread's provider process is its own user's.
-      if (originalTaskId !== undefined) {
+      if (originalTaskId !== undefined && !promotedToSteer) {
         yield* releaseFinishedDelegateSessions(childThreadId, childRun.id);
       }
 

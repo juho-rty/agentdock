@@ -98,6 +98,25 @@ it("resolves automatic message delivery from authoritative provider capabilities
       { type: "start_immediately" },
       "auto",
     ),
+    { type: "restart_active", targetRunId: activeRunId },
+  );
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(
+      dispatchProjection(
+        capabilities((current) => ({
+          ...current,
+          turns: {
+            ...current.turns,
+            supportsActiveSteering: false,
+            supportsInterrupt: false,
+            supportsQueuedMessages: true,
+            supportsSteeringByInterruptRestart: true,
+          },
+        })),
+      ),
+      { type: "start_immediately" },
+      "auto",
+    ),
     { type: "queue_after_active" },
   );
   assert.deepEqual(

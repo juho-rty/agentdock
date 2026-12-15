@@ -61,6 +61,22 @@ describe("compactDynamicToolOutput", () => {
         output: compacted,
       }),
     ).toEqual({ id: "task-abc", title: "Submit exposure list" });
+    for (const toolName of [
+      "assistant_task_save",
+      "t3-code · assistant_task_save completed",
+      "t3-code-thread_1_assistant_task_save",
+    ]) {
+      expect(savedAssistantTaskFromToolItem({ toolName, output })).toEqual({
+        id: "task-abc",
+        title: "Submit exposure list",
+      });
+    }
+    expect(
+      savedAssistantTaskFromToolItem({
+        toolName: "mcp__other__assistant_task_save",
+        output,
+      }),
+    ).toBeUndefined();
     expect(
       savedAssistantTaskFromToolItem({
         toolName: "mcp__t3-code__assistant_task_list",

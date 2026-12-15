@@ -2972,6 +2972,139 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         };
       });
 
+    it.effect(
+      "disposes a queued follow-up subagent without a cancelled wake when its message promotes to steer into an active run",
+      () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const parentThreadId = ThreadId.make("thread:promoted-steer-parent");
+          const projectId = ProjectId.make("project:promoted-steer");
+          const parentRunId = RunId.make("run:promoted-steer-parent");
+          const rootNodeId = NodeId.make("node:promoted-steer-parent");
+          yield* seedParentWithTerminalTask({
+            threadId: parentThreadId,
+            projectId,
+            runId: parentRunId,
+            rootNodeId,
+            taskId: NodeId.make("node:promoted-steer-seed"),
+            deliveryState: "acknowledged",
+            now,
+          });
+          const child = yield* seedRestartCancelledChild({
+            parentThreadId,
+            projectId,
+            parentRunId,
+            rootNodeId,
+            name: "promoted-steer-child",
+            completionWake: "always",
+            continuationPending: false,
+            runStatus: "completed",
+            now,
+          });
+          yield* orchestrator.recoverDelegatedTasks;
+
+          const activeMsgId = MessageId.make("message:promoted-steer-active");
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make("command:promoted-steer-active"),
+            threadId: child.childThreadId,
+            senderThreadId: parentThreadId,
+            messageId: activeMsgId,
+            text: "First check.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          const afterActive = yield* orchestrator.getThreadProjection(child.childThreadId);
+          const activeRun = afterActive.runs.find((run) => run.userMessageId === activeMsgId)!;
+          assert.isDefined(activeRun.delegatedTaskId);
+          yield* eventSink.write({
+            commandId: reconcileCommandId("promoted-steer-active-running"),
+            events: [
+              {
+                id: EventId.make("event:promoted-steer-active-running"),
+                type: "run.updated",
+                threadId: child.childThreadId,
+                runId: activeRun.id,
+                occurredAt: now,
+                payload: { ...activeRun, status: "running", startedAt: now },
+              },
+            ],
+          });
+
+          const queuedMsgId = MessageId.make("message:promoted-steer-queued");
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make("command:promoted-steer-queued"),
+            threadId: child.childThreadId,
+            senderThreadId: parentThreadId,
+            messageId: queuedMsgId,
+            text: "Steer into the active turn.",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          });
+          const beforePromote = yield* orchestrator.getThreadProjection(child.childThreadId);
+          const queuedRun = beforePromote.runs.find((run) => run.userMessageId === queuedMsgId)!;
+          const queuedMessage = beforePromote.messages.find((msg) => msg.id === queuedMsgId)!;
+          assert.isDefined(queuedRun.delegatedTaskId);
+          const promotedTaskId = queuedRun.delegatedTaskId!;
+
+          yield* eventSink.write({
+            commandId: reconcileCommandId("promoted-steer-merged"),
+            events: [
+              {
+                id: EventId.make("event:promoted-steer-queued-cancelled"),
+                type: "run.updated",
+                threadId: child.childThreadId,
+                runId: queuedRun.id,
+                occurredAt: now,
+                payload: {
+                  ...queuedRun,
+                  status: "cancelled",
+                  queuePosition: null,
+                  completedAt: now,
+                },
+              },
+              {
+                id: EventId.make("event:promoted-steer-message-rebound"),
+                type: "message.updated",
+                threadId: child.childThreadId,
+                runId: activeRun.id,
+                occurredAt: now,
+                payload: { ...queuedMessage, runId: activeRun.id, updatedAt: now },
+              },
+            ],
+          });
+
+          yield* orchestrator.recoverDelegatedTasks;
+
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          const promotedTask = parent.subagents.find((task) => task.id === promotedTaskId);
+          const activeTask = parent.subagents.find((task) => task.id === activeRun.delegatedTaskId);
+          assert.equal(promotedTask?.status, "cancelled");
+          assert.equal(promotedTask?.result, "Delivered to running turn.");
+          assert.deepEqual(promotedTask?.completionDelivery, {
+            state: "disposed",
+            observedByRunId: null,
+          });
+          assert.equal(activeTask?.status, "running");
+          assert.isNull(activeTask?.result ?? null);
+          assert.isFalse(
+            parent.messages.some(
+              (msg) =>
+                msg.delegatedCompletion?.taskIds.includes(promotedTaskId) === true ||
+                msg.text.includes("[cancelled]"),
+            ),
+            "promoted steer must not deliver a [cancelled] wake to the parent",
+          );
+        }),
+    );
+
     it.effect("holds a follow-up open while the child's own subagent still runs", () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;

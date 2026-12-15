@@ -28,6 +28,7 @@ export const CLAUDE_ASSISTANT_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__run_scheduled_task_now",
   "mcp__t3-code__assistant_task_save",
   "mcp__t3-code__assistant_task_list",
+  "mcp__t3-code__assistant_task_delete",
   "mcp__t3-code__assistant_reminders_due",
   "mcp__t3-code__t3_pending_request",
   "mcp__t3-code__t3_queue",

@@ -70,6 +70,9 @@ describe("isAssistantAutoAllowedTool", () => {
     expect(isAssistantAutoAllowedTool("mcp__t3-code__assistant_task_save", {}, workspace)).toBe(
       true,
     );
+    expect(isAssistantAutoAllowedTool("mcp__t3-code__assistant_task_delete", {}, workspace)).toBe(
+      true,
+    );
 
     expect(isAssistantAutoAllowedTool("mcp__t3-code__t3_project_delete", {}, workspace)).toBe(
       false,

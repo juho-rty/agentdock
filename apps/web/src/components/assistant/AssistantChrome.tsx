@@ -17,26 +17,18 @@ import { cn } from "../../lib/utils";
 import { AgentDockMark } from "../AgentDockMark";
 import { Button } from "../ui/button";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { AssistantBriefingIllustration } from "./AssistantIllustrations";
 
 /**
- * The Assistant's top controls float over the content, which scrolls beneath them; a fade
- * from the page background keeps them legible. Content starts below an equal spacer.
+ * The Assistant's top controls float cleanly over the conversation without a bar backdrop.
  */
 export function AssistantFloatingHeader(props: {
   readonly electron: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <>
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--workspace-topbar-height)+1.5rem)] bg-linear-to-b from-background from-45% to-transparent"
-      />
-      <WorkspacePageHeader electron={props.electron} className="absolute inset-x-0 top-0 z-20">
-        <div className="mx-auto w-full max-w-[45rem]">{props.children}</div>
-      </WorkspacePageHeader>
-    </>
+    <WorkspacePageHeader electron={props.electron} className="absolute inset-x-0 top-0 z-20">
+      <div className="mx-auto w-full max-w-[45rem]">{props.children}</div>
+    </WorkspacePageHeader>
   );
 }
 
@@ -183,10 +175,9 @@ export function AssistantBriefingCard(props: {
   readonly onOpenSuggestion: (suggestion: AssistantBriefingSuggestion) => void;
 }) {
   const greeting = useAssistantGreeting(props.briefing.name, props.at);
-  const evening = assistantDayPeriod(props.at.getHours()) === "evening";
   return (
     <section className="rounded-3xl bg-message px-5 py-5 text-message-foreground sm:px-7 sm:py-6">
-      <AssistantBriefingIllustration evening={evening} />
+      <AgentDockMark aria-hidden className="size-8 shrink-0 text-foreground" />
       <h2 className="mt-3 text-base leading-6 font-bold tracking-tight">{greeting}</h2>
       {props.briefing.summary ? (
         <p className="mt-1.5 text-base leading-relaxed">{props.briefing.summary}</p>

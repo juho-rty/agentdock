@@ -11,6 +11,7 @@ import {
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import type {
   AssistantTask,
+  ChatAttachment,
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2Subagent,
@@ -20,6 +21,7 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
+import { imageMimeType } from "@t3tools/shared/image";
 import { markdownProseDirection } from "@t3tools/shared/textDirection";
 import { useGT, useMessages } from "gt-react-native";
 import {
@@ -48,6 +50,7 @@ import { Menu } from "../../components/ui/Menu";
 import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
+import { HIDDEN_HEADER_SCROLL_EDGE_EFFECTS } from "../../native/scrollEdgeEffects";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText.types";
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
@@ -80,7 +83,10 @@ const ROUTINE_ICONS = {
 // Register the feed scroll view with UIKit so header material & native scroll tracking work cleanly.
 function AssistantFeedScrollView(props: ComponentPropsWithRef<typeof Animated.ScrollView>) {
   return (
-    <NativeScrollViewMarker style={{ flex: 1 }}>
+    <NativeScrollViewMarker
+      style={{ flex: 1 }}
+      scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS}
+    >
       <Animated.ScrollView {...props} />
     </NativeScrollViewMarker>
   );
@@ -128,19 +134,114 @@ function liveActivityLabel(
   return gt("Thinking");
 }
 
+function AssistantMessageAttachments(props: {
+  readonly environmentId: EnvironmentId;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly previewUrls?: Readonly<Record<string, string>> | undefined;
+  readonly maxWidth: number;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
+}) {
+  if (props.attachments.length === 0) return null;
+  const images = props.attachments.filter(
+    (attachment) => attachment.type === "image" || imageMimeType(attachment) !== null,
+  );
+  const files = props.attachments.filter(
+    (attachment) => attachment.type !== "image" && imageMimeType(attachment) === null,
+  );
+  const imageWidth = Math.min(220, Math.max(120, Math.round(props.maxWidth * 0.72)));
+
+  return (
+    <View className="items-end gap-1.5">
+      {images.length > 0 ? (
+        <MarkdownImageAvailableWidthContext value={imageWidth}>
+          <View className="flex-row flex-wrap justify-end gap-1.5">
+            {images.map((attachment) => {
+              const localPreviewUri = props.previewUrls?.[attachment.id];
+              const resource = {
+                _tag: "attachment" as const,
+                attachmentId: attachment.id,
+                fileName: attachment.name,
+                mimeType: attachment.mimeType,
+              };
+              return localPreviewUri ? (
+                <ThreadMarkdownImageView
+                  key={attachment.id}
+                  uri={localPreviewUri}
+                  sourceKey={`pending:${attachment.id}`}
+                  unavailable={false}
+                  alt={null}
+                  actionsSource={{
+                    name: attachment.name,
+                    mimeType: attachment.mimeType,
+                    environmentId: props.environmentId,
+                    resource,
+                  }}
+                  onPressPreview={props.onPressPreview}
+                />
+              ) : (
+                <ThreadMarkdownImage
+                  key={attachment.id}
+                  environmentId={props.environmentId}
+                  resource={resource}
+                  alt={null}
+                  compactUnavailableName={attachment.name}
+                  actionsSource={{
+                    name: attachment.name,
+                    mimeType: attachment.mimeType,
+                    environmentId: props.environmentId,
+                    resource,
+                  }}
+                  onPressPreview={props.onPressPreview}
+                />
+              );
+            })}
+          </View>
+        </MarkdownImageAvailableWidthContext>
+      ) : null}
+      {files.length > 0 ? (
+        <View className="flex-row flex-wrap justify-end gap-1.5">
+          {files.map((file) => (
+            <View
+              key={file.id}
+              className="flex-row items-center gap-1.5 rounded-full bg-grouped-card px-3 py-1.5"
+            >
+              <SymbolView name="doc.text" size={12} tintColorClassName="accent-icon-muted" />
+              <Text numberOfLines={1} className="max-w-[200px] text-xs text-foreground">
+                {file.name}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function UserBubble(props: {
+  readonly environmentId: EnvironmentId;
   readonly text: string;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly intent: OrchestrationV2UserMessageInputIntent | undefined;
+  readonly maxWidth: number;
+  readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
   const resolve = useMessages();
   const badge = resolveUserMessageIntentBadge(props.intent, false, resolve);
   return (
-    <View className="items-end gap-1 py-2">
-      <View className="max-w-[85%] rounded-[20px] bg-user-bubble px-3.5 py-2.5">
-        <Text selectable className="text-base text-user-bubble-foreground">
-          {props.text}
-        </Text>
-      </View>
+    <View className="items-end gap-1.5 py-2">
+      <AssistantMessageAttachments
+        environmentId={props.environmentId}
+        attachments={props.attachments}
+        maxWidth={props.maxWidth}
+        onPressPreview={props.onPressPreview}
+      />
+      {props.text.length > 0 ? (
+        <View className="max-w-[85%] rounded-[20px] bg-user-bubble px-3.5 py-2.5">
+          <Text selectable className="text-base text-user-bubble-foreground">
+            {props.text}
+          </Text>
+        </View>
+      ) : null}
       {badge ? (
         <View
           accessible
@@ -192,6 +293,7 @@ export function AssistantFeed(props: {
   readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
   readonly onSetTaskDone: (task: AssistantTask, done: boolean) => void;
   readonly onStartTask: (task: AssistantTask) => void;
+  readonly onDeleteTask?: ((task: AssistantTask, deleteReminder: boolean) => void) | undefined;
   readonly onRespondChildApproval: (
     ref: ScopedThreadRef,
     requestId: RuntimeRequestId,
@@ -356,7 +458,6 @@ export function AssistantFeed(props: {
         estimatedItemSize={110}
         recycleItems={false}
         initialScrollAtEnd
-        alignItemsAtEnd
         data={rows}
         extraData={[
           styles.nativeTextStyle,
@@ -415,14 +516,34 @@ export function AssistantFeed(props: {
               );
 
             case "user":
-              return <UserBubble text={item.text} intent={item.intent} />;
+              return (
+                <UserBubble
+                  environmentId={props.environmentId}
+                  text={item.text}
+                  attachments={item.attachments}
+                  intent={item.intent}
+                  maxWidth={frameWidth}
+                  onPressPreview={setPreview}
+                />
+              );
 
             case "pending":
               return (
-                <View className="items-end gap-1 py-2">
-                  <View className="max-w-[85%] rounded-[20px] bg-user-bubble px-3.5 py-2.5">
-                    <Text className="text-base text-user-bubble-foreground-muted">{item.text}</Text>
-                  </View>
+                <View className="items-end gap-1.5 py-2">
+                  <AssistantMessageAttachments
+                    environmentId={props.environmentId}
+                    attachments={item.attachments}
+                    previewUrls={item.previewUrls}
+                    maxWidth={frameWidth}
+                    onPressPreview={setPreview}
+                  />
+                  {item.text.length > 0 ? (
+                    <View className="max-w-[85%] rounded-[20px] bg-user-bubble px-3.5 py-2.5">
+                      <Text className="text-base text-user-bubble-foreground-muted">
+                        {item.text}
+                      </Text>
+                    </View>
+                  ) : null}
                   <Text className="pr-1 text-xs font-t3-medium text-foreground-muted">
                     {item.status === "sending"
                       ? gt("Sending…", { $context: "a message on its way to the Assistant" })
@@ -504,6 +625,7 @@ export function AssistantFeed(props: {
                           }
                           onStart={props.onStartTask}
                           onSetDone={props.onSetTaskDone}
+                          onDelete={props.onDeleteTask}
                         />
                       ))}
                     </View>
@@ -535,6 +657,7 @@ export function AssistantFeed(props: {
                       }
                       onStart={props.onStartTask}
                       onSetDone={props.onSetTaskDone}
+                      onDelete={props.onDeleteTask}
                     />
                   </View>
                 );

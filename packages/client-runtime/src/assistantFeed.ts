@@ -1,9 +1,19 @@
+import type {
+  ChatAttachment,
+  ComposerContextId,
+  OrchestrationMessageContext,
+} from "@t3tools/contracts";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { resolveUserMessagePresentation } from "./userMessage.ts";
+
 export type AssistantPendingMessageStatus = "sending" | "queued";
 
 export interface AssistantPendingMessage {
   /** The server message id, or the local id of a message the server has not accepted yet. */
   readonly key: string;
   readonly text: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  readonly previewUrls?: Readonly<Record<string, string>> | undefined;
   readonly status: AssistantPendingMessageStatus;
   /** The queue is held, such as after the user stopped the Assistant. */
   readonly held: boolean;
@@ -12,6 +22,7 @@ export interface AssistantPendingMessage {
 export interface AssistantQueuedRunInput {
   readonly messageId: string;
   readonly text: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly run: { readonly queueHeld?: boolean | undefined };
 }
 
@@ -20,6 +31,8 @@ export interface AssistantLocalMessageInput {
   /** Set once the client knows the id the server will store the message under. */
   readonly messageId: string | null;
   readonly text: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  readonly previewUrls?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -36,6 +49,9 @@ export function assistantPendingMessages(input: {
   const pending: AssistantPendingMessage[] = input.queuedRuns.map((queued) => ({
     key: queued.messageId,
     text: queued.text,
+    ...(queued.attachments && queued.attachments.length > 0
+      ? { attachments: queued.attachments }
+      : {}),
     status: "queued",
     held: queued.run.queueHeld === true,
   }));
@@ -45,29 +61,92 @@ export function assistantPendingMessages(input: {
       if (input.knownMessageIds.has(message.messageId) || seen.has(message.messageId)) continue;
       seen.add(message.messageId);
     }
-    pending.push({ key: message.key, text: message.text, status: "sending", held: false });
+    pending.push({
+      key: message.key,
+      text: message.text,
+      ...(message.attachments && message.attachments.length > 0
+        ? { attachments: message.attachments }
+        : {}),
+      ...(message.previewUrls ? { previewUrls: message.previewUrls } : {}),
+      status: "sending",
+      held: false,
+    });
   }
   return pending;
 }
 
 /**
- * Which subagent cards the Assistant chat shows. Repeated runs in the same thread, such as
- * several messages the Assistant sent to one thread, collapse into the newest card.
+ * Which subagent cards the Assistant chat shows. Repeated runs in the same thread collapse
+ * into one card, always preferring an active run over a superseded/cancelled sibling.
  */
 export function latestAssistantTaskItemIds(
-  items: ReadonlyArray<{ readonly id: string; readonly childKey: string | null }>,
+  items: ReadonlyArray<{
+    readonly id: string;
+    readonly childKey: string | null;
+    readonly active?: boolean | undefined;
+  }>,
 ): ReadonlySet<string> {
-  const latestByChild = new Map<string, string>();
+  const latestByChild = new Map<string, { readonly id: string; readonly active: boolean }>();
   const kept = new Set<string>();
   for (const item of items) {
     if (item.childKey === null) {
       kept.add(item.id);
       continue;
     }
-    latestByChild.set(item.childKey, item.id);
+    const active = item.active === true;
+    const previous = latestByChild.get(item.childKey);
+    if (previous === undefined || active || !previous.active) {
+      latestByChild.set(item.childKey, { id: item.id, active });
+    }
   }
-  for (const id of latestByChild.values()) kept.add(id);
+  for (const entry of latestByChild.values()) kept.add(entry.id);
   return kept;
+}
+
+const T3_CONTEXT_BLOCK = /\s*<t3_context\b[\s\S]*?<\/t3_context>\s*/g;
+const PROVIDER_ATTACHMENT_MARKER = /\[(Image|File):\s*[^;\r\n]+;\s*ref=([a-z0-9_-]{1,128})\]/gi;
+const PROVIDER_ATTACHMENT_PATH_LINE =
+  /^\[Attached (?:image|file) "[\s\S]*?" is (?:saved at|unavailable):[^\r\n]*\]$/gm;
+const PROVIDER_CAPTURE_TRUNCATED_LINE =
+  /^\[Optional captured-window context was truncated to fit the prompt budget\. Attachments are listed above\.\]$/gm;
+
+/**
+ * Strips raw `<t3_context>`, inline attachment chip tokens, bootstrap attachment prompts, and
+ * server-injected `[Attached image ...]` path notices so user bubbles show clean prose beside
+ * rendered attachment thumbnails.
+ */
+export function cleanAssistantUserMessageText(input: {
+  readonly text: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  readonly context?: OrchestrationMessageContext | undefined;
+}): string {
+  const presented = resolveUserMessagePresentation({ role: "user", text: input.text }).text;
+  const attachmentIds = new Set((input.attachments ?? []).map((attachment) => attachment.id));
+  const attachedContextIds = new Set(
+    (input.context?.records ?? [])
+      .filter(
+        (record) =>
+          (record.kind === "image" || record.kind === "file") &&
+          "attachmentId" in record &&
+          (attachmentIds.size === 0 || attachmentIds.has(record.attachmentId)),
+      )
+      .map((record) => record.contextId),
+  );
+  const withoutChips = replaceComposerContextReferences(presented, (reference) => {
+    if (attachedContextIds.has(reference.contextId)) return "";
+    if ((reference.kind === "image" || reference.kind === "file") && attachmentIds.size > 0) {
+      return "";
+    }
+    return reference.label;
+  }).replace(PROVIDER_ATTACHMENT_MARKER, (fullMatch, _kind, refId: string) =>
+    attachedContextIds.has(refId as ComposerContextId) || attachmentIds.size > 0 ? "" : fullMatch,
+  );
+  return withoutChips
+    .replace(T3_CONTEXT_BLOCK, "\n\n")
+    .replace(PROVIDER_ATTACHMENT_PATH_LINE, "")
+    .replace(PROVIDER_CAPTURE_TRUNCATED_LINE, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 const TASK_MARKER = /^\[agentdock-task:([^\]\s]+)\]\s*/;

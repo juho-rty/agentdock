@@ -57,6 +57,14 @@ const handlers = {
       })),
     ),
   ),
+  assistant_task_delete: McpToolAccess.actsAsCaller((input) =>
+    requireAssistantThread.pipe(
+      Effect.flatMap((tasks) =>
+        tasks.delete({ id: input.id, deleteReminder: input.deleteReminder === true }),
+      ),
+      Effect.catchTags({ AssistantTaskError: (error) => Effect.fail(taskFailure(error)) }),
+    ),
+  ),
   assistant_reminders_due: McpToolAccess.readsAsCaller(({ days }) =>
     requireAssistantThread.pipe(Effect.flatMap((tasks) => tasks.remindersDue(days ?? 7))),
   ),
