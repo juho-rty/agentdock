@@ -3,6 +3,7 @@ import {
   assistantTaskCalendarMessage,
   assistantTaskStartMessage,
   isAssistantBackgroundThread,
+  compareAssistantBackgroundTasks,
   isAssistantRunActiveStatus,
   isAssistantShellActive,
   isAssistantThreadParkedOnBackgroundWork,
@@ -104,13 +105,12 @@ import type { AssistantSubagent } from "./AssistantTaskCard";
 import type { AssistantTaskEntry } from "./AssistantTasksView";
 import {
   assistantTaskDetail,
-  assistantTodoGroups,
   reopenedAssistantTaskStatus,
   type AssistantTaskDetail,
   type AssistantTaskTarget,
 } from "./assistantTasks";
 
-export type AssistantViewMode = "chat" | "tasks" | "task";
+type AssistantMainView = "chat" | "tasks";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 const EMPTY_THREAD_ATOM = Atom.make(null).pipe(Atom.withLabel("assistant:empty-thread"));
@@ -148,10 +148,10 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   const gt = useGT();
   const selectDetail = useSelectWorkspaceDetail();
   const editorRef = useRef<ComposerEditorHandle | null>(null);
-  const [view, setView] = useState<AssistantViewMode>("chat");
-  // Where Back goes from the conversation list or a task page.
-  const [returnView, setReturnView] = useState<"chat" | "tasks">("chat");
+  const [mainView, setMainView] = useState<AssistantMainView>("chat");
   const [taskTarget, setTaskTarget] = useState<AssistantTaskTarget | null>(null);
+  const [chatEndRequest, setChatEndRequest] = useState(0);
+  const view = taskTarget ? "task" : mainView;
   const [draftKey] = useState(() => assistantDraftKey(uuidv4()));
   // Tracks a newly bootstrapped single Assistant thread until its shell arrives from the server.
   const [bootstrappedThreadId, setBootstrappedThreadId] = useState<ThreadId | null>(null);
@@ -264,7 +264,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     selectedHost?.connectionState ?? "available";
   const isHostConnected = hostConnectionState === "connected";
   const config = environmentId ? (configs.get(environmentId) ?? null) : null;
-  const assistantModel = assistantClaude(config);
+  const assistantModel = useMemo(() => assistantClaude(config), [config]);
   const canSend = Boolean(environmentId && assistantModel && hostConnectionState !== "unsupported");
   const canOperate = Boolean(canSend && isHostConnected);
 
@@ -553,11 +553,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       });
     }
 
-    return entries.sort((a, b) => {
-      if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
-      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-      return String(b.subagent.startedAt ?? "").localeCompare(String(a.subagent.startedAt ?? ""));
-    });
+    return entries.sort(compareAssistantBackgroundTasks);
   }, [
     environmentId,
     childApprovals,
@@ -585,7 +581,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     reminders && reminders.status !== "ok" && reminders.message?.trim()
       ? reminders.message.trim()
       : null;
-  const todoGroups = useMemo(() => assistantTodoGroups(todos), [todos]);
   const doneTaskIds = useMemo(
     () => new Set<string>(todos.filter((task) => task.status === "done").map((task) => task.id)),
     [todos],
@@ -752,20 +747,24 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     });
   }
 
-  function showView(next: "chat" | "tasks") {
+  function showView(next: AssistantMainView) {
     if (next !== view) collapseComposer();
-    setView(next);
+    setTaskTarget(null);
+    setMainView(next);
+  }
+
+  function openTaskChat() {
+    showView("chat");
+    setChatEndRequest((request) => request + 1);
   }
 
   function openTaskDetail(target: AssistantTaskTarget) {
     collapseComposer();
-    if (view === "chat" || view === "tasks") setReturnView(view);
     setTaskTarget(target);
-    setView("task");
   }
 
   function goBack() {
-    setView(returnView);
+    setTaskTarget(null);
   }
 
   async function ensureProject() {
@@ -917,7 +916,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
 
   /** Start task: sends its start message, then marks a saved task started in the Assistant thread. */
   async function startTask(detail: AssistantTaskDetail) {
-    setView("chat");
+    openTaskChat();
     if (detail.action === "open-chat") return;
     if (!detail.startMessage) return;
     const sent = await sendText(detail.startMessage);
@@ -942,7 +941,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     task: AssistantTask,
     step: { readonly text: string; readonly date: string },
   ) {
-    setView("chat");
+    openTaskChat();
     void sendText(assistantTaskCalendarMessage(task, step));
   }
 
@@ -953,7 +952,8 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       setError(gt("Could not delete the task."));
       return;
     }
-    if (view === "task" && taskDetail?.task?.id === task.id) setView(returnView);
+    if (taskDetail?.task?.id === task.id)
+      setTaskTarget((current) => (current === taskTarget ? null : current));
   }
 
   async function createTask(
@@ -972,7 +972,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     }
     const created = result.value.task;
     if (options?.start) {
-      setView("chat");
+      openTaskChat();
       const sent = await sendText(assistantTaskStartMessage(created));
       if (sent) {
         await updateTask({ id: created.id, status: "started", threadId: sent.threadId });
@@ -1180,7 +1180,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
       input: { id: task.id },
     }).finally(() => setRoutineBusyId(null));
     if (result._tag === "Success") {
-      setView("chat");
+      openTaskChat();
     } else {
       setError(gt("Could not start the routine right now."));
     }
@@ -1257,7 +1257,8 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
 
   return {
     view,
-    setView,
+    mainView,
+    chatEndRequest,
     showView,
     goBack,
     environmentId,
@@ -1289,7 +1290,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     activeTaskCount,
     tasksLoaded: todosQuery.data !== null,
     todos,
-    todoGroups,
     doneTaskIds,
     remindersStatus: reminders?.status ?? null,
     remindersMessage,

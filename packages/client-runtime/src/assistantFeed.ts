@@ -5,6 +5,7 @@ import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2RunStatus,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveUserMessagePresentation } from "./userMessage.ts";
@@ -306,6 +307,26 @@ export function selectAssistantConversationThreads<T extends AssistantConversati
   return eligible;
 }
 
+interface AssistantBackgroundTask {
+  readonly needsAttention: boolean;
+  readonly isActive: boolean;
+  readonly subagent: { readonly startedAt: DateTime.Utc | null };
+}
+
+export function compareAssistantBackgroundTasks(
+  a: AssistantBackgroundTask,
+  b: AssistantBackgroundTask,
+): number {
+  if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
+  if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+  const startA = a.subagent.startedAt;
+  const startB = b.subagent.startedAt;
+  if (startA === startB) return 0;
+  if (!startA) return 1;
+  if (!startB) return -1;
+  return DateTime.toEpochMillis(startB) - DateTime.toEpochMillis(startA);
+}
+
 export type AssistantTaskSourceBadgeKind =
   | "email"
   | "calendar"
@@ -379,8 +400,19 @@ function isImportantAssistantTask(
   return dueMs !== null && dueMs - nowMs <= IMPORTANT_DUE_WINDOW_MS;
 }
 
-function taskTimestamp(value: string | undefined): number {
-  return value === undefined ? 0 : Date.parse(value) || 0;
+function newestTasksFirst<T extends AssistantDuetTaskLike>(tasks: T[], limit = tasks.length): T[] {
+  if (tasks.length < 2) return tasks.slice(0, limit);
+  return tasks
+    .map((task) => ({
+      task,
+      timestamp:
+        Date.parse(
+          task.status === "done" ? (task.completedAt ?? task.updatedAt) : task.updatedAt,
+        ) || 0,
+    }))
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, limit)
+    .map(({ task }) => task);
 }
 
 function matchesTaskQuery(task: AssistantDuetTaskLike, query: string): boolean {
@@ -410,25 +442,23 @@ export function groupAssistantTasksForDuetView<T extends AssistantDuetTaskLike>(
   const filter = input.filter ?? "all";
   const doneLimit = input.doneLimit ?? 15;
 
-  const filtered = input.tasks.filter((task) => matchesTaskQuery(task, query));
-  const open = filtered
-    .filter((task) => task.status === "suggested" || task.status === "started")
-    .sort((a, b) => taskTimestamp(b.updatedAt) - taskTimestamp(a.updatedAt));
-
-  const importantAll = open.filter((task) => isImportantAssistantTask(task, input.nowMs));
-  const suggestedAll = open.filter((task) => !isImportantAssistantTask(task, input.nowMs));
-  const doneAll = filtered
-    .filter((task) => task.status === "done")
-    .sort(
-      (a, b) =>
-        taskTimestamp(b.completedAt ?? b.updatedAt) - taskTimestamp(a.completedAt ?? a.updatedAt),
-    )
-    .slice(0, doneLimit);
-
+  const important: T[] = [];
+  const suggested: T[] = [];
+  const done: T[] = [];
+  for (const task of input.tasks) {
+    if (task.status === "done") {
+      if ((filter === "all" || filter === "done") && matchesTaskQuery(task, query)) done.push(task);
+      continue;
+    }
+    if (filter === "done" || (task.status !== "suggested" && task.status !== "started")) continue;
+    const group = isImportantAssistantTask(task, input.nowMs) ? "important" : "suggested";
+    if (filter !== "all" && filter !== group) continue;
+    if (matchesTaskQuery(task, query)) (group === "important" ? important : suggested).push(task);
+  }
   return {
-    important: filter === "all" || filter === "important" ? importantAll : [],
-    suggested: filter === "all" || filter === "suggested" ? suggestedAll : [],
-    done: filter === "all" || filter === "done" ? doneAll : [],
+    important: newestTasksFirst(important),
+    suggested: newestTasksFirst(suggested),
+    done: newestTasksFirst(done, doneLimit),
   };
 }
 

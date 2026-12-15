@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +7,7 @@ import {
   assistantTaskSourceKind,
   assistantTaskStartMessage,
   cleanAssistantUserMessageText,
+  compareAssistantBackgroundTasks,
   groupAssistantTasksForDuetView,
   isAssistantBackgroundThread,
   isAssistantRunActiveStatus,
@@ -212,6 +214,25 @@ describe("selectAssistantConversationThreads", () => {
   });
 });
 
+it("puts approvals before live tasks, then orders each group newest first with missing dates last", () => {
+  const recent = {
+    isActive: false,
+    needsAttention: false,
+    subagent: { startedAt: DateTime.makeUnsafe("2026-12-14T10:30:00Z") },
+  };
+  const old = { ...recent, subagent: { startedAt: DateTime.makeUnsafe("2026-12-14T10:10:00Z") } };
+  const undated = { ...recent, subagent: { startedAt: null } };
+  const live = { ...old, isActive: true };
+  const approval = { ...undated, needsAttention: true };
+  expect([undated, old, live, recent, approval].sort(compareAssistantBackgroundTasks)).toEqual([
+    approval,
+    live,
+    recent,
+    old,
+    undated,
+  ]);
+});
+
 describe("groupAssistantTasksForDuetView", () => {
   const nowMs = Date.parse("2026-12-14T10:00:00.000Z");
   const makeTask = (overrides: {
@@ -295,6 +316,26 @@ describe("groupAssistantTasksForDuetView", () => {
     expect(onlySuggested.important).toEqual([]);
     expect(onlySuggested.suggested.map((t) => t.id)).toEqual(["t-sug"]);
     expect(onlySuggested.done).toEqual([]);
+
+    const latest = { ...done, id: "recent", completedAt: "2026-12-14T09:50:00.000Z" };
+    const older = { ...done, id: "old", completedAt: "2026-12-01T09:00:00.000Z" };
+    const dismissed = { ...suggested, status: "dismissed" };
+    const started = { ...suggested, id: "started", status: "started" };
+    const limited = groupAssistantTasksForDuetView({
+      tasks: [older, explicitImp, dismissed, done, started, latest],
+      nowMs,
+      doneLimit: 2,
+    });
+    expect(limited.important).toEqual([explicitImp, started]);
+    expect(limited.suggested).toEqual([]);
+    expect(limited.done).toEqual([latest, done]);
+    expect(
+      groupAssistantTasksForDuetView({
+        tasks: [started, latest, older, dueSoon],
+        filter: "done",
+        nowMs,
+      }),
+    ).toEqual({ important: [], suggested: [], done: [latest, older] });
   });
 });
 

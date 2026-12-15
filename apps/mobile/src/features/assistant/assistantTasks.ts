@@ -80,29 +80,6 @@ export function assistantTaskDetail(
   };
 }
 
-function timestamp(value: string | undefined): number {
-  return value === undefined ? 0 : Date.parse(value) || 0;
-}
-
-const DONE_SHOWN = 10;
-
-/** The Tasks view's to-dos: open tasks, newest activity first, then the latest done ones. */
-export function assistantTodoGroups(tasks: ReadonlyArray<AssistantTask>): {
-  readonly open: ReadonlyArray<AssistantTask>;
-  readonly done: ReadonlyArray<AssistantTask>;
-} {
-  const open = tasks
-    .filter((task) => task.status === "suggested" || task.status === "started")
-    .sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
-  const done = tasks
-    .filter((task) => task.status === "done")
-    .sort(
-      (a, b) => timestamp(b.completedAt ?? b.updatedAt) - timestamp(a.completedAt ?? a.updatedAt),
-    )
-    .slice(0, DONE_SHOWN);
-  return { open, done };
-}
-
 /** The status a reopened task goes back to. */
 export function reopenedAssistantTaskStatus(task: AssistantTask): "started" | "suggested" {
   return task.threadId === undefined ? "suggested" : "started";

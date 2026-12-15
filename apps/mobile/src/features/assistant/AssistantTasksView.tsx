@@ -1,3 +1,4 @@
+import { LegendList } from "@legendapp/list/react-native";
 import {
   assistantTaskSourceKind,
   groupAssistantTasksForDuetView,
@@ -21,13 +22,14 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
 import { Alert, Pressable, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import type { PendingApproval } from "../../lib/threadActivity";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
@@ -45,18 +47,24 @@ export interface AssistantTaskEntry {
   readonly needsAttention: boolean;
 }
 
-/** The Tasks view: to-dos, approvals, background tasks and proactive routines. */
-export function AssistantTasksView(props: {
+function TaskScrollView(props: ComponentProps<typeof NativeScrollView>) {
+  return <NativeScrollView {...props} scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS} />;
+}
+
+type TaskRow =
+  | { kind: "todo"; key: string; task: AssistantTask }
+  | { kind: "background"; key: string; entry: AssistantTaskEntry }
+  | { kind: "content"; key: string; content: ReactNode };
+
+interface AssistantTasksViewProps {
   readonly environmentId: EnvironmentId | null;
   readonly topInset: number;
-  readonly bottomInset: number;
   readonly canOperate: boolean;
   /** Null when the host has no Assistant tasks; the All tasks section is left out. */
   readonly todos: ReadonlyArray<AssistantTask> | null;
   readonly remindersStatus: AssistantRemindersSyncStatus | null;
   readonly remindersMessage: string | null;
   readonly syncingReminders: boolean;
-  readonly onAddTodo: () => void;
   readonly onSyncReminders: () => void;
   readonly onOpenTodo: (task: AssistantTask) => void;
   readonly onStartTodo: (task: AssistantTask) => void;
@@ -79,13 +87,134 @@ export function AssistantTasksView(props: {
   readonly onToggleRoutine: (task: ScheduledTask, enabled: boolean) => void;
   readonly onRunRoutineNow: (task: ScheduledTask) => void;
   readonly onDeleteRoutine: (task: ScheduledTask) => void;
-}) {
-  const gt = useGT();
+}
 
+/** The Tasks view: to-dos, approvals, background tasks and proactive routines. */
+export function AssistantTasksView(props: AssistantTasksViewProps) {
+  const gt = useGT();
+  const { controls, todoRows } = useTodoRows(props);
+  const rows: TaskRow[] = props.todos ? [...todoRows] : [];
   const needsYouTasks = props.tasks.filter((entry) => entry.needsAttention);
   const activeTasks = props.tasks.filter((entry) => entry.isActive && !entry.needsAttention);
   const completedTasks = props.tasks.filter((entry) => !entry.isActive && !entry.needsAttention);
 
+  const addSection = (key: string, title: string, count: number) => {
+    rows.push({
+      kind: "content",
+      key,
+      content: (
+        <View className={props.todos || rows.length > 0 ? "pt-5" : undefined}>
+          <SectionHeader title={title} count={count} />
+        </View>
+      ),
+    });
+  };
+  const addTasks = (entries: ReadonlyArray<AssistantTaskEntry>) => {
+    if (!props.environmentId) return;
+    for (const entry of entries) {
+      rows.push({ kind: "background", key: `agent:${entry.subagent.id}`, entry });
+    }
+  };
+
+  const attentionCount = props.pendingApprovals.length + needsYouTasks.length;
+  if (attentionCount > 0) {
+    addSection("attention", gt("Needs your attention"), attentionCount);
+    for (const approval of props.pendingApprovals) {
+      rows.push({
+        kind: "content",
+        key: `approval:${approval.requestId}`,
+        content: (
+          <View className="pt-2">
+            <AssistantApprovalCard
+              canOperateThread={props.canOperate}
+              approval={approval}
+              respondingApprovalId={props.respondingApprovalId}
+              onRespond={props.onRespondApproval}
+            />
+          </View>
+        ),
+      });
+    }
+    addTasks(needsYouTasks);
+  }
+  addSection("active", gt("Active tasks"), activeTasks.length);
+  if (activeTasks.length && props.environmentId) {
+    addTasks(activeTasks);
+  } else {
+    rows.push({
+      kind: "content",
+      key: "idle",
+      content: (
+        <View className="pt-2">
+          <View className="rounded-2xl border border-border/70 bg-card/50 px-4 py-4">
+            <Text className="text-sm text-foreground-muted">
+              {gt("No background tasks running right now.")}
+            </Text>
+          </View>
+        </View>
+      ),
+    });
+  }
+  if (completedTasks.length && props.environmentId) {
+    addSection("completed", gt("Completed"), completedTasks.length);
+    addTasks(completedTasks.slice(0, 12));
+  }
+  rows.push({ kind: "content", key: "routines", content: <RoutinesSection {...props} /> });
+
+  return (
+    <LegendList
+      data={rows}
+      keyExtractor={(item) => item.key}
+      getItemType={(item) => item.kind}
+      renderScrollComponent={TaskScrollView}
+      ListHeaderComponent={props.todos ? controls : null}
+      estimatedItemSize={80}
+      estimatedHeaderSize={props.todos ? 80 : 0}
+      drawDistance={120}
+      recycleItems={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{
+        paddingHorizontal: 16,
+        paddingTop: props.topInset + 12,
+        paddingBottom: 24,
+      }}
+      renderItem={({ item }) => {
+        if (item.kind === "content") return item.content;
+        if (item.kind === "todo") {
+          return (
+            <View className="px-1 pt-1">
+              <AssistantDuetTaskRow
+                task={item.task}
+                canOperate={props.canOperate}
+                onOpen={props.onOpenTodo}
+                onStart={props.onStartTodo}
+                onSetDone={props.onSetTodoDone}
+                onDelete={props.onDeleteTodo}
+              />
+            </View>
+          );
+        }
+        if (!props.environmentId) return null;
+        const { entry } = item;
+        return (
+          <View className="pt-2">
+            <AssistantTaskCard
+              environmentId={props.environmentId}
+              subagent={entry.subagent}
+              childApproval={entry.childApproval}
+              onOpen={props.onOpenThread}
+              onRespondChildApproval={props.onRespondChildApproval}
+              onStop={props.onStopTask}
+            />
+          </View>
+        );
+      }}
+    />
+  );
+}
+
+function RoutinesSection(props: AssistantTasksViewProps) {
+  const gt = useGT();
   const presetTasks = new Map<AssistantRoutinePresetId, ScheduledTask>();
   const customRoutines: ScheduledTask[] = [];
   for (const task of props.routines) {
@@ -97,189 +226,97 @@ export function AssistantTasksView(props: {
     }
   }
 
-  const hasAttention = props.pendingApprovals.length > 0 || needsYouTasks.length > 0;
-
   return (
-    <NativeScrollView
-      className="flex-1"
-      scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS}
-      contentContainerClassName="gap-5 px-4"
-      contentContainerStyle={{
-        paddingTop: props.topInset + 12,
-        paddingBottom: props.bottomInset + 24,
-      }}
-      keyboardShouldPersistTaps="handled"
-    >
-      {props.todos ? (
-        <TodosSection
-          tasks={props.todos}
-          remindersStatus={props.remindersStatus}
-          remindersMessage={props.remindersMessage}
-          syncingReminders={props.syncingReminders}
-          canOperate={props.canOperate}
-          onSyncReminders={props.onSyncReminders}
-          onOpen={props.onOpenTodo}
-          onStart={props.onStartTodo}
-          onSetDone={props.onSetTodoDone}
-          onDelete={props.onDeleteTodo}
-        />
-      ) : null}
-
-      {hasAttention ? (
-        <Section
-          title={gt("Needs your attention")}
-          count={props.pendingApprovals.length + needsYouTasks.length}
-        >
-          {props.pendingApprovals.map((approval) => (
-            <AssistantApprovalCard
-              key={approval.requestId}
-              canOperateThread={props.canOperate}
-              approval={approval}
-              respondingApprovalId={props.respondingApprovalId}
-              onRespond={props.onRespondApproval}
-            />
-          ))}
-          {props.environmentId
-            ? needsYouTasks.map((entry) => (
-                <AssistantTaskCard
-                  key={entry.subagent.id}
-                  environmentId={props.environmentId!}
-                  subagent={entry.subagent}
-                  childApproval={entry.childApproval}
-                  onOpen={props.onOpenThread}
-                  onRespondChildApproval={props.onRespondChildApproval}
-                  onStop={props.onStopTask}
-                />
-              ))
-            : null}
-        </Section>
-      ) : null}
-
-      <Section title={gt("Active tasks")} count={activeTasks.length}>
-        {activeTasks.length > 0 && props.environmentId ? (
-          activeTasks.map((entry) => (
-            <AssistantTaskCard
-              key={entry.subagent.id}
-              environmentId={props.environmentId!}
-              subagent={entry.subagent}
-              childApproval={entry.childApproval}
-              onOpen={props.onOpenThread}
-              onRespondChildApproval={props.onRespondChildApproval}
-              onStop={props.onStopTask}
-            />
-          ))
-        ) : (
-          <View className="rounded-2xl border border-border/70 bg-card/50 px-4 py-4">
-            <Text className="text-sm text-foreground-muted">
-              {gt("No background tasks running right now.")}
-            </Text>
-          </View>
-        )}
-      </Section>
-
-      {completedTasks.length > 0 && props.environmentId ? (
-        <Section title={gt("Completed")} count={completedTasks.length}>
-          {completedTasks.slice(0, 12).map((entry) => (
-            <AssistantTaskCard
-              key={entry.subagent.id}
-              environmentId={props.environmentId!}
-              subagent={entry.subagent}
-              onOpen={props.onOpenThread}
-            />
-          ))}
-        </Section>
-      ) : null}
-
-      <Section title={gt("Proactive routines")}>
-        <View className="overflow-hidden rounded-2xl border border-border bg-card">
-          {ASSISTANT_ROUTINE_PRESETS.map((preset, index) => {
-            const existing = presetTasks.get(preset.id) ?? null;
-            const enabled = existing?.enabled ?? false;
-            const busy = props.routineBusyId === preset.id || props.routineBusyId === existing?.id;
-            const label =
-              preset.id === "morning_brief" ? gt("Morning briefing") : gt("Periodic check-in");
-            const scheduleText = formatRoutineScheduleSummary(
-              existing?.schedule ?? preset.defaultSchedule,
-            );
-            const description =
-              preset.id === "morning_brief"
-                ? `${scheduleText} · ${gt("Threads, mail & today's priorities")}`
-                : `${scheduleText} · ${gt("Surface waiting approvals & urgent mail")}`;
-            return (
-              <View key={preset.id} className={index > 0 ? "border-t border-border/70" : undefined}>
-                <ListToggleRow
-                  icon={preset.id === "morning_brief" ? "sun.max" : "bell.badge"}
-                  label={label}
-                  description={description}
-                  value={enabled}
-                  disabled={!props.canOperate || !props.environmentId || busy}
-                  onValueChange={(next) => props.onTogglePresetRoutine(preset.id, next)}
-                />
-                {existing && enabled ? (
-                  <View className="flex-row justify-end px-4 pb-2.5">
-                    <Button
-                      size="compact"
-                      tone="secondary"
-                      icon="play"
-                      label={gt("Run now")}
-                      disabled={!props.canOperate || busy}
-                      onPress={() => props.onRunRoutineNow(existing)}
-                    />
-                  </View>
-                ) : null}
-              </View>
-            );
-          })}
-
-          {customRoutines.map((task) => {
-            const busy = props.routineBusyId === task.id;
-            return (
-              <View key={task.id} className="border-t border-border/70">
-                <ListToggleRow
-                  icon="calendar.badge.clock"
-                  label={task.title}
-                  description={formatRoutineScheduleSummary(task.schedule)}
-                  value={task.enabled}
-                  disabled={!props.canOperate || busy}
-                  onValueChange={(next) => props.onToggleRoutine(task, next)}
-                />
-                <View className="flex-row items-center justify-end gap-2 px-4 pb-2.5">
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt("Delete routine")}
-                    disabled={!props.canOperate || busy}
-                    onPress={() =>
-                      Alert.alert(gt("Delete routine"), task.title, [
-                        { text: gt("Cancel"), style: "cancel" },
-                        {
-                          text: gt("Delete"),
-                          style: "destructive",
-                          onPress: () => props.onDeleteRoutine(task),
-                        },
-                      ])
-                    }
-                    className="rounded-full px-2.5 py-1 active:bg-subtle"
-                  >
-                    <SymbolView name="trash" size={14} tintColorClassName="accent-icon-muted" />
-                  </Pressable>
+    <View className="gap-2 pt-5">
+      <SectionHeader title={gt("Proactive routines")} />
+      <View className="overflow-hidden rounded-2xl border border-border bg-card">
+        {ASSISTANT_ROUTINE_PRESETS.map((preset, index) => {
+          const existing = presetTasks.get(preset.id) ?? null;
+          const enabled = existing?.enabled ?? false;
+          const busy = props.routineBusyId === preset.id || props.routineBusyId === existing?.id;
+          const label =
+            preset.id === "morning_brief" ? gt("Morning briefing") : gt("Periodic check-in");
+          const scheduleText = formatRoutineScheduleSummary(
+            existing?.schedule ?? preset.defaultSchedule,
+          );
+          const description =
+            preset.id === "morning_brief"
+              ? `${scheduleText} · ${gt("Threads, mail & today's priorities")}`
+              : `${scheduleText} · ${gt("Surface waiting approvals & urgent mail")}`;
+          return (
+            <View key={preset.id} className={index > 0 ? "border-t border-border/70" : undefined}>
+              <ListToggleRow
+                icon={preset.id === "morning_brief" ? "sun.max" : "bell.badge"}
+                label={label}
+                description={description}
+                value={enabled}
+                disabled={!props.canOperate || !props.environmentId || busy}
+                onValueChange={(next) => props.onTogglePresetRoutine(preset.id, next)}
+              />
+              {existing && enabled ? (
+                <View className="flex-row justify-end px-4 pb-2.5">
                   <Button
                     size="compact"
                     tone="secondary"
                     icon="play"
                     label={gt("Run now")}
                     disabled={!props.canOperate || busy}
-                    onPress={() => props.onRunRoutineNow(task)}
+                    onPress={() => props.onRunRoutineNow(existing)}
                   />
                 </View>
+              ) : null}
+            </View>
+          );
+        })}
+
+        {customRoutines.map((task) => {
+          const busy = props.routineBusyId === task.id;
+          return (
+            <View key={task.id} className="border-t border-border/70">
+              <ListToggleRow
+                icon="calendar.badge.clock"
+                label={task.title}
+                description={formatRoutineScheduleSummary(task.schedule)}
+                value={task.enabled}
+                disabled={!props.canOperate || busy}
+                onValueChange={(next) => props.onToggleRoutine(task, next)}
+              />
+              <View className="flex-row items-center justify-end gap-2 px-4 pb-2.5">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Delete routine")}
+                  disabled={!props.canOperate || busy}
+                  onPress={() =>
+                    Alert.alert(gt("Delete routine"), task.title, [
+                      { text: gt("Cancel"), style: "cancel" },
+                      {
+                        text: gt("Delete"),
+                        style: "destructive",
+                        onPress: () => props.onDeleteRoutine(task),
+                      },
+                    ])
+                  }
+                  className="rounded-full px-2.5 py-1 active:bg-subtle"
+                >
+                  <SymbolView name="trash" size={14} tintColorClassName="accent-icon-muted" />
+                </Pressable>
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  icon="play"
+                  label={gt("Run now")}
+                  disabled={!props.canOperate || busy}
+                  onPress={() => props.onRunRoutineNow(task)}
+                />
               </View>
-            );
-          })}
-        </View>
-        <Text className="px-1 text-xs leading-4 text-foreground-muted">
-          {gt("You can also ask Assistant in chat to schedule custom briefings or reminders.")}
-        </Text>
-      </Section>
-    </NativeScrollView>
+            </View>
+          );
+        })}
+      </View>
+      <Text className="px-1 text-xs leading-4 text-foreground-muted">
+        {gt("You can also ask Assistant in chat to schedule custom briefings or reminders.")}
+      </Text>
+    </View>
   );
 }
 
@@ -335,18 +372,7 @@ function DuetGroupHeader(props: {
   );
 }
 
-function TodosSection(props: {
-  readonly tasks: ReadonlyArray<AssistantTask>;
-  readonly remindersStatus: AssistantRemindersSyncStatus | null;
-  readonly remindersMessage: string | null;
-  readonly syncingReminders: boolean;
-  readonly canOperate: boolean;
-  readonly onSyncReminders: () => void;
-  readonly onOpen: (task: AssistantTask) => void;
-  readonly onStart: (task: AssistantTask) => void;
-  readonly onSetDone: (task: AssistantTask, done: boolean) => void;
-  readonly onDelete: (task: AssistantTask, deleteReminder: boolean) => void;
-}) {
+function useTodoRows(props: AssistantTasksViewProps) {
   const gt = useGT();
   const { themeVariables } = useAppearancePreferences();
   const placeholderColor = themeVariables["--color-foreground-muted"] ?? "#8e8e93";
@@ -358,14 +384,12 @@ function TodosSection(props: {
   const [suggestedExpanded, setSuggestedExpanded] = useState(true);
   const [showAllSuggested, setShowAllSuggested] = useState(false);
   const [showDone, setShowDone] = useState(false);
-  const [now] = useState(Date.now);
+  const now = useNowMinuteMs();
 
-  const grouped = groupAssistantTasksForDuetView({
-    tasks: props.tasks,
-    query,
-    filter,
-    nowMs: now,
-  });
+  const grouped = useMemo(
+    () => groupAssistantTasksForDuetView({ tasks: props.todos ?? [], query, filter, nowMs: now }),
+    [props.todos, query, filter, now],
+  );
   const visibleSuggested =
     showAllSuggested || query.trim().length > 0
       ? grouped.suggested
@@ -385,23 +409,7 @@ function TodosSection(props: {
     { id: "done", label: gt("Done") },
   ];
 
-  const renderRows = (tasks: ReadonlyArray<AssistantTask>) => (
-    <View className="gap-1">
-      {tasks.map((task) => (
-        <AssistantDuetTaskRow
-          key={task.id}
-          task={task}
-          canOperate={props.canOperate}
-          onOpen={props.onOpen}
-          onStart={props.onStart}
-          onSetDone={props.onSetDone}
-          onDelete={props.onDelete}
-        />
-      ))}
-    </View>
-  );
-
-  return (
+  const controls = (
     <View className="gap-4">
       <View className="flex-row items-center justify-between gap-2 px-1">
         <Text
@@ -528,77 +536,82 @@ function TodosSection(props: {
           ) : null}
         </View>
       ) : null}
-
-      {grouped.important.length > 0 ? (
-        <View className="gap-2 px-1">
-          <DuetGroupHeader
-            label={gt("Important")}
-            count={grouped.important.length}
-            expanded={importantExpanded}
-            onToggle={() => setImportantExpanded((current) => !current)}
-          />
-          {importantExpanded ? renderRows(grouped.important) : null}
+    </View>
+  );
+  const todoRows: TaskRow[] = [];
+  const addGroup = (
+    key: string,
+    label: string,
+    tasks: readonly AssistantTask[],
+    expanded: boolean,
+    toggle: () => void,
+    total?: number,
+  ) => {
+    const count = total ?? tasks.length;
+    if (count === 0) return;
+    todoRows.push({
+      kind: "content",
+      key,
+      content: (
+        <View className="px-1 pb-1 pt-4">
+          <DuetGroupHeader label={label} count={count} expanded={expanded} onToggle={toggle} />
         </View>
-      ) : null}
+      ),
+    });
+    if (expanded) {
+      for (const task of tasks) todoRows.push({ kind: "todo", key: `todo:${task.id}`, task });
+    }
+  };
 
-      {grouped.suggested.length > 0 ? (
-        <View className="gap-2 px-1">
-          <DuetGroupHeader
-            label={gt("Suggested")}
-            count={grouped.suggested.length}
-            expanded={suggestedExpanded}
-            onToggle={() => setSuggestedExpanded((current) => !current)}
-          />
-          {suggestedExpanded ? (
-            <>
-              {renderRows(visibleSuggested)}
-              {hiddenSuggestedCount > 0 ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setShowAllSuggested(true)}
-                  className="self-start py-1.5 pl-8 active:opacity-60"
-                >
-                  <Text className="text-[15px] font-t3-medium text-foreground-muted">
-                    {gt("Show {count} more", { count: hiddenSuggestedCount })}
-                  </Text>
-                </Pressable>
-              ) : showAllSuggested && grouped.suggested.length > SUGGESTED_PREVIEW_COUNT ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setShowAllSuggested(false)}
-                  className="self-start py-1.5 pl-8 active:opacity-60"
-                >
-                  <Text className="text-[15px] font-t3-medium text-foreground-muted">
-                    {gt("Show less")}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </>
-          ) : null}
-        </View>
-      ) : null}
-
-      {!hasAnyVisible ? (
-        <Text className="px-1 text-sm text-foreground-muted">
+  addGroup("important", gt("Important"), grouped.important, importantExpanded, () =>
+    setImportantExpanded((current) => !current),
+  );
+  addGroup(
+    "suggested",
+    gt("Suggested"),
+    visibleSuggested,
+    suggestedExpanded,
+    () => setSuggestedExpanded((current) => !current),
+    grouped.suggested.length,
+  );
+  if (
+    suggestedExpanded &&
+    (hiddenSuggestedCount > 0 ||
+      (showAllSuggested && grouped.suggested.length > SUGGESTED_PREVIEW_COUNT))
+  ) {
+    todoRows.push({
+      kind: "content",
+      key: "expand-suggested",
+      content: (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShowAllSuggested(hiddenSuggestedCount > 0)}
+          className="self-start pt-3.5 pb-1.5 pl-9 active:opacity-60"
+        >
+          <Text className="text-[15px] font-t3-medium text-foreground-muted">
+            {hiddenSuggestedCount > 0
+              ? gt("Show {count} more", { count: hiddenSuggestedCount })
+              : gt("Show less")}
+          </Text>
+        </Pressable>
+      ),
+    });
+  }
+  if (!hasAnyVisible) {
+    todoRows.push({
+      kind: "content",
+      key: "empty",
+      content: (
+        <Text className="px-1 pt-4 text-sm text-foreground-muted">
           {query.trim()
             ? gt("No tasks match your search.")
             : gt("No tasks right now. Add one below, or start one from a briefing.")}
         </Text>
-      ) : null}
-
-      {grouped.done.length > 0 ? (
-        <View className="gap-2 px-1">
-          <DuetGroupHeader
-            label={gt("Done")}
-            count={grouped.done.length}
-            expanded={showDone || filter === "done"}
-            onToggle={() => setShowDone((current) => !current)}
-          />
-          {showDone || filter === "done" ? renderRows(grouped.done) : null}
-        </View>
-      ) : null}
-    </View>
-  );
+      ),
+    });
+  }
+  addGroup("done", gt("Done"), grouped.done, showDone, () => setShowDone((current) => !current));
+  return { controls, todoRows };
 }
 
 export function AssistantDuetTaskRow(props: {
@@ -720,30 +733,19 @@ export function AssistantDuetTaskRow(props: {
   );
 }
 
-function Section(props: {
-  readonly title: string;
-  readonly count?: number;
-  readonly trailing?: React.ReactNode;
-  readonly children: React.ReactNode;
-}) {
+function SectionHeader(props: { readonly title: string; readonly count?: number }) {
   return (
-    <View className="gap-2">
-      <View className="flex-row items-center justify-between gap-2 px-1">
-        <View className="flex-row items-center gap-2">
-          <Text className="font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
-            {props.title}
+    <View className="flex-row items-center gap-2 px-1">
+      <Text className="font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
+        {props.title}
+      </Text>
+      {props.count !== undefined && props.count > 0 ? (
+        <View className="rounded-full bg-subtle px-1.5 py-0.5">
+          <Text className="text-2xs font-t3-semibold tabular-nums text-foreground-secondary">
+            {props.count}
           </Text>
-          {props.count !== undefined && props.count > 0 ? (
-            <View className="rounded-full bg-subtle px-1.5 py-0.5">
-              <Text className="text-2xs font-t3-semibold tabular-nums text-foreground-secondary">
-                {props.count}
-              </Text>
-            </View>
-          ) : null}
         </View>
-        {props.trailing}
-      </View>
-      {props.children}
+      ) : null}
     </View>
   );
 }

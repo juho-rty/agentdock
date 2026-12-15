@@ -62,8 +62,7 @@ function createStickToBottom() {
     /** Ref callback for the scrolling element. */
     attachScroll: (node: HTMLElement | null) => {
       if (!node) return;
-      // A freshly mounted list (another conversation, back from Tasks) opens at its end.
-      stuck = true;
+      // Activity reconnects this ref on return from Tasks. The page resets following on thread change.
       scrollNode = node;
       lastScrollTop = node.scrollTop;
       node.addEventListener("scroll", onScroll, { passive: true });

@@ -2,7 +2,7 @@ import { AssistantTaskId, ThreadId, type AssistantTask } from "@t3tools/contract
 import type { AssistantBriefingSuggestion } from "@t3tools/shared/assistantBriefing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { assistantTaskDetail, assistantTodoGroups, markdownImageFileName } from "./assistantTasks";
+import { assistantTaskDetail, markdownImageFileName } from "./assistantTasks";
 
 function task(id: string, overrides: Partial<AssistantTask> = {}): AssistantTask {
   return {
@@ -56,27 +56,6 @@ describe("assistantTaskDetail", () => {
       action: "start",
       startMessage: "Check whether the list went in.",
     });
-  });
-});
-
-describe("assistantTodoGroups", () => {
-  it("lists open tasks by latest activity and only the ten latest done ones", () => {
-    const done = Array.from({ length: 12 }, (_, index) =>
-      task(`done-${index}`, {
-        status: "done",
-        completedAt: `2026-12-${String(index + 1).padStart(2, "0")}T09:00:00.000Z`,
-      }),
-    );
-    const groups = assistantTodoGroups([
-      task("old", { updatedAt: "2026-12-01T09:00:00.000Z" }),
-      task("dismissed", { status: "dismissed" }),
-      task("new", { status: "started", updatedAt: "2026-12-12T09:00:00.000Z" }),
-      ...done,
-    ]);
-    expect(groups.open.map((entry) => entry.id)).toEqual(["new", "old"]);
-    expect(groups.done.map((entry) => entry.id)).toEqual(
-      Array.from({ length: 10 }, (_, index) => `done-${11 - index}`),
-    );
   });
 });
 

@@ -18,7 +18,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { use, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
@@ -35,6 +35,7 @@ import {
   subagentThreadTarget,
 } from "../threads/threadAgentsPresentation";
 import { useVisibleSecondClock } from "../threads/use-visible-second-clock";
+import { AssistantPaneVisible } from "./AssistantPane";
 
 export type AssistantSubagent = Pick<
   OrchestrationV2Subagent,
@@ -54,6 +55,17 @@ export type AssistantSubagent = Pick<
   | "completedAt"
   | "remoteChild"
 >;
+
+function TaskElapsed({ subagent }: { readonly subagent: AssistantSubagent }) {
+  const messages = useMessages();
+  const live = isActiveSubagentStatus(subagent.status);
+  const visible = live && use(AssistantPaneVisible);
+  const nowMs = useVisibleSecondClock(visible);
+  const elapsed = subagentCardElapsed([subagent], nowMs, messages);
+  return elapsed ? (
+    <Text className="text-xs tabular-nums text-foreground-muted">{elapsed}</Text>
+  ) : null;
+}
 
 /**
  * Duet-style inline live task card for a background agent task delegated by the Assistant.
@@ -96,8 +108,6 @@ export function AssistantTaskCard(props: {
 
   const presentation = resolveSubagentRowPresentation(props.subagent, target !== null, messages);
   const live = isActiveSubagentStatus(props.subagent.status);
-  const nowMs = useVisibleSecondClock(live);
-  const elapsed = subagentCardElapsed([props.subagent], nowMs, messages);
 
   const needsApproval =
     props.childApproval != null ||
@@ -155,15 +165,13 @@ export function AssistantTaskCard(props: {
   const handleChildDecision = async (decision: ProviderApprovalDecision) => {
     if (!props.childApproval || !props.onRespondChildApproval || responding) return;
     setResponding(true);
-    try {
-      await props.onRespondChildApproval(
+    await props
+      .onRespondChildApproval(
         props.childApproval.thread,
         props.childApproval.approval.requestId,
         decision,
-      );
-    } finally {
-      setResponding(false);
-    }
+      )
+      .finally(() => setResponding(false));
   };
 
   const cardBody = (
@@ -188,9 +196,7 @@ export function AssistantTaskCard(props: {
           >
             {statusText}
           </Text>
-          {elapsed ? (
-            <Text className="text-xs tabular-nums text-foreground-muted">{elapsed}</Text>
-          ) : null}
+          <TaskElapsed subagent={props.subagent} />
           {target !== null ? (
             <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-subtle" />
           ) : null}

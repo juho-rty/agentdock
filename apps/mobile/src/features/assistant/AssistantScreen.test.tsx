@@ -182,13 +182,16 @@ vi.mock("@legendapp/list/react-native", () => ({
     renderItem,
     keyExtractor,
     ListEmptyComponent,
+    ListHeaderComponent,
   }: {
     data: unknown[];
     renderItem: (input: { item: unknown }) => ReactNode;
     keyExtractor: (item: unknown) => string;
     ListEmptyComponent?: ReactNode;
+    ListHeaderComponent?: ReactNode;
   }) => (
     <div>
+      {ListHeaderComponent}
       {data.length === 0
         ? ListEmptyComponent
         : data.map((item) => <div key={keyExtractor(item)}>{renderItem({ item })}</div>)}
@@ -1379,6 +1382,16 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
           createdAt: "2026-12-14T10:05:00.000Z",
           updatedAt: "2026-12-14T10:05:00.000Z",
         },
+        {
+          id: "task:done",
+          title: "File notes",
+          status: "done",
+          description: "",
+          steps: [],
+          updates: [],
+          resources: [],
+          updatedAt: "2026-12-14T10:06:00.000Z",
+        },
       ],
       reminders: { status: "ok", listName: "AgentDock" },
     };
@@ -1509,6 +1522,7 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
       },
     });
 
+    const chatCard = viewAllButtons[0];
     // Tapping "View all tasks" switches to Tasks view with Back to chat left and only Add task right.
     await act(async () => {
       (viewAllButtons[0] as HTMLButtonElement).click();
@@ -1522,6 +1536,10 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(container.querySelector('header button[aria-label="Add task"]')).toBeTruthy();
 
     // Opening Task detail keeps Back returning to Tasks, then Back to chat returns to Chat.
+    const search = container.querySelector<HTMLButtonElement>('button[aria-label="Search tasks"]');
+    await act(async () => search!.click());
+    const searchInput = container.querySelector('input[placeholder="Search tasks…"]');
+    expect(searchInput).toBeTruthy();
     const detailTrigger = Array.from(container.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("Submit exposure list"),
     );
@@ -1539,6 +1557,20 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     expect(
       container.querySelector('header button[data-slot="back"][aria-label="Back to chat"]'),
     ).toBeTruthy();
+    expect(container.querySelector('input[placeholder="Search tasks…"]')).toBe(searchInput);
+
+    const filters = container.querySelector<HTMLButtonElement>('button[aria-label="Filter tasks"]');
+    await act(async () => filters!.click());
+    const doneFilter = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Done",
+    );
+    await act(async () => doneFilter!.click());
+    expect(container.textContent).toContain("File notes");
+    const doneHeader = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.startsWith("Done ·"),
+    );
+    await act(async () => doneHeader!.click());
+    expect(container.textContent).not.toContain("File notes");
 
     // Quick-adding a bulleted list in Tasks creates one separate task per job.
     ports.createAssistantTask.mockClear();
@@ -1573,6 +1605,11 @@ describe("AssistantScreen (Duet persistent architecture)", () => {
     });
     expect(container.querySelector('header button[data-slot="back"]')).toBeNull();
     expect(container.querySelector('header button[aria-label="Tasks"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View all tasks"]')).toBe(chatCard);
+    const reopen = container.querySelector<HTMLButtonElement>('header button[aria-label="Tasks"]');
+    await act(async () => reopen!.click());
+    expect(container.querySelector('input[placeholder="Search tasks…"]')).toBe(searchInput);
+    expect(container.textContent).not.toContain("File notes");
   });
 
   it("renders the inline model & effort picker card, hides disabled providers, and submits the chosen target on Start", async () => {

@@ -323,8 +323,9 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
   const { listRef, contentInsetEndAdjustment, onFarFromEndChange } = props;
   const attachList = (list: LegendListRef | null) => {
     listRef.current = list;
+    if (!list) return;
     const bottom = contentInsetEndAdjustment.get();
-    if (list && bottom > 0) list.reportContentInset({ bottom });
+    if (bottom > 0) list.reportContentInset({ bottom });
   };
 
   const farFromEnd = useRef(false);
@@ -336,8 +337,11 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
     farFromEnd.current = far;
     onFarFromEndChange(far);
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a feed that is gone is not scrolled away from its end, so the parent hides its scroll button
-  useEffect(() => () => onFarFromEndChange(false), [onFarFromEndChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconnect the scroll button when task detail releases the retained feed
+  useEffect(() => {
+    onFarFromEndChange(farFromEnd.current);
+    return () => onFarFromEndChange(false);
+  }, [onFarFromEndChange]);
 
   const handleViewportLayout = (event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -486,6 +490,8 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
         keyboardShouldPersistTaps="always"
         keyboardDismissMode="none"
         scrollsChildToFocus={false}
+        // UIKit treats taps on the custom Tasks bar item as a scroll-to-top gesture.
+        scrollsToTop={false}
         scrollToOverflowEnabled
         onScroll={handleScroll}
         scrollEventThrottle={32}

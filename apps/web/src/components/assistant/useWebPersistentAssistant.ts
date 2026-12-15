@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   assistantPendingMessages,
   assistantTaskCalendarMessage,
+  compareAssistantBackgroundTasks,
   isAssistantRunActiveStatus,
   isAssistantShellActive,
   isAssistantThreadParkedOnBackgroundWork,
@@ -464,11 +465,7 @@ export function useWebPersistentAssistant() {
       });
     }
 
-    mutableTasks.sort((a, b) => {
-      if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
-      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-      return String(b.subagent.startedAt ?? "").localeCompare(String(a.subagent.startedAt ?? ""));
-    });
+    mutableTasks.sort(compareAssistantBackgroundTasks);
   }
   const tasks: ReadonlyArray<WebAssistantTaskEntry> = mutableTasks;
 
@@ -1053,7 +1050,7 @@ export function useWebPersistentAssistant() {
   }
 
   async function runRoutineNow(task: ScheduledTask) {
-    if (!environmentId) return;
+    if (!environmentId) return false;
     setError(null);
     setRoutineBusyId(task.id);
     const result = await runScheduledTaskNow({
@@ -1063,9 +1060,9 @@ export function useWebPersistentAssistant() {
     setRoutineBusyId(null);
     if (result._tag !== "Success") {
       setError(gt("Could not run routine now."));
-    } else {
-      setView("chat");
+      return false;
     }
+    return true;
   }
 
   async function deleteRoutine(task: ScheduledTask) {

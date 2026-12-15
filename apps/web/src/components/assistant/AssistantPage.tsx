@@ -37,7 +37,7 @@ import {
   SunIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { Activity, memo, useLayoutEffect, useRef, useState } from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { isElectron } from "../../env";
@@ -996,11 +996,14 @@ export function AssistantPage() {
     if (list) list.push(task);
     else manualLinkedTasksByMessageId.set(task.sourceMessageId, [task]);
   }
-  const detail = resolveAssistantTaskDetail({
-    search,
-    tasks: savedTasks,
-    briefings: [...assistantFeedBriefings(rows), { briefing: startBriefing, at: null }],
-  });
+  const detail =
+    search.task === undefined && search.suggestion === undefined
+      ? null
+      : resolveAssistantTaskDetail({
+          search,
+          tasks: savedTasks,
+          briefings: [...assistantFeedBriefings(rows), { briefing: startBriefing, at: null }],
+        });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a newly opened conversation starts at its latest message
   useLayoutEffect(() => {
@@ -1043,19 +1046,21 @@ export function AssistantPage() {
     }
     void navigate({ to: "/assistant", search: {}, replace: true });
   };
-  const showChat = () => {
+  const showLatestChat = () => {
     assistant.setView("chat");
-    closeDetail();
+    if (detail) closeDetail();
     stickToBottom();
   };
 
   const startDetailTask = (task: AssistantTaskDetailModel) => {
-    showChat();
-    void assistant.startTask(task);
+    showLatestChat();
+    if (!task.started) void assistant.startTask(task);
   };
   const startSavedTask = useStableCallback((task: AssistantTask) => {
     startDetailTask(assistantTaskDetailFromTask(task));
   });
+  const syncReminders = useStableCallback(() => void assistant.syncReminders());
+  const openTodo = useStableCallback((task: AssistantTask) => openDetail({ task: task.id }));
   const setTaskDone = useStableCallback((task: AssistantTask, done: boolean) => {
     void assistant.setTaskDone(task, done);
   });
@@ -1075,9 +1080,6 @@ export function AssistantPage() {
   const handleLoadEarlierHistory = useStableCallback(() => {
     void assistant.loadEarlierHistory();
   });
-  const openDetailChat = (_task: AssistantTaskDetailModel) => {
-    showChat();
-  };
   const handleCreateTask = async (
     input: AssistantTaskCreateInput,
     options: { readonly start: boolean },
@@ -1094,7 +1096,7 @@ export function AssistantPage() {
     return true;
   };
   const addStepToCalendar = (task: AssistantTask, step: AssistantTaskStep) => {
-    showChat();
+    showLatestChat();
     void assistant.addStepToCalendar(task, step);
   };
   const confirmDeleteTask = async (task: AssistantTask, deleteReminder: boolean) => {
@@ -1175,7 +1177,7 @@ export function AssistantPage() {
     void assistant.stopActiveTurn();
   });
 
-  const body = assistant.unreachableHost ? (
+  const unavailable = assistant.unreachableHost ? (
     <AssistantHostUnreachable
       host={assistant.unreachableHost}
       onUseThisComputer={assistant.canUseThisComputer ? assistant.switchToThisComputer : null}
@@ -1213,24 +1215,19 @@ export function AssistantPage() {
         </T>
       </p>
     </div>
-  ) : assistant.view === "tasks" ? (
+  ) : null;
+
+  const tasks = (
     <TasksAndRoutinesView
+      key={assistant.environmentId}
       todos={assistant.assistantTasks}
       reminders={assistant.reminders}
       syncingReminders={assistant.syncingReminders}
       todoBusyId={assistant.taskBusyId}
-      onAddTodo={openManualAddTask}
-      onSyncReminders={() => void assistant.syncReminders()}
-      onOpenTodo={(task) => openDetail({ task: task.id })}
-      onStartTodo={(task) => {
-        if (task.status === "started") {
-          assistant.setView("chat");
-        } else {
-          assistant.setView("chat");
-          void assistant.startTask(assistantTaskDetailFromTask(task));
-        }
-      }}
-      onSetTodoDone={(task, done) => void assistant.setTaskDone(task, done)}
+      onSyncReminders={syncReminders}
+      onOpenTodo={openTodo}
+      onStartTodo={startSavedTask}
+      onSetTodoDone={setTaskDone}
       onDeleteTodo={setDeletingTask}
       pendingApprovals={assistant.pendingApprovals}
       tasks={assistant.tasks}
@@ -1239,19 +1236,21 @@ export function AssistantPage() {
       respondingApprovalId={assistant.respondingApprovalId}
       canManageRoutines={ready}
       onOpenThread={openThread}
-      onStopTask={(ref) => void assistant.stopTask(ref)}
+      onStopTask={stopTask}
       onRespondAssistantApproval={(requestId, decision, options) =>
         assistant.respondToApproval(requestId, decision, undefined, options)
       }
-      onRespondApproval={(requestId, decision, ref) =>
-        assistant.respondToApproval(requestId, decision, ref)
-      }
+      onRespondApproval={respondApproval}
       onTogglePreset={assistant.togglePresetRoutine}
       onToggleRoutine={assistant.toggleRoutineEnabled}
-      onRunRoutineNow={assistant.runRoutineNow}
+      onRunRoutineNow={async (task) => {
+        if (await assistant.runRoutineNow(task)) showLatestChat();
+      }}
       onDeleteRoutine={assistant.deleteRoutine}
     />
-  ) : (
+  );
+
+  const chat = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={attachScroll}
@@ -1332,7 +1331,12 @@ export function AssistantPage() {
           />
         </AssistantFloatingHeader>
 
-        {body}
+        {unavailable ?? (
+          <>
+            <Activity mode={assistant.view === "tasks" ? "visible" : "hidden"}>{tasks}</Activity>
+            <Activity mode={assistant.view === "chat" ? "visible" : "hidden"}>{chat}</Activity>
+          </>
+        )}
 
         {ready && assistant.environmentId ? (
           <div className="shrink-0 px-4 pt-2 pb-3 sm:px-6 sm:pb-4">
@@ -1422,7 +1426,7 @@ export function AssistantPage() {
             onAddToCalendar={addStepToCalendar}
             onDelete={setDeletingTask}
             onStart={() => startDetailTask(detail)}
-            onOpenChat={() => openDetailChat(detail)}
+            onOpenChat={showLatestChat}
           />
         </div>
       ) : null}

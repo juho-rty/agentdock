@@ -42,7 +42,7 @@ import {
   XCircleIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -306,7 +306,7 @@ function TaskSourceBadge(props: { readonly kind: AssistantTaskSourceBadgeKind })
   }
 }
 
-export function AssistantDuetTaskRow(props: {
+export const AssistantDuetTaskRow = memo(function AssistantDuetTaskRow(props: {
   readonly task: AssistantTask;
   readonly busy?: boolean;
   readonly disabled?: boolean;
@@ -396,8 +396,12 @@ export function AssistantDuetTaskRow(props: {
     );
   }
 
-  return <li className="group/todo flex items-center gap-3 py-2.5">{content}</li>;
-}
+  return (
+    <li className="group/todo flex items-center gap-3 py-2.5 [contain-intrinsic-block-size:auto_60px] [content-visibility:auto]">
+      {content}
+    </li>
+  );
+});
 
 function DuetTaskGroupHeader(props: {
   readonly label: string;
@@ -424,7 +428,7 @@ function DuetTaskGroupHeader(props: {
   );
 }
 
-function AssistantTodosSection(props: {
+const AssistantTodosSection = memo(function AssistantTodosSection(props: {
   readonly tasks: ReadonlyArray<AssistantTask>;
   readonly reminders: AssistantRemindersSyncState | null;
   readonly syncingReminders: boolean;
@@ -643,17 +647,15 @@ function AssistantTodosSection(props: {
           <DuetTaskGroupHeader
             label={gt("Done")}
             count={grouped.done.length}
-            expanded={showDone || filter === "done"}
+            expanded={showDone}
             onToggle={() => setShowDone((current) => !current)}
           />
-          {showDone || filter === "done" ? (
-            <ul className="space-y-0.5">{grouped.done.map(renderRow)}</ul>
-          ) : null}
+          {showDone ? <ul className="space-y-0.5">{grouped.done.map(renderRow)}</ul> : null}
         </div>
       ) : null}
     </section>
   );
-}
+});
 
 /** Confirms deleting a saved task; the mirrored reminder goes only when the user ticks it. */
 export function AssistantTaskDeleteDialog(props: {
@@ -728,7 +730,6 @@ export function TasksAndRoutinesView(props: {
   readonly reminders: AssistantRemindersSyncState | null;
   readonly syncingReminders: boolean;
   readonly todoBusyId: string | null;
-  readonly onAddTodo: () => void;
   readonly onSyncReminders: () => void;
   readonly onOpenTodo: (task: AssistantTask) => void;
   readonly onStartTodo: (task: AssistantTask) => void;

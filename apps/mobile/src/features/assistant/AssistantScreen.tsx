@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import type { AssistantBriefing } from "@t3tools/shared/assistantBriefing";
 import { useGT } from "gt-react-native";
-import { type ReactNode, useRef, useState } from "react";
+import { Activity, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
   type LayoutChangeEvent,
   Platform,
@@ -52,6 +52,7 @@ import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadComposer } from "../threads/ThreadComposer";
 import { AssistantAddTaskSheet, type AssistantAddTaskSource } from "./AssistantAddTaskSheet";
 import { AssistantApprovalCard, AssistantQuestionCard } from "./AssistantApprovalCard";
+import { AssistantPane } from "./AssistantPane";
 import { AssistantModelPickCard } from "./AssistantModelPickCard";
 import { assistantTaskDetail } from "./assistantTasks";
 import { AssistantAvatar } from "./AssistantAvatar";
@@ -211,7 +212,7 @@ function Assistant({
   const restingBottom = Math.max(10, insets.bottom, restingTabClearance);
   const composerBottomInset = Math.max(composerInset, restingTabClearance - COMPOSER_BOTTOM_GUTTER);
   const { view } = state;
-  const detail = view === "task" ? state.taskDetail : null;
+  const detail = state.taskDetail;
   const ready = state.environmentId !== null;
   const [addTaskSource, setAddTaskSource] = useState<AssistantAddTaskSource | null>(null);
 
@@ -472,17 +473,17 @@ function Assistant({
               onOpenResource={openResource}
               onAction={() => void state.startTask(detail)}
             />
-          ) : (
+          ) : null}
+          <Activity mode={detail ? "hidden" : "visible"}>
             <AssistantMainPane
               state={state}
-              view={view === "tasks" ? "tasks" : "chat"}
+              view={state.mainView}
               topInset={bar}
               bottomInset={composerBottomInset}
               noticeShown={notice !== null}
-              onAddTaskManual={openManualAddTask}
               onAddTaskFromMessage={openMessageAddTask}
             />
-          )}
+          </Activity>
           {notice ? (
             <View
               pointerEvents="box-none"
@@ -530,7 +531,6 @@ function AssistantMainPane({
   topInset,
   bottomInset,
   noticeShown,
-  onAddTaskManual,
   onAddTaskFromMessage,
 }: {
   readonly state: Model;
@@ -538,13 +538,20 @@ function AssistantMainPane({
   readonly topInset: number;
   readonly bottomInset: number;
   readonly noticeShown: boolean;
-  readonly onAddTaskManual: () => void;
   readonly onAddTaskFromMessage: (messageId: string, text: string) => void;
 }) {
   const gt = useGT();
   const reduceMotion = useReducedMotion();
   const windowHeight = useWindowDimensions().height;
   const listRef = useRef<LegendListRef | null>(null);
+  const { chatEndRequest } = state;
+  const handledChatEnd = useRef(chatEndRequest);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- task actions need the list ref reattached after detail closes, ordinary Back keeps its position
+  useLayoutEffect(() => {
+    if (handledChatEnd.current === chatEndRequest) return;
+    handledChatEnd.current = chatEndRequest;
+    void listRef.current?.scrollToEnd({ animated: false });
+  }, [chatEndRequest]);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const [paneHeight, setPaneHeight] = useState<number>(windowHeight);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
@@ -565,7 +572,7 @@ function AssistantMainPane({
     items: state.visibleTurnItems,
     working: state.activeThreadBusy,
     blocked:
-      view !== "chat" ||
+      state.view !== "chat" ||
       state.pendingApprovals.length > 0 ||
       state.pendingUserInputs.length > 0 ||
       state.pendingModelPicks.length > 0,
@@ -624,16 +631,14 @@ function AssistantMainPane({
     return messageId;
   };
 
-  const handleSetTaskDoneFromFeed = (task: AssistantTask, done: boolean) =>
+  const handleSetTaskDone = (task: AssistantTask, done: boolean) =>
     void state.setTaskDone(task, done);
-  const handleDeleteTaskFromFeed = (task: AssistantTask, deleteReminder: boolean) =>
+  const handleDeleteTask = (task: AssistantTask, deleteReminder: boolean) =>
     void state.deleteTask(task, deleteReminder);
-  const handleStartTaskFromFeed = (task: AssistantTask) =>
+  const handleStartTask = (task: AssistantTask) =>
     void state.startTask(
       assistantTaskDetail({ kind: "task", taskId: task.id, title: task.title }, state.todos),
     );
-  const handleAddTaskFromMessage = (messageId: string, text: string) =>
-    onAddTaskFromMessage(messageId, text);
 
   const hasConversation =
     state.activeThreadId !== null &&
@@ -713,32 +718,31 @@ function AssistantMainPane({
           touchStart.current = null;
         }}
       >
-        {view === "tasks" ? (
+        <AssistantPane
+          key={state.environmentId}
+          hidden={view !== "tasks"}
+          prewarm={
+            !state.isHydratingActiveThread &&
+            !state.activeThreadBusy &&
+            (state.todos.length > 0 || state.tasks.length > 0)
+          }
+        >
           <Animated.View className="flex-1" style={emptyStateBottomStyle}>
             <AssistantTasksView
               environmentId={state.environmentId}
               topInset={topInset}
-              bottomInset={0}
               canOperate={state.canOperate}
               todos={state.tasksLoaded ? state.todos : null}
               remindersStatus={state.remindersStatus}
               remindersMessage={state.remindersMessage}
               syncingReminders={state.syncingReminders}
-              onAddTodo={onAddTaskManual}
               onSyncReminders={() => void state.syncReminders()}
               onOpenTodo={(task) =>
                 state.openTaskDetail({ kind: "task", taskId: task.id, title: task.title })
               }
-              onStartTodo={(task) =>
-                void state.startTask(
-                  assistantTaskDetail(
-                    { kind: "task", taskId: task.id, title: task.title },
-                    state.todos,
-                  ),
-                )
-              }
-              onSetTodoDone={(task, done) => void state.setTaskDone(task, done)}
-              onDeleteTodo={(task, deleteReminder) => void state.deleteTask(task, deleteReminder)}
+              onStartTodo={handleStartTask}
+              onSetTodoDone={handleSetTaskDone}
+              onDeleteTodo={handleDeleteTask}
               pendingApprovals={state.pendingApprovals}
               respondingApprovalId={state.respondingApprovalId}
               onRespondApproval={state.respondToApproval}
@@ -754,87 +758,96 @@ function AssistantMainPane({
               onDeleteRoutine={(task) => void state.deleteRoutine(task)}
             />
           </Animated.View>
-        ) : showFeed && state.environmentId && state.activeThreadId ? (
-          <AssistantFeed
-            environmentId={state.environmentId}
-            threadId={state.activeThreadId}
-            workspaceRoot={
-              state.activeThreadShell?.worktreePath ?? state.assistantProject?.workspaceRoot ?? null
-            }
-            items={state.visibleTurnItems}
-            subagents={state.subagents}
-            childApprovals={state.childApprovals}
-            pendingInputs={state.pendingInputs}
-            busy={state.activeThreadBusy}
-            doneTaskIds={state.doneTaskIds}
-            savedTasks={state.todos}
-            tasksLoaded={state.tasksLoaded}
-            canAddTask={state.canOperate && state.tasksLoaded}
-            canOperateTasks={state.canOperate}
-            topInset={topInset}
-            listKey={`${state.environmentId}:${state.activeThreadId}`}
-            listRef={listRef}
-            contentInsetEndAdjustment={contentInsetEndAdjustment}
-            keyboardOffset={bottomInset}
-            freeze={freeze}
-            sendingWithKeyboard={sendingWithKeyboard}
-            onFarFromEndChange={setFarFromEnd}
-            onOpenThread={state.openThread}
-            onOpenTask={state.openTaskDetail}
-            onShowTasks={() => state.showView("tasks")}
-            onAddTaskFromMessage={handleAddTaskFromMessage}
-            onSetTaskDone={handleSetTaskDoneFromFeed}
-            onDeleteTask={handleDeleteTaskFromFeed}
-            onStartTask={handleStartTaskFromFeed}
-            onRespondChildApproval={state.respondToChildApproval}
-          />
-        ) : state.isHydratingActiveThread ? (
-          <Animated.View
-            className="flex-1 items-center justify-center gap-2 px-8"
-            style={[{ paddingTop: topInset }, emptyStateBottomStyle]}
-          >
-            {showHydratingIndicator ? (
-              state.hostConnectionState === "offline" ||
-              state.hostConnectionState === "error" ||
-              state.hostConnectionState === "unsupported" ? (
-                <>
-                  <Text className="text-center text-base font-t3-semibold text-foreground">
-                    {gt("Messages not cached")}
-                  </Text>
-                  <Text className="text-center text-sm text-foreground-muted">
-                    {gt("Reconnect this environment to load the conversation.")}
-                  </Text>
-                </>
-              ) : (
-                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-              )
-            ) : null}
-          </Animated.View>
-        ) : (
-          <Animated.View className="flex-1" style={emptyStateBottomStyle}>
-            <NativeScrollView
-              keyboardShouldPersistTaps="handled"
-              contentContainerClassName="gap-3 px-4 pb-4"
-              contentContainerStyle={{
-                paddingTop: topInset + 8 + (noticeShown ? NOTICE_CLEARANCE : 0),
-              }}
+        </AssistantPane>
+        <AssistantPane hidden={view !== "chat"}>
+          {hasConversation && state.environmentId && state.activeThreadId ? (
+            <AssistantFeed
+              environmentId={state.environmentId}
+              threadId={state.activeThreadId}
+              workspaceRoot={
+                state.activeThreadShell?.worktreePath ??
+                state.assistantProject?.workspaceRoot ??
+                null
+              }
+              items={state.visibleTurnItems}
+              subagents={state.subagents}
+              childApprovals={state.childApprovals}
+              pendingInputs={state.pendingInputs}
+              busy={state.activeThreadBusy}
+              doneTaskIds={state.doneTaskIds}
+              savedTasks={state.todos}
+              tasksLoaded={state.tasksLoaded}
+              canAddTask={state.canOperate && state.tasksLoaded}
+              canOperateTasks={state.canOperate}
+              topInset={topInset}
+              listKey={`${state.environmentId}:${state.activeThreadId}`}
+              listRef={listRef}
+              contentInsetEndAdjustment={contentInsetEndAdjustment}
+              keyboardOffset={bottomInset}
+              freeze={freeze}
+              sendingWithKeyboard={sendingWithKeyboard}
+              onFarFromEndChange={setFarFromEnd}
+              onOpenThread={state.openThread}
+              onOpenTask={state.openTaskDetail}
+              onShowTasks={() => state.showView("tasks")}
+              onAddTaskFromMessage={onAddTaskFromMessage}
+              onSetTaskDone={handleSetTaskDone}
+              onDeleteTask={handleDeleteTask}
+              onStartTask={handleStartTask}
+              onRespondChildApproval={state.respondToChildApproval}
+            />
+          ) : state.isHydratingActiveThread ? (
+            <Animated.View
+              className="flex-1 items-center justify-center gap-2 px-8"
+              style={[{ paddingTop: topInset }, emptyStateBottomStyle]}
             >
-              {state.about ? (
-                <View className="max-w-full flex-row items-center gap-1.5 self-start rounded-full bg-grouped-card px-3.5 py-1.5">
-                  <SymbolView name="text.bubble" size={13} tintColorClassName="accent-icon-muted" />
-                  <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
-                    {state.about}
-                  </Text>
-                </View>
+              {showHydratingIndicator ? (
+                state.hostConnectionState === "offline" ||
+                state.hostConnectionState === "error" ||
+                state.hostConnectionState === "unsupported" ? (
+                  <>
+                    <Text className="text-center text-base font-t3-semibold text-foreground">
+                      {gt("Messages not cached")}
+                    </Text>
+                    <Text className="text-center text-sm text-foreground-muted">
+                      {gt("Reconnect this environment to load the conversation.")}
+                    </Text>
+                  </>
+                ) : (
+                  <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                )
               ) : null}
-              <AssistantBriefingCard
-                briefing={startBriefing}
-                doneTaskIds={state.doneTaskIds}
-                onOpen={(suggestion) => state.openTaskDetail({ kind: "suggestion", suggestion })}
-              />
-            </NativeScrollView>
-          </Animated.View>
-        )}
+            </Animated.View>
+          ) : (
+            <Animated.View className="flex-1" style={emptyStateBottomStyle}>
+              <NativeScrollView
+                keyboardShouldPersistTaps="handled"
+                contentContainerClassName="gap-3 px-4 pb-4"
+                contentContainerStyle={{
+                  paddingTop: topInset + 8 + (noticeShown ? NOTICE_CLEARANCE : 0),
+                }}
+              >
+                {state.about ? (
+                  <View className="max-w-full flex-row items-center gap-1.5 self-start rounded-full bg-grouped-card px-3.5 py-1.5">
+                    <SymbolView
+                      name="text.bubble"
+                      size={13}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
+                      {state.about}
+                    </Text>
+                  </View>
+                ) : null}
+                <AssistantBriefingCard
+                  briefing={startBriefing}
+                  doneTaskIds={state.doneTaskIds}
+                  onOpen={(suggestion) => state.openTaskDetail({ kind: "suggestion", suggestion })}
+                />
+              </NativeScrollView>
+            </Animated.View>
+          )}
+        </AssistantPane>
       </View>
 
       {state.environmentId ? (
