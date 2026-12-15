@@ -6,6 +6,7 @@ import { consumeLastAgentNotificationResponse } from "./notificationResponseCons
 import {
   extractAgentNotificationDeepLink,
   routeAgentNotificationResponseOnce,
+  threadDeepLinkOnScreen,
 } from "./notificationPayload";
 
 function responseWithData(data: Record<string, unknown>, identifier = "notification-1") {
@@ -101,6 +102,17 @@ describe("extractAgentNotificationDeepLink", () => {
       extractAgentNotificationDeepLink(responseWithData({ deepLink: "/threads/env/thread?x=1" })),
     ).toBeNull();
     expect(extractAgentNotificationDeepLink({})).toBeNull();
+  });
+});
+
+describe("threadDeepLinkOnScreen", () => {
+  it("normalizes unencoded colons and spaces identically to APNs payload links", () => {
+    const pathname = "/threads/env 1/thread:project:abc";
+    const expected = extractAgentNotificationDeepLink(
+      responseWithData({ environmentId: "env 1", threadId: "thread:project:abc" }),
+    );
+    expect(threadDeepLinkOnScreen(pathname)).toBe(expected);
+    expect(threadDeepLinkOnScreen("/threads/env%201/thread%3Aproject%3Aabc/files")).toBe(expected);
   });
 });
 

@@ -71,6 +71,21 @@ const unwrapTurnItem = (entry: unknown): Record<string, unknown> | null => {
   return entry;
 };
 
+const isThinkingItem = (item: Record<string, unknown>): boolean =>
+  [item.id, item.itemId, item.messageId].some(
+    (value) => typeof value === "string" && value.toLowerCase().includes("thinking"),
+  );
+
+const parseJsonText = (item: Record<string, unknown>, prefix: "[" | "{"): unknown => {
+  const text = nonEmptyString(item.text);
+  if (!text || !text.startsWith(prefix)) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
 const firstPlanLine = (markdown: string): string | null => {
   for (const rawLine of markdown.split(/\r?\n/)) {
     const cleaned = notificationPlainExcerpt(rawLine, 200);
@@ -83,40 +98,84 @@ const errorItemDetail = (item: Record<string, unknown>): string | null => {
   const direct = nonEmptyString(item.message);
   if (direct) return direct;
   if (isRecord(item.failure)) {
-    return nonEmptyString(item.failure.message);
+    const failureMessage = nonEmptyString(item.failure.message);
+    if (failureMessage) return failureMessage;
   }
-  return null;
+  return nonEmptyString(item.text);
 };
 
 const userInputItemDetail = (item: Record<string, unknown>): string | null => {
-  if (!Array.isArray(item.questions)) return null;
-  for (const question of item.questions) {
-    if (!isRecord(question)) continue;
-    const text = nonEmptyString(question.question) ?? nonEmptyString(question.header);
-    if (text) return text;
+  const questions = Array.isArray(item.questions)
+    ? item.questions
+    : (() => {
+        const parsed = parseJsonText(item, "[");
+        return Array.isArray(parsed) ? parsed : null;
+      })();
+  if (questions) {
+    for (const question of questions) {
+      if (!isRecord(question)) continue;
+      const text = nonEmptyString(question.question) ?? nonEmptyString(question.header);
+      if (text) return text;
+    }
   }
-  return null;
+  const text = nonEmptyString(item.text);
+  return text ? firstPlanLine(text) : null;
 };
 
 const secretRequestDetail = (item: Record<string, unknown>): string | null =>
-  nonEmptyString(item.reason) ?? nonEmptyString(item.label);
+  nonEmptyString(item.reason) ?? nonEmptyString(item.label) ?? nonEmptyString(item.text);
 
 const linkRequestDetail = (item: Record<string, unknown>): string | null =>
-  nonEmptyString(item.reason) ?? nonEmptyString(item.label) ?? nonEmptyString(item.hint);
-
-const approvalItemDetail = (item: Record<string, unknown>): string | null =>
-  nonEmptyString(item.prompt) ??
   nonEmptyString(item.reason) ??
-  nonEmptyString(item.appName) ??
-  nonEmptyString(item.requestKind);
+  nonEmptyString(item.label) ??
+  nonEmptyString(item.hint) ??
+  nonEmptyString(item.text);
+
+const approvalItemDetail = (item: Record<string, unknown>): string | null => {
+  const direct =
+    nonEmptyString(item.prompt) ??
+    nonEmptyString(item.reason) ??
+    nonEmptyString(item.appName) ??
+    nonEmptyString(item.requestKind);
+  if (direct) return direct;
+  const text = nonEmptyString(item.text);
+  return text ? firstPlanLine(text) : null;
+};
+
+const commandExecutionDetail = (item: Record<string, unknown>): string | null => {
+  const direct = nonEmptyString(item.input);
+  if (direct) return direct;
+  const text = nonEmptyString(item.text);
+  return text ? firstPlanLine(text.replace(/^\$\s*/, "")) : null;
+};
+
+const proposedPlanDetail = (item: Record<string, unknown>): string | null => {
+  const markdown = nonEmptyString(item.markdown) ?? nonEmptyString(item.text);
+  return markdown ? firstPlanLine(markdown) : null;
+};
 
 const dynamicToolDetail = (
   item: Record<string, unknown>,
   options: { readonly includeSentMessage: boolean; readonly pendingOnly?: boolean },
 ): string | null => {
   if (options.pendingOnly && item.status === "completed") return null;
-  const input = isRecord(item.input) ? item.input : null;
-  const output = isRecord(item.output) ? item.output : null;
+  const parsed =
+    !isRecord(item.input) && !isRecord(item.output) && nonEmptyString(item.toolName) === null
+      ? parseJsonText(item, "{")
+      : null;
+  const payload = isRecord(parsed) ? parsed : null;
+  const input = isRecord(item.input)
+    ? item.input
+    : payload && isRecord(payload.input)
+      ? payload.input
+      : null;
+  const output = isRecord(item.output)
+    ? item.output
+    : payload && isRecord(payload.output)
+      ? payload.output
+      : null;
+  const toolName =
+    nonEmptyString(item.toolName) ?? (payload ? nonEmptyString(payload.toolName) : null);
   if (options.includeSentMessage && output) {
     const sent = nonEmptyString(output.sentMessage) ?? nonEmptyString(output.message);
     if (sent) return sent;
@@ -133,7 +192,29 @@ const dynamicToolDetail = (
       nonEmptyString(input.task);
     if (inputDetail) return inputDetail;
   }
-  return options.pendingOnly ? nonEmptyString(item.toolName) : null;
+  return options.pendingOnly ? toolName : null;
+};
+
+const dynamicToolInputDetail = (item: Record<string, unknown>): string | null => {
+  const parsed =
+    !isRecord(item.input) && !isRecord(item.output) && nonEmptyString(item.toolName) === null
+      ? parseJsonText(item, "{")
+      : null;
+  const payload = isRecord(parsed) ? parsed : null;
+  const toolName =
+    nonEmptyString(item.toolName) ?? (payload ? nonEmptyString(payload.toolName) : null);
+  const inputObj = isRecord(item.input)
+    ? item.input
+    : payload && isRecord(payload.input)
+      ? payload.input
+      : null;
+  if (toolName?.endsWith("assistant_pick_model") && inputObj) {
+    const summary = nonEmptyString(inputObj.summary);
+    if (summary) return summary;
+  }
+  return item.status !== "completed"
+    ? dynamicToolDetail(item, { includeSentMessage: false, pendingOnly: true })
+    : null;
 };
 
 /**
@@ -145,6 +226,8 @@ export function extractThreadNotificationDetail(input: {
   readonly items?: ReadonlyArray<unknown> | null | undefined;
   readonly lastMessage?: string | null | undefined;
   readonly lastError?: string | null | undefined;
+  readonly runId?: string | null | undefined;
+  readonly requestId?: string | null | undefined;
   readonly maxChars?: number | undefined;
 }): string | null {
   const maxChars = input.maxChars ?? DEFAULT_DETAIL_MAX_CHARS;
@@ -156,13 +239,25 @@ export function extractThreadNotificationDetail(input: {
     }
   }
   const reversed = [...rawItems].reverse();
+  const explicitRunId = nonEmptyString(input.runId);
+  const targetRunId =
+    explicitRunId ??
+    nonEmptyString(reversed.find((item) => nonEmptyString(item.runId) !== null)?.runId);
+  const matchesTargetRun = (item: Record<string, unknown>): boolean => {
+    if (targetRunId === null) return true;
+    const itemRunId = nonEmptyString(item.runId);
+    return itemRunId === null || itemRunId === targetRunId;
+  };
+  const scopedReversed = targetRunId === null ? reversed : reversed.filter(matchesTargetRun);
+  const targetRequestId = nonEmptyString(input.requestId);
 
   const pickByType = (
+    source: ReadonlyArray<Record<string, unknown>>,
     types: ReadonlyArray<string>,
     extractor: (item: Record<string, unknown>) => string | null,
   ): string | null => {
     for (const type of types) {
-      for (const item of reversed) {
+      for (const item of source) {
         if (item.type !== type) continue;
         const found = extractor(item);
         if (found) return found;
@@ -171,56 +266,75 @@ export function extractThreadNotificationDetail(input: {
     return null;
   };
 
+  const pickRequestDetail = (
+    specs: ReadonlyArray<readonly [string, (item: Record<string, unknown>) => string | null]>,
+  ): string | null => {
+    const extractFrom = (source: ReadonlyArray<Record<string, unknown>>): string | null => {
+      for (const [type, extractor] of specs) {
+        const found = pickByType(source, [type], extractor);
+        if (found) return found;
+      }
+      return null;
+    };
+    if (targetRequestId !== null) {
+      const matchingRequest = reversed.filter(
+        (item) => nonEmptyString(item.requestId) === targetRequestId,
+      );
+      const exact = extractFrom(matchingRequest);
+      if (exact) return exact;
+    }
+    const pendingScoped = scopedReversed.filter((item) => item.status !== "completed");
+    const pendingAll = reversed.filter((item) => item.status !== "completed");
+    return extractFrom(pendingScoped) ?? extractFrom(pendingAll) ?? extractFrom(scopedReversed);
+  };
+
   let rawDetail: string | null = null;
 
   if (input.kind === "failed" || input.kind === "limited") {
     rawDetail =
       nonEmptyString(input.lastError) ??
-      pickByType(["error"], errorItemDetail) ??
+      pickByType(scopedReversed, ["error"], errorItemDetail) ??
+      pickByType(reversed, ["error"], errorItemDetail) ??
       nonEmptyString(input.lastMessage);
   } else if (input.kind === "approval") {
     rawDetail =
-      pickByType(["approval_request"], approvalItemDetail) ??
-      pickByType(["secret_request"], secretRequestDetail) ??
-      pickByType(["link_request"], linkRequestDetail) ??
-      pickByType(["proposed_plan"], (item) =>
-        nonEmptyString(item.markdown) ? firstPlanLine(String(item.markdown)) : null,
-      ) ??
-      pickByType(["command_execution"], (item) =>
-        item.status !== "completed" ? nonEmptyString(item.input) : null,
-      ) ??
-      pickByType(["dynamic_tool"], (item) =>
-        dynamicToolDetail(item, { includeSentMessage: false, pendingOnly: true }),
-      ) ??
-      nonEmptyString(input.lastMessage);
+      pickRequestDetail([
+        ["approval_request", approvalItemDetail],
+        ["secret_request", secretRequestDetail],
+        ["link_request", linkRequestDetail],
+        ["proposed_plan", proposedPlanDetail],
+        [
+          "command_execution",
+          (item) => (item.status !== "completed" ? commandExecutionDetail(item) : null),
+        ],
+        [
+          "dynamic_tool",
+          (item) => dynamicToolDetail(item, { includeSentMessage: false, pendingOnly: true }),
+        ],
+      ]) ?? nonEmptyString(input.lastMessage);
   } else if (input.kind === "input" || input.kind === "request") {
     rawDetail =
-      pickByType(["user_input_request"], userInputItemDetail) ??
-      pickByType(["secret_request"], secretRequestDetail) ??
-      pickByType(["link_request"], linkRequestDetail) ??
-      pickByType(["dynamic_tool"], (item) => {
-        const toolName = nonEmptyString(item.toolName);
-        if (toolName?.endsWith("assistant_pick_model") && isRecord(item.input)) {
-          return nonEmptyString(item.input.summary);
-        }
-        return item.status !== "completed"
-          ? dynamicToolDetail(item, { includeSentMessage: false, pendingOnly: true })
-          : null;
-      }) ??
-      pickByType(["approval_request"], approvalItemDetail) ??
-      nonEmptyString(input.lastMessage);
+      pickRequestDetail([
+        ["user_input_request", userInputItemDetail],
+        ["secret_request", secretRequestDetail],
+        ["link_request", linkRequestDetail],
+        ["dynamic_tool", dynamicToolInputDetail],
+        ["approval_request", approvalItemDetail],
+      ]) ?? nonEmptyString(input.lastMessage);
   } else {
-    rawDetail =
-      nonEmptyString(input.lastMessage) ??
-      pickByType(["assistant_message"], (item) =>
-        item.phase === "commentary" ? null : nonEmptyString(item.text),
+    const pickCompletedFrom = (source: ReadonlyArray<Record<string, unknown>>): string | null =>
+      pickByType(source, ["assistant_message"], (item) =>
+        item.phase === "commentary" || isThinkingItem(item) ? null : nonEmptyString(item.text),
       ) ??
-      pickByType(["dynamic_tool"], (item) =>
+      pickByType(source, ["dynamic_tool"], (item) =>
         dynamicToolDetail(item, { includeSentMessage: true }),
       ) ??
-      pickByType(["proposed_plan"], (item) =>
-        nonEmptyString(item.markdown) ? firstPlanLine(String(item.markdown)) : null,
-      );
+      pickByType(source, ["proposed_plan"], proposedPlanDetail);
+
+    rawDetail =
+      nonEmptyString(input.lastMessage) ??
+      pickCompletedFrom(scopedReversed) ??
+      (explicitRunId === null && targetRunId !== null ? pickCompletedFrom(reversed) : null);
   }
 
   if (!rawDetail) return null;

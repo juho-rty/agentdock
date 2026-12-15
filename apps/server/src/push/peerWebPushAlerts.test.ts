@@ -3,9 +3,11 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   makePeerAlertMemory,
   observePeerThreadAlert,
+  peerHasActiveWork,
   peerLastAssistantMessage,
   peerThreadAlertDetail,
   peerThreadPhase,
+  peerThreadReadArguments,
   stepPeerAlerts,
   type PeerAlertThread,
 } from "./peerWebPushAlerts.ts";
@@ -105,6 +107,23 @@ describe("stepPeerAlerts", () => {
     );
     assert.deepStrictEqual(result, { alerts: [], recheckAt: null });
     assert.isTrue(memory.seeded);
+    // When a peer comes online after initial server startup, an existing user wait still alerts once.
+    const reconnectMemory = makePeerAlertMemory();
+    const onReconnect = stepPeerAlerts(
+      reconnectMemory,
+      [
+        thread({ pendingRequest: { requestId: "r1", kind: "user_input" } }),
+        thread({ threadId: "thread-2", status: "completed" }),
+      ],
+      0,
+      HOLD,
+      { announceExistingWaitsOnSeed: true },
+    );
+    assert.deepStrictEqual(onReconnect.alerts, [
+      { threadId: "thread-1", threadTitle: "Fix the build", kind: "input" },
+    ]);
+    assert.isTrue(peerHasActiveWork([thread({ status: "running" })]));
+    assert.isFalse(peerHasActiveWork([thread({ status: "completed" })]));
     // The same state on the next poll stays quiet.
     const again = stepPeerAlerts(
       memory,
@@ -285,6 +304,84 @@ describe("stepPeerAlerts", () => {
         "failed",
       ),
       "Provider exited with code 1",
+    );
+  });
+
+  it("reads the newest page from peer threads and scopes excerpts to thread.latestRunId", () => {
+    assert.deepStrictEqual(peerThreadReadArguments("thread-1", "completed"), {
+      threadId: "thread-1",
+      view: "messages",
+      beforePosition: Number.MAX_SAFE_INTEGER,
+      limit: 12,
+      runLimit: 1,
+      maxCharsPerItem: 500,
+    });
+    assert.deepStrictEqual(peerThreadReadArguments("thread-1", "approval"), {
+      threadId: "thread-1",
+      view: "activity",
+      beforePosition: Number.MAX_SAFE_INTEGER,
+      limit: 12,
+      runLimit: 1,
+      maxCharsPerItem: 500,
+    });
+
+    assert.strictEqual(
+      peerThreadAlertDetail(
+        {
+          thread: { latestRunId: "run-2" },
+          items: [
+            {
+              runId: "run-1",
+              type: "assistant_message",
+              messageId: "msg-1",
+              status: "completed",
+              text: "Stale initial turn message",
+            },
+            {
+              runId: "run-2",
+              type: "assistant_message",
+              messageId: "msg:thinking:1",
+              status: "completed",
+              text: "Hidden thinking",
+            },
+            {
+              runId: "run-2",
+              type: "dynamic_tool",
+              status: "completed",
+              text: JSON.stringify({
+                toolName: "send_to_user",
+                output: { sentMessage: "Delivered latest update." },
+              }),
+            },
+          ],
+        },
+        "completed",
+      ),
+      "Delivered latest update.",
+    );
+
+    assert.strictEqual(
+      peerThreadAlertDetail(
+        {
+          thread: { latestRunId: "run-2" },
+          items: [
+            {
+              runId: "run-1",
+              type: "approval_request",
+              status: "completed",
+              text: "Old approved request",
+            },
+            {
+              runId: "run-2",
+              type: "user_input_request",
+              status: "running",
+              text: JSON.stringify([{ header: "Host", question: "Pick build host?" }]),
+            },
+          ],
+        },
+        "input",
+      ),
+      "Pick build host?",
     );
   });
 });

@@ -31,6 +31,7 @@ import {
 
 const APNS_CONFIG_FILE = "apns.json";
 const REQUEST_TIMEOUT_MS = 15_000;
+const IDLE_SESSION_MAX_MS = 3 * 60_000;
 /** No phone holds it: Apple checks the key and topic, then refuses the token itself. */
 const PROBE_DEVICE_TOKEN = "0".repeat(64);
 
@@ -68,32 +69,51 @@ export const make = Effect.fn("ApnsClient.make")(function* (options: {
   readonly key: ApnsKey | null;
   /** Tests point this at a local mock; Apple's hosts otherwise. */
   readonly originFor?: (environment: ApsEnvironment) => string;
+  /** Force a fresh HTTP/2 connection after this much idle time (negative refreshes every send in tests). */
+  readonly maxIdleMs?: number;
 }) {
   const { key } = options;
   const originFor = options.originFor ?? apnsOrigin;
+  const maxIdleMs = options.maxIdleMs ?? IDLE_SESSION_MAX_MS;
   // Apple asks providers to keep one connection open rather than reconnect per push.
-  const sessions = new Map<string, NodeHttp2.ClientHttp2Session>();
+  const sessions = new Map<
+    string,
+    { readonly session: NodeHttp2.ClientHttp2Session; lastUsedAtMillis: number }
+  >();
   let providerToken: { readonly value: string; readonly issuedAt: number } | null = null;
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      for (const session of sessions.values()) session.close();
+      for (const entry of sessions.values()) entry.session.close();
       sessions.clear();
     }),
   );
 
-  const sessionFor = (origin: string): NodeHttp2.ClientHttp2Session => {
+  const sessionFor = (origin: string, nowMillis: number): NodeHttp2.ClientHttp2Session => {
     const existing = sessions.get(origin);
-    if (existing !== undefined && !existing.closed && !existing.destroyed) return existing;
+    if (existing !== undefined && !existing.session.closed && !existing.session.destroyed) {
+      if (nowMillis - existing.lastUsedAtMillis <= maxIdleMs) {
+        existing.lastUsedAtMillis = nowMillis;
+        return existing.session;
+      }
+      sessions.delete(origin);
+      existing.session.close();
+    }
     const session = NodeHttp2.connect(origin);
+    const entry = { session, lastUsedAtMillis: nowMillis };
     const forget = () => {
-      if (sessions.get(origin) === session) sessions.delete(origin);
+      if (sessions.get(origin) === entry) sessions.delete(origin);
     };
+    session.on("connect", (_connectedSession, socket) => {
+      if ("setKeepAlive" in socket && typeof socket.setKeepAlive === "function") {
+        socket.setKeepAlive(true, 60_000);
+      }
+    });
     // A session error with no listener would crash the server; the request reports it.
     session.on("error", forget);
     session.on("goaway", forget);
     session.on("close", forget);
-    sessions.set(origin, session);
+    sessions.set(origin, entry);
     return session;
   };
 
@@ -111,7 +131,7 @@ export const make = Effect.fn("ApnsClient.make")(function* (options: {
     return value;
   });
 
-  const post = (input: ApnsSendInput, token: string) =>
+  const post = (input: ApnsSendInput, token: string, nowMillis: number) =>
     Effect.callback<{ readonly status: number; readonly body: string }, ApnsSendError>((resume) => {
       let settled = false;
       const settle = (effect: Effect.Effect<{ status: number; body: string }, ApnsSendError>) => {
@@ -122,7 +142,8 @@ export const make = Effect.fn("ApnsClient.make")(function* (options: {
       let session: NodeHttp2.ClientHttp2Session;
       let request: NodeHttp2.ClientHttp2Stream;
       try {
-        session = sessionFor(originFor(input.environment));
+        const origin = originFor(input.environment);
+        session = sessionFor(origin, nowMillis);
         request = session.request(
           apnsRequestHeaders({
             deviceToken: input.deviceToken,
@@ -172,9 +193,28 @@ export const make = Effect.fn("ApnsClient.make")(function* (options: {
       });
     });
 
+  const touchSession = Effect.fnUntraced(function* (environment: ApsEnvironment) {
+    const current = sessions.get(originFor(environment));
+    if (current !== undefined && !current.session.closed && !current.session.destroyed) {
+      current.lastUsedAtMillis = yield* Clock.currentTimeMillis;
+    }
+  });
+
   // One retry on a fresh connection; a repeat that did arrive replaces the first (collapse id).
   const postWithRetry = (input: ApnsSendInput, token: string) =>
-    post(input, token).pipe(Effect.catchTags({ ApnsSendError: () => post(input, token) }));
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((nowMillis) =>
+        post(input, token, nowMillis).pipe(
+          Effect.catchTags({
+            ApnsSendError: () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((retryNow) => post(input, token, retryNow)),
+              ),
+          }),
+          Effect.tap(() => touchSession(input.environment)),
+        ),
+      ),
+    );
 
   const send = Effect.fn("ApnsClient.send")(function* (input: ApnsSendInput) {
     if (key === null) return yield* new ApnsSendError({ message: "APNs is not configured" });

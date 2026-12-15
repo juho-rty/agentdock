@@ -574,6 +574,7 @@ it.effect("reads one stored link without asking the peer", () =>
       const stored = yield* a.links.get(box.environmentId);
       expect(Option.map(stored, (link) => link.label)).toEqual(Option.some("Box"));
       expect(Option.isNone(yield* a.links.get(laptop.environmentId))).toBe(true);
+      expect((yield* a.links.listStored).map((link) => link.label)).toEqual(["Box"]);
       expect(yield* Ref.get(b.probes)).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -843,7 +844,7 @@ it.live("linking an address with nothing listening says so, unlike one that is n
         a.links.link({ url, pairingCode: "unused", access: "auto" }).pipe(Effect.flip);
       expect((yield* linking(closed)).message).toBe(`${closed} did not answer (ECONNREFUSED).`);
       expect((yield* linking(notT3)).message).toBe(
-        `${notT3} answered, but not as a AgentDock environment this version understands.`,
+        `${notT3} answered, but not as an AgentDock environment this version understands.`,
       );
       expect(yield* a.links.list).toEqual([]);
     }),

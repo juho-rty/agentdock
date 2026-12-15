@@ -5,6 +5,7 @@
  */
 import {
   isListedThreadLineage,
+  OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   type EnvironmentId,
   type OrchestratorMcpThreadListItem,
@@ -16,6 +17,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -54,6 +56,7 @@ import {
 import {
   decideThreadAlert,
   encodeWebPushMessage,
+  filterDeliverableWebPushSubscriptions,
   NOTHING_ANNOUNCED,
   observeThreadAlert,
   webPushMessage,
@@ -62,7 +65,9 @@ import {
 } from "./webPushAlerts.ts";
 import {
   makePeerAlertMemory,
+  peerHasActiveWork,
   peerThreadAlertDetail,
+  peerThreadReadArguments,
   stepPeerAlerts,
   type PeerAlertMemory,
 } from "./peerWebPushAlerts.ts";
@@ -73,14 +78,19 @@ import {
  * AgentAwarenessRelay does for its own alerts.
  */
 const COMPLETION_CONFIRM_MS = 5_000;
+/** Peer completions wait briefly in case a queued follow-up or wake starts immediately. */
+const PEER_COMPLETION_CONFIRM_MS = 2_500;
 /** An offline phone still gets the news within a day; older news is not worth a buzz. */
 const PUSH_TTL_SECONDS = 24 * 60 * 60;
 const PUSH_TIMEOUT = "15 seconds";
-/**
- * How often linked environments are asked for their threads. They push nothing here, so a
- * peer's alert reaches the phone up to this much later than a local one.
- */
-const PEER_POLL_INTERVAL_MS = 25_000;
+/** Poll intervals for each linked peer's own watch loop (isolated per peer so one slow/asleep peer never stalls others). */
+const PEER_ACTIVE_POLL_INTERVAL_MS = 2_500;
+const PEER_IDLE_POLL_INTERVAL_MS = 6_000;
+const PEER_UNREACHABLE_POLL_INTERVAL_MS = 12_000;
+const PEER_SYNC_INTERVAL_MS = 5_000;
+/** Any peer first reached after this server startup window alerts on pre-existing user waits immediately. */
+const PEER_INITIAL_SEED_WINDOW_MS = 30_000;
+const PEER_POLL_CALL_TIMEOUT = "10 seconds";
 /** The listing is newest-updated first, so one page holds whatever changed since the last. */
 const PEER_LIST_LIMIT = 100;
 /** The first listing reads further back, so older threads coming back into view stay quiet. */
@@ -205,13 +215,17 @@ export const layer = Layer.effectDiscard(
       threadId: ThreadId,
       message: WebPushMessage,
     ) {
-      const now = yield* DateTime.now;
-      const rows = yield* subscriptions.listDeliverable(DateTime.formatIso(now));
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const rows = yield* subscriptions.listDeliverable(now);
       if (rows.length === 0) return;
+      const apnsDelivering =
+        apns.configured && (yield* registrations.listDeliverable(now)).length > 0;
+      const deliverable = filterDeliverableWebPushSubscriptions(rows, apnsDelivering);
+      if (deliverable.length === 0) return;
       const vapid = yield* getOrCreateVapidKeyPair(secrets);
       const topic = pushTopic(threadId);
       yield* Effect.forEach(
-        rows,
+        deliverable,
         (subscription) =>
           sendOne({ subscription, message, vapid, topic }).pipe(
             Effect.catchCause((cause) =>
@@ -327,17 +341,29 @@ export const layer = Layer.effectDiscard(
       );
     };
 
-    /** The agent's latest reply on the thread; thinking is not a reply. */
-    const readLastMessage = (threadId: ThreadId) =>
-      sql<{ readonly text: string | null }>`
-        SELECT json_extract(payload_json, '$.text') AS text
-        FROM orchestration_v2_projection_messages
-        WHERE thread_id = ${threadId}
-          AND role = 'assistant'
-          AND message_id NOT LIKE '%thinking%'
-        ORDER BY created_at DESC
-        LIMIT 1
-      `.pipe(
+    /** The agent's latest reply on the thread (scoped to the latest run when known); thinking is not a reply. */
+    const readLastMessage = (threadId: ThreadId, latestRunId: string | null) =>
+      (latestRunId !== null
+        ? sql<{ readonly text: string | null }>`
+            SELECT json_extract(payload_json, '$.text') AS text
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${threadId}
+              AND run_id = ${latestRunId}
+              AND role = 'assistant'
+              AND message_id NOT LIKE '%thinking%'
+            ORDER BY updated_at DESC, created_at DESC
+            LIMIT 1
+          `
+        : sql<{ readonly text: string | null }>`
+            SELECT json_extract(payload_json, '$.text') AS text
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${threadId}
+              AND role = 'assistant'
+              AND message_id NOT LIKE '%thinking%'
+            ORDER BY updated_at DESC, created_at DESC
+            LIMIT 1
+          `
+      ).pipe(
         Effect.map((rows) => rows[0]?.text ?? null),
         Effect.orElseSucceed(() => null),
       );
@@ -348,6 +374,7 @@ export const layer = Layer.effectDiscard(
         FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${threadId}
           AND type IN (
+            'assistant_message',
             'proposed_plan',
             'approval_request',
             'user_input_request',
@@ -358,7 +385,7 @@ export const layer = Layer.effectDiscard(
             'error'
           )
         ORDER BY ordinal DESC
-        LIMIT 12
+        LIMIT 16
       `.pipe(
         Effect.map((rows) => {
           const parsed: Array<unknown> = [];
@@ -391,23 +418,37 @@ export const layer = Layer.effectDiscard(
     const readThreadAlertDetail = Effect.fnUntraced(function* (
       threadId: ThreadId,
       kind: WebPushAlertKind,
+      latestRunId: string | null,
+      requestId?: string,
     ) {
       const [lastMessage, items, lastError] = yield* Effect.all(
         [
-          readLastMessage(threadId),
+          readLastMessage(threadId, latestRunId),
           readRecentAlertItems(threadId),
           kind === "failed" ? readThreadLastError(threadId) : Effect.succeed(null),
         ],
         { concurrency: "unbounded" },
       );
-      return extractThreadNotificationDetail({ kind, items, lastMessage, lastError });
+      return extractThreadNotificationDetail({
+        kind,
+        items,
+        lastMessage,
+        lastError,
+        runId: latestRunId,
+        requestId: requestId ?? null,
+      });
     });
 
     const announce = (
       environmentId: EnvironmentId,
       thread: AgentAwarenessThread,
       kind: WebPushAlertKind,
-      readDetail: Effect.Effect<string | null> = readThreadAlertDetail(thread.id, kind),
+      readDetail: Effect.Effect<string | null> = readThreadAlertDetail(
+        thread.id,
+        kind,
+        thread.latestRunId ?? null,
+        thread.pendingRuntimeRequest?.id,
+      ),
     ) =>
       deliverAll(
         { kind, environmentId, threadId: thread.id, threadTitle: thread.title },
@@ -471,10 +512,16 @@ export const layer = Layer.effectDiscard(
         environmentId,
         topLevel,
         childKind,
-        readThreadAlertDetail(child.id, childKind).pipe(
+        readThreadAlertDetail(child.id, childKind, child.latestRunId ?? null, requestId).pipe(
           Effect.filterOrElse(
             (detail) => detail !== null,
-            () => readThreadAlertDetail(topLevel.id, childKind),
+            () =>
+              readThreadAlertDetail(
+                topLevel.id,
+                childKind,
+                topLevel.latestRunId ?? null,
+                requestId,
+              ),
           ),
         ),
       );
@@ -577,6 +624,24 @@ export const layer = Layer.effectDiscard(
             ),
           );
 
+    const peerCallWithTimeout = <A>(
+      effect: Effect.Effect<A, OrchestratorMcpFailure>,
+    ): Effect.Effect<A, OrchestratorMcpFailure> =>
+      effect.pipe(
+        Effect.timeoutOption(PEER_POLL_CALL_TIMEOUT),
+        Effect.flatMap((result) =>
+          Effect.fromOption(result).pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "The linked environment did not answer in time.",
+                }),
+            ),
+          ),
+        ),
+      );
+
     const listPeerPage = (
       environmentId: EnvironmentId,
       options: {
@@ -585,25 +650,52 @@ export const layer = Layer.effectDiscard(
         readonly statuses?: ReadonlyArray<"running" | "waiting">;
       },
     ) =>
-      peerMcp.call({
-        environmentId,
-        tool: "t3_thread_list",
-        arguments: {
-          allProjects: true,
-          includeSubagents: options.includeSubagents,
-          limit: PEER_LIST_LIMIT,
-          ...(options.statuses === undefined ? {} : { statuses: options.statuses }),
-          ...(options.cursor === 0 ? {} : { cursor: options.cursor }),
-        },
-        limits: PEER_CALL_LIMITS,
-        success: OrchestratorMcpThreadListResult,
-      });
+      peerCallWithTimeout(
+        peerMcp.call({
+          environmentId,
+          tool: "t3_thread_list",
+          arguments: {
+            allProjects: true,
+            includeSubagents: options.includeSubagents,
+            limit: PEER_LIST_LIMIT,
+            ...(options.statuses === undefined ? {} : { statuses: options.statuses }),
+            ...(options.cursor === 0 ? {} : { cursor: options.cursor }),
+          },
+          limits: PEER_CALL_LIMITS,
+          success: OrchestratorMcpThreadListResult,
+        }),
+      );
 
     const listPeerThreads = Effect.fnUntraced(function* (
       environmentId: EnvironmentId,
       pages: number,
     ) {
       const merged = new Map<string, OrchestratorMcpThreadListItem>();
+      // For single-page steady-state polling, read top-level threads and live subagents in parallel
+      // so fast replies minimize poll round-trip latency.
+      const [firstPage, live] =
+        pages <= 1
+          ? yield* Effect.all(
+              [
+                listPeerPage(environmentId, { cursor: 0, includeSubagents: false }),
+                // A subagent with a question open is still `running`; `waiting` is a turn held by
+                // background work. Both are live, so the page stays as small as the work in flight.
+                listPeerPage(environmentId, {
+                  cursor: 0,
+                  includeSubagents: true,
+                  statuses: ["running", "waiting"],
+                }),
+              ],
+              { concurrency: 2 },
+            )
+          : [undefined, undefined];
+
+      if (firstPage !== undefined && live !== undefined) {
+        for (const thread of firstPage.threads) merged.set(thread.threadId, thread);
+        for (const thread of live.threads) merged.set(thread.threadId, thread);
+        return [...merged.values()];
+      }
+
       // Top-level threads stay separate from subagent bursts so heavy delegation never pushes
       // finished parent threads off the first page.
       let cursor: number | null = 0;
@@ -615,14 +707,12 @@ export const layer = Layer.effectDiscard(
         for (const thread of result.threads) merged.set(thread.threadId, thread);
         cursor = result.nextCursor;
       }
-      // A subagent with a question open is still `running`; `waiting` is a turn held by
-      // background work. Both are live, so the page stays as small as the work in flight.
-      const live: OrchestratorMcpThreadListResult = yield* listPeerPage(environmentId, {
+      const livePaged: OrchestratorMcpThreadListResult = yield* listPeerPage(environmentId, {
         cursor: 0,
         includeSubagents: true,
         statuses: ["running", "waiting"],
       });
-      for (const thread of live.threads) merged.set(thread.threadId, thread);
+      for (const thread of livePaged.threads) merged.set(thread.threadId, thread);
       return [...merged.values()];
     });
 
@@ -631,27 +721,24 @@ export const layer = Layer.effectDiscard(
       threadId: string,
       kind: WebPushAlertKind,
     ) =>
-      peerMcp
-        .call({
+      peerCallWithTimeout(
+        peerMcp.call({
           environmentId,
           tool: "t3_thread_read",
-          arguments: {
-            threadId,
-            view: kind === "completed" ? "messages" : "activity",
-            limit: 8,
-            runLimit: 1,
-            maxCharsPerItem: 500,
-          },
+          arguments: peerThreadReadArguments(threadId, kind),
           limits: PEER_CALL_LIMITS,
           success: Schema.Unknown,
-        })
-        .pipe(
-          Effect.map((payload) => peerThreadAlertDetail(payload, kind)),
-          Effect.orElseSucceed(() => null),
-        );
+        }),
+      ).pipe(
+        Effect.map((payload) => peerThreadAlertDetail(payload, kind)),
+        Effect.orElseSucceed(() => null),
+      );
 
-    /** One peer's listing; returns when a held completion wants another look. */
-    const checkPeer = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+    /** One peer's listing; returns when the next look is due and whether work is active. */
+    const checkPeer = Effect.fnUntraced(function* (
+      environmentId: EnvironmentId,
+      watchStartedAtMillis: number,
+    ) {
       const memory = peerMemories.get(environmentId) ?? makePeerAlertMemory();
       const threads = yield* listPeerThreads(
         environmentId,
@@ -661,7 +748,14 @@ export const layer = Layer.effectDiscard(
         yield* Effect.logInfo("web push hears from a linked environment again", { environmentId });
       }
       const now = yield* Clock.currentTimeMillis;
-      const { alerts, recheckAt } = stepPeerAlerts(memory, threads, now, COMPLETION_CONFIRM_MS);
+      const announceExistingWaitsOnSeed = now - watchStartedAtMillis > PEER_INITIAL_SEED_WINDOW_MS;
+      const { alerts, recheckAt } = stepPeerAlerts(
+        memory,
+        threads,
+        now,
+        PEER_COMPLETION_CONFIRM_MS,
+        { announceExistingWaitsOnSeed },
+      );
       peerMemories.set(environmentId, memory);
       for (const alert of alerts) {
         // The push names the peer and its thread, so the phone opens it there.
@@ -675,64 +769,103 @@ export const layer = Layer.effectDiscard(
           readPeerAlertDetail(environmentId, alert.detailThreadId ?? alert.threadId, alert.kind),
         );
       }
-      return recheckAt;
+      return { recheckAt, activeWork: peerHasActiveWork(threads) };
     });
 
-    /** Checks every reachable link; returns the earliest held completion's due time. */
-    const checkPeers = Effect.gen(function* () {
-      const forget = Effect.sync(() => {
-        peerMemories.clear();
-        failingPeers.clear();
-      });
-      if (!(yield* peerLinks.enabled)) return yield* forget.pipe(Effect.as(null));
-      // Nobody would hear it; the next subscriber starts from a fresh look instead of old news.
-      if (!(yield* hasRecipients)) return yield* forget.pipe(Effect.as(null));
-      const links = yield* peerLinks.list;
-      const linked = new Set(links.map((link) => link.environmentId));
-      for (const environmentId of peerMemories.keys()) {
-        if (!linked.has(environmentId)) peerMemories.delete(environmentId);
+    const peerWatchers = new Map<EnvironmentId, Fiber.Fiber<void, never>>();
+
+    const stopPeerWatcher = Effect.fn("WebPushNotifier.stopPeerWatcher")(function* (
+      environmentId: EnvironmentId,
+    ) {
+      const fiber = peerWatchers.get(environmentId);
+      peerWatchers.delete(environmentId);
+      peerMemories.delete(environmentId);
+      failingPeers.delete(environmentId);
+      if (fiber !== undefined) {
+        yield* Fiber.interrupt(fiber);
       }
-      const due = yield* Effect.forEach(
-        links,
-        (link) => {
-          if (link.status !== "reachable") {
-            return notePeerFailure(link.environmentId, link.status).pipe(Effect.as(null));
+    });
+
+    /** Independent polling fiber per peer so a sleeping or slow host never blocks healthy peers. */
+    const watchOnePeer = (environmentId: EnvironmentId, watchStartedAtMillis: number) =>
+      Effect.forever(
+        Effect.gen(function* () {
+          const outcome = yield* checkPeer(environmentId, watchStartedAtMillis).pipe(Effect.result);
+          if (outcome._tag === "Failure") {
+            yield* notePeerFailure(environmentId, outcome.failure.message);
+            yield* Effect.sleep(PEER_UNREACHABLE_POLL_INTERVAL_MS);
+            return;
           }
-          return checkPeer(link.environmentId).pipe(
-            Effect.catch((error) =>
-              notePeerFailure(link.environmentId, error.message).pipe(Effect.as(null)),
-            ),
+          const now = yield* Clock.currentTimeMillis;
+          const baseInterval = outcome.success.activeWork
+            ? PEER_ACTIVE_POLL_INTERVAL_MS
+            : PEER_IDLE_POLL_INTERVAL_MS;
+          const wait =
+            outcome.success.recheckAt === null
+              ? baseInterval
+              : Math.min(baseInterval, Math.max(250, outcome.success.recheckAt - now));
+          yield* Effect.sleep(wait);
+        }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("web push peer watcher stopped unexpectedly", {
+                environmentId,
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      );
+
+    /** Synchronizes active per-peer watch fibers with enabled links and active subscribers. */
+    const syncPeerWatchers = Effect.fn("WebPushNotifier.syncPeerWatchers")(
+      function* (watchStartedAtMillis: number) {
+        const stopAll = Effect.forEach(Array.from(peerWatchers.keys()), stopPeerWatcher, {
+          concurrency: "unbounded",
+          discard: true,
+        });
+        if (!(yield* peerLinks.enabled)) return yield* stopAll;
+        // Nobody would hear it; the next subscriber starts from a fresh look instead of old news.
+        if (!(yield* hasRecipients)) return yield* stopAll;
+        const storedLinks = yield* peerLinks.listStored ?? peerLinks.list;
+        const now = yield* DateTime.now;
+        const activeIds = new Set(
+          storedLinks
+            .filter((link) => DateTime.isGreaterThan(link.expiresAt, now))
+            .map((link) => link.environmentId),
+        );
+        const removedIds = Array.from(peerWatchers.keys()).filter(
+          (environmentId) => !activeIds.has(environmentId),
+        );
+        for (const environmentId of removedIds) {
+          yield* stopPeerWatcher(environmentId);
+        }
+        for (const environmentId of activeIds) {
+          if (peerWatchers.has(environmentId)) continue;
+          const fiber = yield* Effect.forkIn(
+            watchOnePeer(environmentId, watchStartedAtMillis),
+            scope,
           );
-        },
-        { concurrency: "unbounded" },
-      );
-      return due.reduce<number | null>(
-        (earliest, at) =>
-          at === null ? earliest : earliest === null ? at : Math.min(earliest, at),
-        null,
-      );
-    }).pipe(
+          peerWatchers.set(environmentId, fiber);
+        }
+      },
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
-          : Effect.logInfo("web push could not check linked environments", {
+          : Effect.logInfo("web push could not sync linked environments", {
               cause: Cause.pretty(cause),
-            }).pipe(Effect.as(null)),
+            }),
       ),
     );
 
-    // A held completion is looked at again when due, not a whole interval later.
-    const watchPeers = Effect.forever(
-      Effect.gen(function* () {
-        const recheckAt = yield* checkPeers;
-        const now = yield* Clock.currentTimeMillis;
-        const wait =
-          recheckAt === null
-            ? PEER_POLL_INTERVAL_MS
-            : Math.min(PEER_POLL_INTERVAL_MS, Math.max(1_000, recheckAt - now));
-        yield* Effect.sleep(wait);
-      }),
-    );
+    const watchPeers = Effect.gen(function* () {
+      const watchStartedAtMillis = yield* Clock.currentTimeMillis;
+      return yield* Effect.forever(
+        syncPeerWatchers(watchStartedAtMillis).pipe(
+          Effect.andThen(Effect.sleep(PEER_SYNC_INTERVAL_MS)),
+        ),
+      );
+    });
 
     yield* forkParked(watchPeers);
 

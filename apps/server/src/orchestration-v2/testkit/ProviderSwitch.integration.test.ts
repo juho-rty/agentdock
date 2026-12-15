@@ -1864,6 +1864,131 @@ describe("orchestration v2 provider switching", () => {
     ),
   );
 
+  it.live(
+    "recovers safeguard-flagged Claude sessions on the next prompt and strips offending prompts from handoff",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cwd = yield* checkpointWorkspace("claude-safeguard-recovery");
+          const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+          const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
+          const generation = yield* Ref.make(0);
+          const rejectedNativeThreads = yield* Ref.make<ReadonlySet<string>>(new Set());
+          const safeguardMessage =
+            "API Error: Opus 5.5's safeguards flagged this session (https://www.anthropic.com/legal/aup).";
+          const registry = ProviderAdapterRegistry.layerFromAdapters([
+            makeTestAdapter({
+              instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+              driver: CLAUDE_DRIVER,
+              capabilities: ClaudeProviderCapabilitiesV2,
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              capturedTurns,
+              injectedHistory,
+              nativeThreadGeneration: generation,
+              rejectedNativeThreads,
+              interruptedRunOrdinals: new Set([2]),
+              failedRunOrdinals: new Set([3]),
+              failure: makeProviderFailure({
+                code: "provider_error",
+                message: safeguardMessage,
+                class: "provider_error",
+              }),
+              responseByRunOrdinal: {
+                1: "BASELINE_OK",
+                3: safeguardMessage,
+                4: "RECOVERY_OK",
+              },
+            }),
+          ]);
+          yield* Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            const dispatch = Effect.fn("claudeSafeguard.dispatch")(function* (
+              ordinal: number,
+              text: string,
+            ) {
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`safeguard:${ordinal}`),
+                threadId,
+                messageId: MessageId.make(`safeguard:${ordinal}`),
+                createdBy: "user",
+                creationSource: "web",
+                text,
+                attachments: [],
+                modelSelection: CLAUDE_MODEL_SELECTION,
+                dispatchMode: { type: "start_immediately" },
+              });
+              yield* orchestrator.streamStoredEvents.pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.ordinal === ordinal &&
+                    (event.payload.status === "completed" ||
+                      event.payload.status === "failed" ||
+                      event.payload.status === "interrupted"),
+                ),
+                Stream.runHead,
+              );
+              yield* worker.drain();
+              return yield* orchestrator.getThreadProjection(threadId);
+            });
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("safeguard:create"),
+              threadId,
+              projectId,
+              createdBy: "user",
+              creationSource: "web",
+              title: "Assistant bio safeguard recovery",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            });
+            assert.equal(
+              (yield* dispatch(1, "Reply BASELINE_OK; summarize inbox")).runs.at(-1)?.status,
+              "completed",
+            );
+            assert.equal(
+              (yield* dispatch(2, "interrupted biological prompt")).runs.at(-1)?.status,
+              "interrupted",
+            );
+            const flagged = yield* dispatch(3, "check status");
+            assert.equal(flagged.runs.at(-1)?.status, "failed");
+            assert.equal(
+              (yield* dispatch(4, "follow-up after safeguard")).runs.at(-1)?.status,
+              "completed",
+            );
+            assert.equal(yield* Ref.get(generation), 2);
+            const turns = yield* Ref.get(capturedTurns);
+            assert.lengthOf(turns, 4);
+            assert.notEqual(turns[3]!.nativeThreadId, turns[2]!.nativeThreadId);
+            const history = yield* encodeJson(yield* Ref.get(injectedHistory));
+            assert.include(history, "BASELINE_OK");
+            assert.notInclude(history, "interrupted biological prompt");
+            assert.notInclude(history, "check status");
+            assert.notInclude(history, "safeguards flagged this session");
+          }).pipe(
+            Effect.provide(
+              ProviderReplayHarness.layerWithRegistry(
+                {
+                  name: "claude-safeguard-recovery",
+                  runtimePolicyOverride: {
+                    cwd,
+                    approvalPolicy: "never",
+                    sandboxPolicy: { type: "readOnly" },
+                  },
+                },
+                registry,
+              ),
+            ),
+          );
+        }),
+      ),
+  );
+
   it.live.each(["native", "legacy"] as const)(
     "starts a replacement native thread as new after the resume fallback with %s attempts",
     (attempts) =>

@@ -62,7 +62,7 @@ export interface PeerAlert {
 }
 
 /** A request the user answers; an auth refresh is the provider's own business. */
-const userRequest = (thread: PeerAlertThread) =>
+const userRequest = (thread: Pick<PeerAlertThread, "pendingRequest">) =>
   thread.pendingRequest !== undefined && thread.pendingRequest.kind !== "auth_refresh"
     ? thread.pendingRequest
     : undefined;
@@ -143,39 +143,83 @@ function topLevelOf(
   return current ?? null;
 }
 
+const ACTIVE_PEER_THREAD_STATUSES: ReadonlySet<string> = new Set([
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+  "queued",
+]);
+
+/** True while any thread on the peer is running or awaiting a user answer/approval. */
+export function peerHasActiveWork(
+  threads: ReadonlyArray<Pick<PeerAlertThread, "status" | "pendingRequest">>,
+): boolean {
+  return threads.some(
+    (thread) => ACTIVE_PEER_THREAD_STATUSES.has(thread.status) || userRequest(thread) !== undefined,
+  );
+}
+
 /**
  * Applies one listing to `memory` and returns what to announce, with the time a held
- * completion is due for another look (null when none is held). The first listing only
- * records: whatever is already waiting or finished was there before this server watched.
+ * completion is due for another look (null when none is held). The first listing records
+ * settled history silently; when a peer connects after initial server startup, any request
+ * already waiting for the user can be announced once immediately.
  */
 export function stepPeerAlerts(
   memory: PeerAlertMemory,
   threads: ReadonlyArray<PeerAlertThread>,
   nowMillis: number,
   completionConfirmMillis: number,
+  options?: { readonly announceExistingWaitsOnSeed?: boolean },
 ): { readonly alerts: ReadonlyArray<PeerAlert>; readonly recheckAt: number | null } {
+  const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
   if (!memory.seeded) {
+    const alerts: Array<PeerAlert> = [];
+    const announceWaits = options?.announceExistingWaitsOnSeed === true;
     for (const thread of threads) {
       if (memory.seededThrough === null || thread.createdAt > memory.seededThrough) {
         memory.seededThrough = thread.createdAt;
       }
       if (isSubagent(thread)) {
         const request = userRequest(thread);
-        if (request !== undefined)
+        if (request !== undefined) {
           setBounded(memory.childRequests, thread.threadId, request.requestId);
+          if (announceWaits) {
+            const topLevel = topLevelOf(thread, byId);
+            if (topLevel !== null) {
+              alerts.push({
+                threadId: topLevel.threadId,
+                threadTitle: topLevel.title,
+                kind: requestKind(request.kind),
+                ...(thread.threadId === topLevel.threadId
+                  ? {}
+                  : { detailThreadId: thread.threadId }),
+              });
+            }
+          }
+        }
         continue;
       }
-      setBounded(
-        memory.remembered,
-        thread.threadId,
-        observePeerThreadAlert(thread)?.identity ?? NOTHING_ANNOUNCED,
-      );
+      const observation = observePeerThreadAlert(thread);
+      setBounded(memory.remembered, thread.threadId, observation?.identity ?? NOTHING_ANNOUNCED);
+      if (
+        announceWaits &&
+        observation !== null &&
+        !observation.silent &&
+        (observation.kind === "approval" || observation.kind === "input")
+      ) {
+        alerts.push({
+          threadId: thread.threadId,
+          threadTitle: thread.title,
+          kind: observation.kind,
+        });
+      }
     }
     memory.seeded = true;
-    return { alerts: [], recheckAt: null };
+    return { alerts, recheckAt: null };
   }
 
-  const byId = new Map(threads.map((thread) => [thread.threadId, thread]));
   const alerts: Array<PeerAlert> = [];
   let recheckAt: number | null = null;
   const recheckBy = (dueAt: number) => {
@@ -240,19 +284,55 @@ export function stepPeerAlerts(
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
+const isThinkingItem = (item: Record<string, unknown>): boolean =>
+  [item.id, item.itemId, item.messageId].some(
+    (value) => typeof value === "string" && value.toLowerCase().includes("thinking"),
+  );
+
+const threadLatestRunId = (payload: Record<string, unknown>): string | null =>
+  isRecord(payload.thread) && typeof payload.thread.latestRunId === "string"
+    ? payload.thread.latestRunId
+    : null;
+
+const threadPendingRequestId = (payload: Record<string, unknown>): string | null =>
+  isRecord(payload.thread) &&
+  isRecord(payload.thread.pendingRequest) &&
+  typeof payload.thread.pendingRequest.requestId === "string"
+    ? payload.thread.pendingRequest.requestId
+    : null;
+
+/**
+ * Arguments for reading the tail of a peer thread so notifications never summarize the oldest
+ * turn at position 0. Client/peer `t3_thread_read` calls page forward unless `beforePosition`
+ * is explicitly set.
+ */
+export function peerThreadReadArguments(threadId: string, kind: WebPushAlertKind) {
+  return {
+    threadId,
+    view: kind === "completed" ? ("messages" as const) : ("activity" as const),
+    beforePosition: Number.MAX_SAFE_INTEGER,
+    limit: 12,
+    runLimit: 1,
+    maxCharsPerItem: 500,
+  };
+}
+
 /**
  * The newest assistant reply in a `t3_thread_read` result, for the push excerpt. Items come
  * oldest first and name their kind in `type`.
  */
 export function peerLastAssistantMessage(payload: unknown): string | null {
   if (!isRecord(payload) || !Array.isArray(payload.items)) return null;
+  const latestRunId = threadLatestRunId(payload);
+  const scopeToLatestRun =
+    latestRunId !== null &&
+    latestRunId.length > 0 &&
+    payload.items.some((entry) => isRecord(entry) && typeof entry.runId === "string");
   for (const item of payload.items.toReversed()) {
-    if (
-      isRecord(item) &&
-      item.type === "assistant_message" &&
-      typeof item.text === "string" &&
-      item.text.trim().length > 0
-    ) {
+    if (!isRecord(item) || item.type !== "assistant_message") continue;
+    if (item.phase === "commentary" || isThinkingItem(item)) continue;
+    if (scopeToLatestRun && item.runId !== latestRunId) continue;
+    if (typeof item.text === "string" && item.text.trim().length > 0) {
       return item.text;
     }
   }
@@ -271,6 +351,8 @@ export function peerThreadAlertDetail(payload: unknown, kind: WebPushAlertKind):
       : Array.isArray(payload.messages)
         ? payload.messages
         : undefined;
+  const runId = threadLatestRunId(payload);
+  const requestId = threadPendingRequestId(payload);
   const lastMessage = peerLastAssistantMessage(payload);
   const lastError =
     typeof payload.lastError === "string"
@@ -283,5 +365,7 @@ export function peerThreadAlertDetail(payload: unknown, kind: WebPushAlertKind):
     items,
     lastMessage,
     lastError,
+    runId,
+    requestId,
   });
 }

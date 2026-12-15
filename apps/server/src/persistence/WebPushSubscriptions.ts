@@ -13,6 +13,7 @@ const SubscriptionRow = Schema.Struct({
   endpoint: Schema.String,
   p256dh: Schema.String,
   auth: Schema.String,
+  clientOs: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type WebPushSubscriptionRow = typeof SubscriptionRow.Type;
 
@@ -45,7 +46,8 @@ const make = Effect.gen(function* () {
     Result: SubscriptionRow,
     execute: (now) =>
       sql`
-        SELECT s.endpoint AS "endpoint", s.p256dh AS "p256dh", s.auth AS "auth"
+        SELECT s.endpoint AS "endpoint", s.p256dh AS "p256dh", s.auth AS "auth",
+          a.client_os AS "clientOs"
         FROM web_push_subscriptions s
         JOIN auth_sessions a ON a.session_id = s.session_id
         WHERE a.revoked_at IS NULL

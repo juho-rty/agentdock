@@ -251,12 +251,18 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
         state.subagentRequest,
         entry.lastThreads,
       );
+      const targetThread =
+        targetThreadId === state.raw.id
+          ? state.raw
+          : (entry.lastThreads.find((candidate) => candidate.id === targetThreadId) ?? state.raw);
       const items = await readPreviewItems(environmentId, targetThreadId);
       if (items !== null) {
         detail = extractThreadNotificationDetail({
           kind: detailKind,
           items,
           lastError: state.raw.lastError ?? null,
+          runId: targetThread.latestRunId,
+          requestId: targetThread.pendingRuntimeRequest?.id ?? null,
         });
       } else if (state.raw.lastError) {
         detail = extractThreadNotificationDetail({

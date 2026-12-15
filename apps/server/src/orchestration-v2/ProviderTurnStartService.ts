@@ -96,6 +96,9 @@ const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["stat
   "rolled_back",
 ]);
 
+const isClaudeSessionSafeguardFlagged = (message: string): boolean =>
+  /\bsafeguards flagged this session\b/i.test(message);
+
 export const isProviderTurnStartError = Schema.is(ProviderTurnStartError);
 const isProviderAdapterProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 const isProviderAdapterOpenSessionError = Schema.is(
@@ -1198,6 +1201,54 @@ export const layer: Layer.Layer<
           const history = yield* projectionStore.getTurnStartHistory(input.threadId);
           const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: history });
           const from = Math.max(1, boundary);
+          const currentNativeId = providerThread.nativeThreadRef?.nativeId ?? null;
+          const attemptById = new Map(
+            projection.attempts.map((candidate) => [candidate.id, candidate]),
+          );
+          const sameNativeSessionRun = (source: OrchestrationV2Run) => {
+            if (source.providerThreadId !== providerThread.id) return false;
+            if (source.ordinal < boundary || source.ordinal >= run.ordinal) return false;
+            if (source.status === "rolled_back") return false;
+            if (currentNativeId === null || source.activeAttemptId === null) return true;
+            const activeAttempt = attemptById.get(source.activeAttemptId);
+            return (
+              activeAttempt?.nativeThreadId === undefined ||
+              activeAttempt.nativeThreadId === currentNativeId
+            );
+          };
+          const flaggedRunIds = new Set<RunId>();
+          const excludedRunIds = new Set<RunId>();
+          if (session.driver === "claudeAgent") {
+            const sessionRunIds = new Set(
+              projection.runs.filter(sameNativeSessionRun).map((source) => source.id),
+            );
+            for (const item of history) {
+              if (
+                item.type === "error" &&
+                item.runId !== null &&
+                sessionRunIds.has(item.runId) &&
+                isClaudeSessionSafeguardFlagged(item.failure.message)
+              ) {
+                flaggedRunIds.add(item.runId);
+              }
+            }
+            const firstFlaggedRun = projection.runs
+              .filter((source) => flaggedRunIds.has(source.id))
+              .toSorted((left, right) => left.ordinal - right.ordinal)[0];
+            if (firstFlaggedRun !== undefined) {
+              excludedRunIds.add(firstFlaggedRun.id);
+              const preceding = projection.runs
+                .filter(
+                  (source) =>
+                    sameNativeSessionRun(source) && source.ordinal < firstFlaggedRun.ordinal,
+                )
+                .toSorted((left, right) => right.ordinal - left.ordinal);
+              for (const candidate of preceding) {
+                if (candidate.status === "completed") break;
+                excludedRunIds.add(candidate.id);
+              }
+            }
+          }
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
             targetRunId: run.id,
@@ -1216,17 +1267,28 @@ export const layer: Layer.Layer<
                     projection.thread,
                   )
                 : []),
-              ...history.filter((item) =>
-                item.runId === null
-                  ? boundary === 0
-                  : projection.runs.some(
-                      (source) =>
-                        source.id === item.runId &&
-                        source.ordinal >= boundary &&
-                        source.ordinal < run.ordinal &&
-                        source.status !== "rolled_back",
-                    ),
-              ),
+              ...history.filter((item) => {
+                if (item.runId === null) return boundary === 0;
+                const inScope = projection.runs.some(
+                  (source) =>
+                    source.id === item.runId &&
+                    source.ordinal >= boundary &&
+                    source.ordinal < run.ordinal &&
+                    source.status !== "rolled_back",
+                );
+                if (!inScope) return false;
+                if (excludedRunIds.has(item.runId)) return false;
+                if (flaggedRunIds.has(item.runId)) {
+                  if (item.type === "error") return false;
+                  if (
+                    item.type === "assistant_message" &&
+                    isClaudeSessionSafeguardFlagged(item.text)
+                  ) {
+                    return false;
+                  }
+                }
+                return true;
+              }),
             ],
             createdAt,
           });
@@ -1457,7 +1519,7 @@ export const layer: Layer.Layer<
             handoff.delivery?.status === "pending",
         );
         const rejectedHistory = yield* Effect.gen(function* () {
-          if (session.driver !== "codex") return false;
+          if (session.driver !== "codex" && session.driver !== "claudeAgent") return false;
           const acceptedAttemptIds = new Set(
             projection.providerTurns.map((turn) => turn.runAttemptId),
           );
@@ -1497,9 +1559,11 @@ export const layer: Layer.Layer<
             (item) =>
               item.type === "error" &&
               item.nodeId === previous.rootNodeId &&
-              (item.failure.code === "invalid_encrypted_content" ||
-                classifyCodexManagedError(item.failure.message)?.code ===
-                  "invalid_encrypted_content"),
+              (session.driver === "codex"
+                ? item.failure.code === "invalid_encrypted_content" ||
+                  classifyCodexManagedError(item.failure.message)?.code ===
+                    "invalid_encrypted_content"
+                : isClaudeSessionSafeguardFlagged(item.failure.message)),
           );
         });
         // A fresh session would orphan background work still running on the native thread.

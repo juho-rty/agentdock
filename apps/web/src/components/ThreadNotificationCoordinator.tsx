@@ -239,6 +239,10 @@ export function startThreadNotifications(
           state.subagentRequest,
           entry.lastThreads,
         );
+        const targetThread =
+          targetThreadId === state.raw.id
+            ? state.raw
+            : (entry.lastThreads.find((candidate) => candidate.id === targetThreadId) ?? state.raw);
         const result = await runAtomCommand(
           registry,
           orchestrationEnvironment.threadPreview,
@@ -250,6 +254,8 @@ export function startThreadNotifications(
           kind: detailKind,
           items: result.value.items,
           lastError: state.raw.lastError ?? null,
+          runId: targetThread.latestRunId,
+          requestId: targetThread.pendingRuntimeRequest?.id ?? null,
         });
         if (!detail) return null;
         return formatThreadNotificationBody({

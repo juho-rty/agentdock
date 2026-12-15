@@ -170,3 +170,18 @@ it.live("asks Apple once per environment whether the key reaches the app", () =>
     assert.strictEqual(apns.seen.length, 5);
   }).pipe(Effect.scoped),
 );
+
+it.live("opens a fresh HTTP/2 session once an existing session exceeds maxIdleMs", () =>
+  Effect.gen(function* () {
+    const apns = yield* mockApns([]);
+    const client = yield* ApnsClient.make({
+      key: signingKey(),
+      originFor: () => apns.origin,
+      maxIdleMs: -1,
+    });
+    assert.deepEqual(yield* client.send(sendInput), { kind: "delivered" });
+    assert.deepEqual(yield* client.send(sendInput), { kind: "delivered" });
+    assert.strictEqual(apns.seen.length, 2);
+    assert.strictEqual(apns.sessions.size, 2);
+  }).pipe(Effect.scoped),
+);

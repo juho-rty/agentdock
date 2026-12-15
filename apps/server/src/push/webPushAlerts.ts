@@ -152,5 +152,12 @@ export function webPushMessage(input: {
   };
 }
 
+export function filterDeliverableWebPushSubscriptions<
+  T extends { readonly clientOs?: string | null | undefined },
+>(rows: ReadonlyArray<T>, apnsDelivering: boolean): ReadonlyArray<T> {
+  if (!apnsDelivering) return rows;
+  return rows.filter((row) => row.clientOs?.toLowerCase() !== "ios");
+}
+
 /** The push body, as the service worker parses it. */
 export const encodeWebPushMessage = (message: WebPushMessage): string => JSON.stringify(message);

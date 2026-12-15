@@ -109,6 +109,128 @@ describe("extractThreadNotificationDetail", () => {
       }),
     ).toBe("All 14 checks passed and artifacts were uploaded.");
   });
+
+  it("extracts details from t3_thread_read timeline items", () => {
+    expect(
+      extractThreadNotificationDetail({
+        kind: "approval",
+        items: [
+          {
+            type: "approval_request",
+            status: "running",
+            text: "command\nApprove running deploy script?",
+          },
+        ],
+      }),
+    ).toBe("command");
+
+    expect(
+      extractThreadNotificationDetail({
+        kind: "input",
+        items: [
+          {
+            type: "user_input_request",
+            status: "running",
+            text: JSON.stringify([{ header: "Environment", question: "Pick target host?" }]),
+          },
+        ],
+      }),
+    ).toBe("Pick target host?");
+
+    expect(
+      extractThreadNotificationDetail({
+        kind: "failed",
+        items: [
+          {
+            type: "error",
+            status: "failed",
+            text: "Provider exited with code 1",
+          },
+        ],
+      }),
+    ).toBe("Provider exited with code 1");
+
+    expect(
+      extractThreadNotificationDetail({
+        kind: "completed",
+        items: [
+          {
+            type: "dynamic_tool",
+            status: "completed",
+            text: JSON.stringify({
+              toolName: "send_to_user",
+              output: { sentMessage: "Sent morning summary." },
+            }),
+          },
+        ],
+      }),
+    ).toBe("Sent morning summary.");
+
+    expect(
+      extractThreadNotificationDetail({
+        kind: "approval",
+        items: [
+          {
+            type: "proposed_plan",
+            status: "running",
+            text: "# Deploy rollout order\n\nUpdate remote hosts first.",
+          },
+        ],
+      }),
+    ).toBe("Deploy rollout order");
+  });
+
+  it("prefers active requests over resolved earlier-run requests and scopes completed turns to runId", () => {
+    expect(
+      extractThreadNotificationDetail({
+        kind: "approval",
+        runId: "run-2",
+        items: [
+          {
+            runId: "run-1",
+            type: "approval_request",
+            status: "completed",
+            prompt: "Old resolved approval from run 1",
+          },
+          {
+            runId: "run-2",
+            type: "command_execution",
+            status: "running",
+            input: "git push origin main",
+          },
+        ],
+      }),
+    ).toBe("git push origin main");
+
+    expect(
+      extractThreadNotificationDetail({
+        kind: "completed",
+        runId: "run-2",
+        items: [
+          {
+            runId: "run-1",
+            type: "assistant_message",
+            status: "completed",
+            text: "Old answer from run 1",
+          },
+          {
+            runId: "run-2",
+            type: "assistant_message",
+            messageId: "msg:thinking:1",
+            status: "completed",
+            text: "Internal thinking fragment",
+          },
+          {
+            runId: "run-2",
+            type: "dynamic_tool",
+            status: "completed",
+            toolName: "send_to_user",
+            output: { sentMessage: "Completed run 2 delivery." },
+          },
+        ],
+      }),
+    ).toBe("Completed run 2 delivery.");
+  });
 });
 
 describe("formatThreadNotificationBody", () => {

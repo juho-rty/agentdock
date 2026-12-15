@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   decideThreadAlert,
+  filterDeliverableWebPushSubscriptions,
   NOTHING_ANNOUNCED,
   observeThreadAlert,
   webPushMessage,
@@ -275,5 +276,21 @@ describe("webPushMessage", () => {
     expect(
       webPushMessage({ kind: "failed", environmentId: "e", threadId: "t", threadTitle: " " }).title,
     ).toBe("AgentDock");
+  });
+});
+
+describe("filterDeliverableWebPushSubscriptions", () => {
+  const rows = [
+    { endpoint: "https://web.push.apple.com/ios", clientOs: "iOS" },
+    { endpoint: "https://fcm.googleapis.com/mac", clientOs: "macOS" },
+    { endpoint: "https://fcm.googleapis.com/legacy", clientOs: null },
+  ] as const;
+
+  it("suppresses iOS Web Push subscriptions when native APNs is actively delivering", () => {
+    expect(filterDeliverableWebPushSubscriptions(rows, true)).toEqual([
+      { endpoint: "https://fcm.googleapis.com/mac", clientOs: "macOS" },
+      { endpoint: "https://fcm.googleapis.com/legacy", clientOs: null },
+    ]);
+    expect(filterDeliverableWebPushSubscriptions(rows, false)).toEqual(rows);
   });
 });
