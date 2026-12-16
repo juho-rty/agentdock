@@ -67,6 +67,15 @@ echo "==> AgentDock $COMMIT, build $BUILD_NUMBER, team $T3CODE_IOS_TEAM_ID (uplo
 echo "==> Expo prebuild (clean)"
 (cd "$MOBILE_DIR" && npx expo prebuild --clean --platform ios)
 
+# Expo reads this file twice. Keep the exact compiler selected by CocoaPods.
+cat >>"$MOBILE_DIR/ios/.xcode.env.local" <<'ENV'
+
+if [[ -n "${HERMES_CLI_PATH:-}" && -z "${AGENTDOCK_HERMESC:-}" ]]; then
+  export AGENTDOCK_HERMESC="$HERMES_CLI_PATH"
+  export HERMES_CLI_PATH="$SRCROOT/../../../scripts/ios-hermesc.sh"
+fi
+ENV
+
 WORKSPACE="$(find "$MOBILE_DIR/ios" -maxdepth 1 -name '*.xcworkspace' | head -n 1)"
 SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
 PLIST="$MOBILE_DIR/ios/$SCHEME/Info.plist"
