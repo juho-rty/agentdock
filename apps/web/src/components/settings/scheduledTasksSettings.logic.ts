@@ -26,6 +26,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { msg } from "gt-react";
 
+import { isEduAccount } from "@t3tools/shared/model";
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
@@ -432,6 +433,7 @@ export function scheduledTaskDefaultModel(
       entry.enabled &&
       entry.installed &&
       entry.isAvailable &&
+      !isEduAccount(entry.instanceId, entry.displayName) &&
       entry.snapshot.auth.status !== "unauthenticated",
   );
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings

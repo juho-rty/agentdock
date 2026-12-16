@@ -582,6 +582,24 @@ describe("mobile model options", () => {
     expect(resolve(null, null, sticky)).toBe(sticky);
     expect(resolve(null, null, null)).toBe(providerDefault.selection);
 
+    const edu = { ...providerDefault, providerLabel: "GPT_Edu" };
+    const pro = {
+      ...providerDefault,
+      providerLabel: "Pro",
+      selection: { ...draft, instanceId: ProviderInstanceId.make("pro") },
+    };
+    const options = {
+      draftSelection: null,
+      projectDefaultSelection: null,
+      stickySelection: edu.selection,
+      modelOptions: [edu, pro],
+    };
+    expect(resolveNewTaskModelSelection(options)).toBe(pro.selection);
+    expect(resolveNewTaskModelSelection({ ...options, draftSelection: edu.selection })).toBe(
+      edu.selection,
+    );
+    expect(resolveNewTaskModelSelection({ ...options, modelOptions: [edu] })).toBeNull();
+
     const unavailable = { ...providerDefault, isUnavailable: true };
     expect(
       resolveNewTaskModelSelection({

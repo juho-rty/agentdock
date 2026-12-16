@@ -29,10 +29,86 @@ describe("notificationPlainExcerpt", () => {
         "Check password reset flow with token=supersecret123 and Bearer abcdefghij12345",
       ),
     ).toBe("Check password reset flow with token [redacted] and Bearer [redacted]");
+    expect(notificationPlainExcerpt("**token**=abc12345 and ghp_abcdefghij")).toBe(
+      "token [redacted] and [redacted]",
+    );
   });
 });
 
 describe("extractThreadNotificationDetail", () => {
+  it("summarizes the current Assistant reply without progress, raw prompts or briefing markup", () => {
+    const completed = { kind: "completed", isAssistant: true, runId: "now" } as const;
+    for (const greeting of [
+      "안녕하세요, 민수님. 무엇을 도와드릴까요?",
+      "안녕하세요!",
+      "Hello, Sam! How can I help you today?",
+    ]) {
+      expect(extractThreadNotificationDetail({ ...completed, lastMessage: greeting })).toBeNull();
+    }
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        lastMessage: "안녕하세요, 민수님. 오늘 **오후 4시**까지 견적서 회신이 필요합니다.",
+      }),
+    ).toBe("오늘 오후 4시까지 견적서 회신이 필요합니다.");
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        lastMessage: "안녕하세요! 무엇을 준비할까요?",
+      }),
+    ).toBe("무엇을 준비할까요?");
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        lastMessage: "승인이 필요합니다.\n\n<oai-mem-citation>internal</oai-mem-citation>",
+      }),
+    ).toBe("승인이 필요합니다.");
+    const summary = "오후 3시까지 회의 장소를 확정해 주세요.";
+    const text = [
+      "오늘 일정을 확인했습니다.",
+      "```agentdock-briefing",
+      JSON.stringify({ summary, suggestions: [{ title: "회의", prompt: "private prompt" }] }),
+      "```",
+    ].join("\n");
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        lastMessage: "Checking your calendar…",
+        items: [
+          { type: "assistant_message", runId: "now", phase: "final_answer", text },
+          {
+            type: "assistant_message",
+            runId: "now",
+            phase: "commentary",
+            text: "Checking your calendar…",
+          },
+        ],
+      }),
+    ).toBe(summary);
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        lastMessage:
+          "## 오늘 일정\n\n- **오후 2시** 회의가 취소됐습니다.\n- [출장 신청서](https://example.org) 제출은 내일까지입니다.\n- 이후 일정은 변동 없습니다.",
+      }),
+    ).toBe("오후 2시 회의가 취소됐습니다. 출장 신청서 제출은 내일까지입니다.");
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        items: [
+          { type: "assistant_message", runId: "old", text: "Yesterday's news" },
+          { type: "dynamic_tool", runId: "now", input: { prompt: "private instructions" } },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      extractThreadNotificationDetail({
+        ...completed,
+        lastMessage: '정리 완료.\n```agentdock-briefing\n{"prompt":"private',
+      }),
+    ).toBe("정리 완료.");
+  });
+
   it("prefers pending approval prompts, plans, and secret reasons without values", () => {
     expect(
       extractThreadNotificationDetail({

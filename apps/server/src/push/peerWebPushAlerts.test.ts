@@ -290,6 +290,22 @@ describe("stepPeerAlerts", () => {
     assert.strictEqual(
       peerThreadAlertDetail(
         {
+          thread: { isAssistant: true, latestRunId: "run-1" },
+          items: [
+            {
+              type: "assistant_message",
+              runId: "run-1",
+              text: "## Summary\n\nFlight moved to 3 PM. Bring ID. More details below.",
+            },
+          ],
+        },
+        "completed",
+      ),
+      "Flight moved to 3 PM. Bring ID.",
+    );
+    assert.strictEqual(
+      peerThreadAlertDetail(
+        {
           items: [{ type: "approval_request", prompt: "Run database migration script?" }],
         },
         "approval",

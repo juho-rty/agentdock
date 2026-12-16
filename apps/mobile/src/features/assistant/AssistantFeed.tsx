@@ -29,6 +29,7 @@ import {
   type ComponentPropsWithRef,
   type RefObject,
   memo,
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -71,6 +72,7 @@ import { resolveUserMessageIntentBadge } from "../threads/userMessageIntentBadge
 import { AssistantBriefingCard } from "./AssistantBriefingCard";
 import { buildAssistantFeedRows } from "./assistantFeedRows";
 import { AssistantTaskCard } from "./AssistantTaskCard";
+import { AssistantPaneVisible } from "./AssistantPane";
 import { AssistantDuetTaskRow } from "./AssistantTasksView";
 import { markdownImageFileName, type AssistantTaskTarget } from "./assistantTasks";
 
@@ -85,12 +87,17 @@ const ROUTINE_ICONS = {
 
 // Register the feed scroll view with UIKit so header material & native scroll tracking work cleanly.
 function AssistantFeedScrollView(props: ComponentPropsWithRef<typeof Animated.ScrollView>) {
+  const visible = use(AssistantPaneVisible);
   return (
     <NativeScrollViewMarker
       style={{ flex: 1 }}
       scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS}
     >
-      <Animated.ScrollView {...props} />
+      <Animated.ScrollView
+        {...props}
+        scrollEnabled={visible && props.scrollEnabled !== false}
+        scrollsToTop={false}
+      />
     </NativeScrollViewMarker>
   );
 }
@@ -490,8 +497,6 @@ export const AssistantFeed = memo(function AssistantFeed(props: {
         keyboardShouldPersistTaps="always"
         keyboardDismissMode="none"
         scrollsChildToFocus={false}
-        // UIKit treats taps on the custom Tasks bar item as a scroll-to-top gesture.
-        scrollsToTop={false}
         scrollToOverflowEnabled
         onScroll={handleScroll}
         scrollEventThrottle={32}

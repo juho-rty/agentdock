@@ -7,7 +7,11 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as Schema from "effect/Schema";
-import { notificationPlainExcerpt } from "@t3tools/shared/threadNotificationText";
+import type { ApnsRegistrationInput } from "@t3tools/contracts";
+import {
+  formatAssistantNotificationBody,
+  notificationPlainExcerpt,
+} from "@t3tools/shared/threadNotificationText";
 
 import type { WebPushAlertKind } from "./webPushAlerts.ts";
 
@@ -50,7 +54,7 @@ export function makeProviderToken(input: {
 }
 
 /** The phone's own words for each kind, sent at registration; English until it sends them. */
-export type ApnsAlertLabels = Readonly<Record<WebPushAlertKind, string>>;
+export type ApnsAlertLabels = ApnsRegistrationInput["labels"];
 
 export const DEFAULT_APNS_LABELS: ApnsAlertLabels = {
   approval: "Approval needed",
@@ -65,6 +69,9 @@ const ApnsAlertLabelsJson = Schema.fromJsonString(
     input: Schema.String,
     completed: Schema.String,
     failed: Schema.String,
+    assistant: Schema.optional(Schema.String),
+    assistantCompleted: Schema.optional(Schema.String),
+    assistantFailed: Schema.optional(Schema.String),
   }),
 );
 const decodeLabels = Schema.decodeUnknownOption(ApnsAlertLabelsJson);
@@ -96,6 +103,7 @@ const shorten = (text: string, max: number): string =>
  */
 export function apnsAlert(input: {
   readonly kind: WebPushAlertKind;
+  readonly isAssistant?: boolean;
   readonly environmentId: string;
   readonly threadId: string;
   readonly threadTitle: string;
@@ -103,6 +111,20 @@ export function apnsAlert(input: {
   readonly labels: ApnsAlertLabels;
 }): ApnsAlert {
   const label = input.labels[input.kind].trim();
+  if (input.isAssistant) {
+    const status =
+      input.kind === "completed"
+        ? input.labels.assistantCompleted?.trim() || "New reply"
+        : input.kind === "failed"
+          ? input.labels.assistantFailed?.trim() || "Failed"
+          : label || DEFAULT_APNS_LABELS[input.kind];
+    return {
+      title: input.labels.assistant?.trim() || "Assistant",
+      body: formatAssistantNotificationBody(input.kind, status, input.detail),
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+    };
+  }
   const threadTitle = input.threadTitle.trim().replace(/\s+/g, " ");
   const cleanDetail = notificationPlainExcerpt(input.detail ?? "", BODY_MAX_LENGTH);
   const hasDistinctDetail =

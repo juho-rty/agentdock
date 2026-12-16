@@ -1203,7 +1203,7 @@ export function AssistantPage() {
       <AgentDockMark className="size-10 text-muted-foreground/60" />
       <h2 className="text-base font-semibold text-foreground">
         {assistant.hasConnectedHosts ? (
-          <T>Assistant requires Claude and an updated AgentDock server</T>
+          <T>Connect a computer with AgentDock and GPT-6.3 Astra to use Assistant.</T>
         ) : (
           <T>Connect a computer to use Assistant</T>
         )}

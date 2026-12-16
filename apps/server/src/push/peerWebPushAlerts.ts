@@ -284,6 +284,9 @@ export function stepPeerAlerts(
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
+export const peerThreadIsAssistant = (payload: unknown): boolean =>
+  isRecord(payload) && isRecord(payload.thread) && payload.thread.isAssistant === true;
+
 const isThinkingItem = (item: Record<string, unknown>): boolean =>
   [item.id, item.itemId, item.messageId].some(
     (value) => typeof value === "string" && value.toLowerCase().includes("thinking"),
@@ -362,6 +365,7 @@ export function peerThreadAlertDetail(payload: unknown, kind: WebPushAlertKind):
         : undefined;
   return extractThreadNotificationDetail({
     kind,
+    isAssistant: peerThreadIsAssistant(payload),
     items,
     lastMessage,
     lastError,

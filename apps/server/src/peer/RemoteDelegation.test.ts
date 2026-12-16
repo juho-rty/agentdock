@@ -215,8 +215,8 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread) => {
-  return servePeer(box, boxToolkitLayer(thread));
+const serveBox = (thread: BoxThread, providers?: readonly ServerProvider[]) => {
+  return servePeer(box, boxToolkitLayer(thread, providers));
 };
 
 const boxRunId = RunId.make("run:box");
@@ -224,7 +224,7 @@ const boxLaterRunId = RunId.make("run:box-later");
 const boxQueuedRunId = RunId.make("run:box-queued");
 const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-const boxToolkitLayer = (thread: BoxThread) => {
+const boxToolkitLayer = (thread: BoxThread, providers: readonly ServerProvider[] = [boxClaude]) => {
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
@@ -557,7 +557,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
     Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
     Layer.provide(
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/p",
+        isAssistantProject: () => Effect.succeed(false),
+      }),
     ),
     Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
     Layer.provide(Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({})),
@@ -568,12 +571,12 @@ const boxToolkitLayer = (thread: BoxThread) => {
     ),
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({
-        getProviders: Effect.succeed([boxClaude]),
+        getProviders: Effect.succeed(providers),
       }),
     ),
     Layer.provide(
       Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-        list: () => Effect.succeed([boxClaude.instanceId]),
+        list: () => Effect.succeed(providers.map((p) => p.instanceId)),
       }),
     ),
     Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
@@ -1253,6 +1256,49 @@ it.effect("a task named only by environment inherits the parent's model, within 
         clientRequestId: "broader",
       });
       expect(broader.isError).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("resolves inherited Codex against the destination account instead of its local id", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const edu = {
+        ...boxClaude,
+        driver,
+        instanceId,
+        displayName: "GPT_Edu",
+        models: [{ slug: "gpt-5.4", name: "GPT", isCustom: false, capabilities: null }],
+      };
+      const pro = {
+        ...edu,
+        instanceId: ProviderInstanceId.make("codex-pro"),
+        displayName: "GPT_Pro_Lite",
+        models: [{ slug: "gpt-6.3-astra", name: "Astra", isCustom: false, capabilities: null }],
+      };
+      const b = yield* serveBox(thread, [edu, pro]);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      const parentModel = {
+        ...modelSelection,
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      yield* seedParent(a, parentModel);
+      const result = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId },
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        ...parentModel,
+        instanceId: pro.instanceId,
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

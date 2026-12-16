@@ -182,8 +182,11 @@ export function QuickAskView() {
     resolveProjectSettings(serverSettings, projectId, selectedProject).settings
       .defaultModelSelection ?? null;
   const modelSelection =
-    resolveDefaultProviderModelSelection(providers, modelOverride ?? projectDefault) ??
-    resolveProjectDefaultProviderModelSelection(providers, serverSettings, projectId);
+    resolveDefaultProviderModelSelection(
+      providers,
+      modelOverride ?? projectDefault,
+      modelOverride !== null,
+    ) ?? resolveProjectDefaultProviderModelSelection(providers, serverSettings, projectId);
   const selectedEntry =
     modelSelection === null
       ? undefined

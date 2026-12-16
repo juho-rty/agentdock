@@ -225,6 +225,24 @@ describe("decideThreadAlert", () => {
 });
 
 describe("webPushMessage", () => {
+  it("uses the Assistant identity while preserving the notification target", () => {
+    expect(
+      webPushMessage({
+        isAssistant: true,
+        kind: "completed",
+        environmentId: "e",
+        threadId: "t",
+        threadTitle: "Untitled thread",
+        lastMessage: "Meeting moved to **noon**.",
+      }),
+    ).toMatchObject({
+      title: "Assistant",
+      body: "Meeting moved to noon.",
+      url: "/e/t",
+      tag: "thread:t",
+    });
+  });
+
   it("titles the thread and says why, with a link that opens it", () => {
     expect(
       webPushMessage({

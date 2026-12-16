@@ -41,7 +41,7 @@ export function resolveDefaultModelSettingsPresentation(
   }
 
   const savedEntry = input.entries.find((entry) => entry.instanceId === saved.instanceId);
-  const resolved = resolveDefaultProviderModelSelection(input.providers, saved);
+  const resolved = resolveDefaultProviderModelSelection(input.providers, saved, true);
   // Settings can turn a provider off before the server snapshot catches up, so check both.
   if (
     !savedEntry?.enabled ||

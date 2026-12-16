@@ -104,6 +104,7 @@ describe("new thread model fallback", () => {
     { auth: { status: "unauthenticated" as const } },
     { availability: "unavailable" as const },
     { usageLimits: limited.usageLimits },
+    { displayName: "ChatGPT Edu" },
   ])("rejects an unusable fallback: %j", (overrides) => {
     expect(
       resolveNewThreadModelSelection({

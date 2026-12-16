@@ -1085,12 +1085,15 @@ export const ApnsRegistrationInput = Schema.Struct({
   topic: Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^[A-Za-z0-9.-]+$/)),
   /** Which Apple servers the token belongs to: TestFlight and App Store builds use production. */
   environment: Schema.Literals(["production", "sandbox"]),
-  /** The alert titles in the phone's language; the thread's name is the body. */
+  /** Localized titles and status labels. Older clients omit the Assistant labels. */
   labels: Schema.Struct({
     approval: ApnsAlertLabel,
     input: ApnsAlertLabel,
     completed: ApnsAlertLabel,
     failed: ApnsAlertLabel,
+    assistant: Schema.optional(ApnsAlertLabel),
+    assistantCompleted: Schema.optional(ApnsAlertLabel),
+    assistantFailed: Schema.optional(ApnsAlertLabel),
   }),
 });
 export type ApnsRegistrationInput = typeof ApnsRegistrationInput.Type;

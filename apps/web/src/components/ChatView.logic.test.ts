@@ -669,6 +669,21 @@ describe("resolveComposerProviderSelection", () => {
     ).toBe(importedEntry.instanceId);
   });
 
+  it("ignores a carried Edu account on new drafts while honoring manual picks", () => {
+    const edu = entry("codex", "codex", { displayName: "GPT_Edu" });
+    const pro = entry("codex", "personal");
+    const input = {
+      entries: [edu, pro],
+      candidateInstanceIds: [edu.instanceId],
+      lockedProvider: null,
+      lockedInstanceId: null,
+    };
+    expect(
+      resolveComposerProviderSelection({ ...input, implicit: true }).selectedProviderEntry,
+    ).toBe(pro);
+    expect(resolveComposerProviderSelection(input).selectedProviderEntry).toBe(edu);
+  });
+
   it("keeps the session driver authoritative over instance and draft selections", () => {
     const selected = entry("claudeAgent", "claude_work");
     const sessionEntry = entry("ollama", "local_models");

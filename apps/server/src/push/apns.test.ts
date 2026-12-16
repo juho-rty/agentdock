@@ -91,6 +91,33 @@ describe("apnsAlert", () => {
     expect(apnsAlert({ ...base, threadTitle: "x".repeat(500) }).body).toHaveLength(160);
   });
 
+  it("shows Assistant and its summary without naming the backing thread", () => {
+    const labels = parseApnsLabels(
+      JSON.stringify({
+        ...DEFAULT_APNS_LABELS,
+        assistant: "어시스턴트",
+        assistantCompleted: "새 답변",
+        assistantFailed: "실패",
+        approval: "승인 필요",
+      }),
+    );
+    const input = { ...base, isAssistant: true, labels };
+    expect(
+      apnsAlert({ ...input, kind: "completed", detail: "회의는 **오후 3시**입니다." }),
+    ).toEqual({
+      title: "어시스턴트",
+      body: "회의는 오후 3시입니다.",
+      environmentId: "env-1",
+      threadId: "thread-1",
+    });
+    expect(apnsAlert({ ...input, kind: "completed" }).body).toBe("새 답변");
+    expect(apnsAlert({ ...input, detail: "회의 초대 전송" }).body).toBe(
+      "승인 필요 · 회의 초대 전송",
+    );
+    expect(apnsAlert({ ...input, kind: "failed" }).body).toBe("실패");
+    expect(apnsAlert({ ...base, isAssistant: true }).title).toBe("Assistant");
+  });
+
   it("reads stored labels, ignoring broken ones", () => {
     const labels = { approval: "a", input: "b", completed: "c", failed: "d" };
     expect(parseApnsLabels(JSON.stringify(labels))).toEqual(labels);

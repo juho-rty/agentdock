@@ -22,7 +22,7 @@ import {
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
 import { useGT } from "gt-react-native";
-import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, use, useMemo, useState } from "react";
 import { Alert, Pressable, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -37,6 +37,7 @@ import { HIDDEN_HEADER_SCROLL_EDGE_EFFECTS } from "../../native/scrollEdgeEffect
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { AssistantApprovalCard, type AssistantApprovalRespond } from "./AssistantApprovalCard";
 import { AssistantGmailMark } from "./AssistantArt";
+import { AssistantPaneVisible } from "./AssistantPane";
 import { AssistantTaskCard, type AssistantSubagent } from "./AssistantTaskCard";
 import { confirmDeleteAssistantTask } from "./AssistantTaskDetailView";
 
@@ -48,7 +49,16 @@ export interface AssistantTaskEntry {
 }
 
 function TaskScrollView(props: ComponentProps<typeof NativeScrollView>) {
-  return <NativeScrollView {...props} scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS} />;
+  const visible = use(AssistantPaneVisible);
+  return (
+    <NativeScrollView
+      {...props}
+      scrollEnabled={visible && props.scrollEnabled !== false}
+      scrollsToTop={false}
+      contentInsetAdjustmentBehavior="never"
+      scrollEdgeEffects={HIDDEN_HEADER_SCROLL_EDGE_EFFECTS}
+    />
+  );
 }
 
 type TaskRow =

@@ -21,6 +21,7 @@ import {
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
+  isEduAccount,
 } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
@@ -287,6 +288,7 @@ export function resolveDefaultableModelSelection(
     return usable;
   }
   const provider = config.providers.find((candidate) => candidate.instanceId === usable.instanceId);
+  if (isEduAccount(usable.instanceId, provider?.displayName)) return null;
   const model = provider?.models.find((candidate) => candidate.slug === usable.model);
   return provider?.driver !== "antigravity" && model?.isLegacy === true ? null : usable;
 }
@@ -297,14 +299,19 @@ export function resolveNewTaskModelSelection(input: {
   readonly stickySelection: ModelSelection | null;
   readonly modelOptions: ReadonlyArray<ModelOption>;
 }): ModelSelection | null {
-  return (
-    input.draftSelection ??
-    input.projectDefaultSelection ??
-    input.stickySelection ??
-    input.modelOptions.find((option) => option.isDefault && !option.isUnavailable)?.selection ??
-    input.modelOptions.find((option) => !option.isUnavailable)?.selection ??
-    null
+  if (input.draftSelection) return input.draftSelection;
+  for (const selection of [input.projectDefaultSelection, input.stickySelection]) {
+    if (!selection) continue;
+    const option = input.modelOptions.find(
+      (row) => row.selection.instanceId === selection.instanceId,
+    );
+    if (!isEduAccount(selection.instanceId, option?.providerLabel)) return selection;
+  }
+  const defaults = input.modelOptions.filter(
+    (option) =>
+      !option.isUnavailable && !isEduAccount(option.selection.instanceId, option.providerLabel),
   );
+  return defaults.find((option) => option.isDefault)?.selection ?? defaults[0]?.selection ?? null;
 }
 
 // Rows built after a pick on another instance carry no options for the thread's own model.

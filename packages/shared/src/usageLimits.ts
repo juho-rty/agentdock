@@ -20,6 +20,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
+import { isEduAccount } from "./model.ts";
 
 const MINUTE = 60_000;
 
@@ -96,6 +97,7 @@ export function resolveNewThreadModelSelection(input: {
     !provider ||
     !window ||
     !fallback?.enabled ||
+    isEduAccount(fallback.instanceId, fallback.displayName) ||
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||

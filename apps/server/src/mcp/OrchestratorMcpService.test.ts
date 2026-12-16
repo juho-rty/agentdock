@@ -2787,6 +2787,7 @@ describe("OrchestratorMcpService provider resolution", () => {
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
+      const eduInstanceId = ProviderInstanceId.make("codex-edu");
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const task = {
         id: taskId,
@@ -2857,12 +2858,17 @@ describe("OrchestratorMcpService provider resolution", () => {
             model: "gpt-5.4",
           }),
           providerSnapshot({
+            instanceId: eduInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+          providerSnapshot({
             instanceId: altInstanceId,
             driver: ProviderDriverKind.make("codex"),
             model: "gpt-5.4",
           }),
         ]),
-        adapterRegistryLayer([codexInstanceId, altInstanceId]),
+        adapterRegistryLayer([codexInstanceId, eduInstanceId, altInstanceId]),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),

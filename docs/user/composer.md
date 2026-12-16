@@ -93,16 +93,15 @@ Steer when the running agent supports it.
 ## Use the mobile assistant
 
 Open **Assistant** from the thread list or choose **Ask Assistant** in a thread to
-include that conversation. In **Auto**, Claude answers in Chat or proposes an
-Agent task for you to review. You can also choose **Chat** or **Agent** yourself.
-Select the computer and project before starting work. The assistant uses that
-computer’s Claude account in supervised mode. If Claude is unavailable, check
-its sign-in or pick another computer.
+include that conversation. Assistant uses GPT-6.3 Astra through Codex on the
+connected computer. Computers that only offer Claude for Assistant can still use
+Claude. Accounts labeled Edu are available for tasks when you pick them explicitly.
+Open **Tasks** to review saved tasks, active work, and routines.
 
 Use **Search conversations** to find a discussion on a connected computer,
 including archived threads. Choose up to five conversations. Check the excerpts
 before sending, especially across computers. They become part of the destination
-thread and go to Claude. Tap a source title in the assistant to return to the
+thread and go to the selected model. Tap a source title in the assistant to return to the
 original thread. Removing a thread from **Assistant history** leaves it intact.
 
 ## Queue messages offline on mobile

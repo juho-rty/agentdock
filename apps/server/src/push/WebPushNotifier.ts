@@ -67,6 +67,7 @@ import {
   makePeerAlertMemory,
   peerHasActiveWork,
   peerThreadAlertDetail,
+  peerThreadIsAssistant,
   peerThreadReadArguments,
   stepPeerAlerts,
   type PeerAlertMemory,
@@ -109,6 +110,7 @@ interface Announcement {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly threadTitle: string;
+  readonly isAssistant?: boolean;
 }
 
 /** A topic may hold 32 URL-safe characters; thread ids can be longer or carry others. */
@@ -311,7 +313,10 @@ export const layer = Layer.effectDiscard(
      * Starts every delivery and returns at once, so a slow push service holds nothing up. Each
      * channel logs its own failure, so one failing never cancels the other.
      */
-    const deliverAll = (announcement: Announcement, readDetail: Effect.Effect<string | null>) => {
+    const deliverAll = (
+      announcement: Announcement,
+      readContent: Effect.Effect<{ readonly detail: string | null; readonly isAssistant: boolean }>,
+    ) => {
       const logFailure = (channel: string) =>
         Effect.catchCause((cause: Cause.Cause<unknown>) =>
           Cause.hasInterruptsOnly(cause)
@@ -322,20 +327,20 @@ export const layer = Layer.effectDiscard(
                 cause: Cause.pretty(cause),
               }),
         );
-      return readDetail.pipe(
-        Effect.orElseSucceed(() => null),
-        Effect.flatMap((detail) =>
-          Effect.all(
+      return readContent.pipe(
+        Effect.flatMap(({ detail, isAssistant }) => {
+          if (isAssistant && announcement.kind === "completed" && !detail) return Effect.void;
+          return Effect.all(
             [
               deliver(
                 announcement.threadId,
-                webPushMessage({ ...announcement, lastMessage: detail }),
+                webPushMessage({ ...announcement, isAssistant, lastMessage: detail }),
               ).pipe(logFailure("web push")),
-              deliverApns(announcement, detail).pipe(logFailure("APNs")),
+              deliverApns({ ...announcement, isAssistant }, detail).pipe(logFailure("APNs")),
             ],
             { concurrency: "unbounded", discard: true },
-          ),
-        ),
+          );
+        }),
         Effect.forkIn(scope),
         Effect.asVoid,
       );
@@ -351,6 +356,7 @@ export const layer = Layer.effectDiscard(
               AND run_id = ${latestRunId}
               AND role = 'assistant'
               AND message_id NOT LIKE '%thinking%'
+              AND COALESCE(json_extract(payload_json, '$.phase'), '') != 'commentary'
             ORDER BY updated_at DESC, created_at DESC
             LIMIT 1
           `
@@ -360,6 +366,7 @@ export const layer = Layer.effectDiscard(
             WHERE thread_id = ${threadId}
               AND role = 'assistant'
               AND message_id NOT LIKE '%thinking%'
+              AND COALESCE(json_extract(payload_json, '$.phase'), '') != 'commentary'
             ORDER BY updated_at DESC, created_at DESC
             LIMIT 1
           `
@@ -420,6 +427,7 @@ export const layer = Layer.effectDiscard(
       kind: WebPushAlertKind,
       latestRunId: string | null,
       requestId?: string,
+      isAssistant = false,
     ) {
       const [lastMessage, items, lastError] = yield* Effect.all(
         [
@@ -431,6 +439,7 @@ export const layer = Layer.effectDiscard(
       );
       return extractThreadNotificationDetail({
         kind,
+        isAssistant,
         items,
         lastMessage,
         lastError,
@@ -439,32 +448,41 @@ export const layer = Layer.effectDiscard(
       });
     });
 
-    const announce = (
-      environmentId: EnvironmentId,
-      thread: AgentAwarenessThread,
-      kind: WebPushAlertKind,
-      readDetail: Effect.Effect<string | null> = readThreadAlertDetail(
-        thread.id,
-        kind,
-        thread.latestRunId ?? null,
-        thread.pendingRuntimeRequest?.id,
-      ),
-    ) =>
-      deliverAll(
-        { kind, environmentId, threadId: thread.id, threadTitle: thread.title },
-        readDetail,
-      );
-
-    const isAssistantBackgroundThread = (thread: AgentAwarenessThread): Effect.Effect<boolean> => {
-      if (thread.createdBy === "user") return Effect.succeed(false);
-      return Option.match(managedFoldersOption, {
+    const isAssistantThread = (thread: AgentAwarenessThread) =>
+      Option.match(managedFoldersOption, {
         onNone: () => Effect.succeed(false),
         onSome: (folders) =>
           folders
             .isAssistantProject(thread.projectId)
             .pipe(Effect.catchDefect(() => Effect.succeed(false))),
       });
-    };
+
+    const announce = (
+      environmentId: EnvironmentId,
+      thread: AgentAwarenessThread,
+      kind: WebPushAlertKind,
+      readDetail?: Effect.Effect<string | null>,
+    ) =>
+      deliverAll(
+        { kind, environmentId, threadId: thread.id, threadTitle: thread.title },
+        Effect.gen(function* () {
+          const isAssistant = yield* isAssistantThread(thread);
+          const detail = yield* (
+            readDetail ??
+              readThreadAlertDetail(
+                thread.id,
+                kind,
+                thread.latestRunId ?? null,
+                thread.pendingRuntimeRequest?.id,
+                isAssistant,
+              )
+          );
+          return { detail, isAssistant };
+        }),
+      );
+
+    const isAssistantBackgroundThread = (thread: AgentAwarenessThread) =>
+      thread.createdBy === "user" ? Effect.succeed(false) : isAssistantThread(thread);
 
     const observe = (
       environmentId: EnvironmentId,
@@ -730,8 +748,11 @@ export const layer = Layer.effectDiscard(
           success: Schema.Unknown,
         }),
       ).pipe(
-        Effect.map((payload) => peerThreadAlertDetail(payload, kind)),
-        Effect.orElseSucceed(() => null),
+        Effect.map((payload) => ({
+          isAssistant: peerThreadIsAssistant(payload),
+          detail: peerThreadAlertDetail(payload, kind),
+        })),
+        Effect.orElseSucceed(() => ({ isAssistant: false, detail: null })),
       );
 
     /** One peer's listing; returns when the next look is due and whether work is active. */

@@ -83,4 +83,7 @@ it("keeps the person's pick, else starts where a new task there would", () => {
   // A pick or default that is no longer offered gives way to the next.
   const gone = { ...codex, model: "retired" };
   expect(pick({ picked: gone, projectDefault: sonnet })).toEqual(sonnet);
+  const eduOptions = options.map((option) => ({ ...option, providerLabel: "GPT_Edu" }));
+  expect(pick({ options: eduOptions })).toBeNull();
+  expect(pick({ options: eduOptions, picked: codex })).toEqual(codex);
 });

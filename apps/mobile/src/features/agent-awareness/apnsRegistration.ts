@@ -90,6 +90,9 @@ export function installApnsRegistration(registry: AtomRegistry.AtomRegistry): ()
       input: m(msg("Input needed")),
       completed: m(msg("Thread completed")),
       failed: m(msg("Thread failed")),
+      assistant: m(msg("Assistant", { $context: "Assistant notification title" })),
+      assistantCompleted: m(msg("New reply")),
+      assistantFailed: m(msg("Failed")),
     };
     // The computer checks the session's scopes itself; ones still loading here would skip it.
     const { answers: next, failed } = await syncApnsRegistrations({

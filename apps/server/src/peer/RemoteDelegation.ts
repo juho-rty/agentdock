@@ -19,6 +19,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isEduAccount } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -223,17 +224,26 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** The instance there of the driver the caller named, preferring the one this thread runs on, as a task here does. */
+  // A built-in instance id can name a different account on each computer.
   const resolveRemoteInstance = Effect.fn("RemoteDelegation.resolveRemoteInstance")(function* (
     scope: ThreadScope,
     environmentId: EnvironmentId,
     requested: {
-      readonly driverKind: ProviderDriverKind;
+      readonly driverKind: ProviderDriverKind | undefined;
       readonly providerInstanceId: ProviderInstanceId | undefined;
       readonly inheritedInstanceId: ProviderInstanceId;
+      readonly model: string | undefined;
     },
   ) {
-    const { providers } = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
+    if (requested.providerInstanceId !== undefined && requested.driverKind === undefined) {
+      return requested.providerInstanceId;
+    }
+    const { providers } = yield* forwarding.call(
+      scope,
+      RemoteCapabilitiesTool,
+      environmentId,
+      requested.model ? { search: requested.model } : {},
+    );
     if (requested.providerInstanceId !== undefined) {
       const named = providers.find(
         (provider) => provider.providerInstanceId === requested.providerInstanceId,
@@ -246,17 +256,30 @@ const make = Effect.gen(function* () {
       }
       return requested.providerInstanceId;
     }
+    const inherited = providers.find((p) => p.providerInstanceId === requested.inheritedInstanceId);
+    if (
+      requested.driverKind === undefined &&
+      !isEduAccount(requested.inheritedInstanceId, inherited?.displayName)
+    ) {
+      return requested.inheritedInstanceId;
+    }
+    const driver = requested.driverKind ?? inherited?.driverKind;
     const candidates = providers.filter(
-      (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
+      (provider) =>
+        provider.driverKind === driver &&
+        provider.canRunChildTask &&
+        !isEduAccount(provider.providerInstanceId, provider.displayName),
     );
     const chosen =
       candidates.find(
         (provider) => provider.providerInstanceId === requested.inheritedInstanceId,
-      ) ?? candidates[0];
+      ) ??
+      candidates.find((p) => p.models.some((m) => m.id === requested.model)) ??
+      candidates[0];
     if (chosen === undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "provider_unavailable",
-        message: `No instance of driver ${requested.driverKind} there can run a child task. orchestrator_capabilities with this environmentId lists its providers.`,
+        message: `No automatic account is available there for ${driver ?? requested.inheritedInstanceId}. Choose an account explicitly with target.providerInstanceId.`,
       });
     }
     return chosen.providerInstanceId;
@@ -300,16 +323,15 @@ const make = Effect.gen(function* () {
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
-      const instanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
-      const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+      const inherit = target.driverKind === undefined && target.providerInstanceId === undefined;
+      const instanceId = yield* resolveRemoteInstance(scope, target.environmentId, {
+        driverKind: target.driverKind,
+        providerInstanceId: target.providerInstanceId,
+        inheritedInstanceId: inherited.instanceId,
+        model: target.model ?? (inherit ? inherited.model : undefined),
+      });
+      const inheritModel = inherit || instanceId === inherited.instanceId;
+      const model = target.model ?? (inheritModel ? inherited.model : undefined);
       if (model === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
@@ -318,9 +340,7 @@ const make = Effect.gen(function* () {
       }
       const options =
         target.options ??
-        (instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
-          : undefined);
+        (inheritModel && model === inherited.model ? inherited.options : undefined);
       // Modes asked for are checked against this thread. Omitted ones are left
       // to the other side, which inherits this thread's modes capped by the
       // link's access, so a narrower link still takes the task.

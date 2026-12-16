@@ -15,6 +15,7 @@ import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3too
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   extractThreadNotificationDetail,
+  formatAssistantNotificationBody,
   formatThreadNotificationBody,
   type ThreadNotificationDetailKind,
 } from "@t3tools/shared/threadNotificationText";
@@ -191,7 +192,7 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
-  const present = (
+  const present = async (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
     state: NotificationState,
@@ -205,33 +206,38 @@ export function startThreadNotifications(
     )
       return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
-    const active = activeThread();
-    const title =
+    const isAssistant = isAssistantThread(
+      thread,
+      assistantProjectKeys(registry.get(environmentProjects.projectsAtom)),
+    );
+    const label =
       kind === "completion"
-        ? m(msg("Thread completed"))
+        ? isAssistant
+          ? m(msg("New reply"))
+          : m(msg("Thread completed"))
         : status === "approval"
           ? m(msg("Approval needed"))
           : status === "limited"
             ? m(msg("Usage limit reached"))
             : status === "failed"
-              ? m(msg("Thread failed"))
+              ? isAssistant
+                ? m(msg("Failed"))
+                : m(msg("Thread failed"))
               : status === "request"
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
-    if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
-      );
-    }
+    const title = isAssistant
+      ? m(msg("Assistant", { $context: "Assistant notification title" }))
+      : label;
     const detailKind = detailKindFor(kind, status);
     const initialErrorDetail =
       (status === "failed" || status === "limited") && state.raw.lastError
         ? extractThreadNotificationDetail({ kind: status, lastError: state.raw.lastError })
         : null;
-    const initialBody = formatThreadNotificationBody({
-      threadTitle: thread.title,
-      detail: initialErrorDetail,
-    });
+    const formatBody = (detail: string | null) =>
+      isAssistant
+        ? formatAssistantNotificationBody(detailKind, label, detail)
+        : formatThreadNotificationBody({ threadTitle: thread.title, detail });
     const fetchEnrichedBody = async (): Promise<string | null> => {
       try {
         const targetThreadId = resolvePreviewTargetThreadId(
@@ -252,20 +258,29 @@ export function startThreadNotifications(
         if (result._tag !== "Success") return null;
         const detail = extractThreadNotificationDetail({
           kind: detailKind,
+          isAssistant,
           items: result.value.items,
           lastError: state.raw.lastError ?? null,
           runId: targetThread.latestRunId,
           requestId: targetThread.pendingRuntimeRequest?.id ?? null,
         });
         if (!detail) return null;
-        return formatThreadNotificationBody({
-          threadTitle: thread.title,
-          detail,
-        });
+        return formatBody(detail);
       } catch {
         return null;
       }
     };
+    const assistantReply = isAssistant && kind === "completion";
+    const initialBody = assistantReply ? await fetchEnrichedBody() : formatBody(initialErrorDetail);
+    if (!initialBody) return;
+    if (assistantReply && entry.previous.get(thread.id)?.raw.latestRunId !== state.raw.latestRunId)
+      return;
+    if (hasNotificationSound(mode)) {
+      void playNotificationSound(kind, () =>
+        hasNotificationSound(getClientSettings().notificationMode),
+      );
+    }
+    const active = activeThread();
     if (
       inAppNotificationsEnabled &&
       document.visibilityState === "visible" &&
@@ -305,7 +320,11 @@ export function startThreadNotifications(
         },
       });
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
-      if (initialErrorDetail === null && typeof toastManager.update === "function") {
+      if (
+        !assistantReply &&
+        initialErrorDetail === null &&
+        typeof toastManager.update === "function"
+      ) {
         void fetchEnrichedBody().then((enrichedBody) => {
           if (!enrichedBody || enrichedBody === initialBody) return;
           if (!(openToasts.get(toastKey) ?? []).includes(toastId)) return;
@@ -345,7 +364,7 @@ export function startThreadNotifications(
       });
       trackNotification(environmentId, thread.id, notification);
       wireNotification(notification);
-      if (initialErrorDetail === null) {
+      if (!assistantReply && initialErrorDetail === null) {
         void fetchEnrichedBody().then((enrichedBody) => {
           if (!enrichedBody || enrichedBody === initialBody) return;
           if (pending.get(tag)?.notification !== notification) return;
@@ -461,7 +480,7 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, entry, state, kind);
+        if (state) void present(environmentId, entry, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;

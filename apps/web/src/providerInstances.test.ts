@@ -326,6 +326,21 @@ describe("resolveSelectableProviderInstance", () => {
     expect(resolveSelectableProviderInstance(providers, requested)).toBe(requested);
   });
 
+  it("never auto-selects Edu, including when it owns the default instance id", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const edu = provider({ provider: codex, instanceId: "codex", displayName: "GPT_Edu" });
+    const pro = provider({ provider: codex, instanceId: "codex-pro", displayName: "Pro" });
+    expect(resolveSelectableProviderInstance([edu, pro], undefined)).toBe(pro.instanceId);
+    expect(resolveSelectableProviderInstance([edu], undefined)).toBeUndefined();
+    expect(resolveSelectableProviderInstance([edu, pro], edu.instanceId)).toBe(edu.instanceId);
+    const stored = { instanceId: edu.instanceId, model: "gpt-5.6" };
+    expect(resolveDefaultProviderModelSelection([edu, pro], stored)?.instanceId).toBe(
+      pro.instanceId,
+    );
+    expect(resolveDefaultProviderModelSelection([edu], stored)).toBeNull();
+    expect(resolveDefaultProviderModelSelection([edu], stored, true)).toBe(stored);
+  });
+
   // regression: #4117 users without Codex got a broken default provider
   it("does not invent an errored instance as a new-user default", () => {
     const notInstalled = ProviderInstanceId.make("codex");

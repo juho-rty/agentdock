@@ -400,6 +400,15 @@ describe("scheduled task model defaults", () => {
       resolve({ ...config, settings: { ...config.settings, defaultModelSelection: null } }, null),
     ).toEqual({ instanceId, model: "catalog-default" });
   });
+  it("skips Edu accounts even when a saved default points to one", () => {
+    const edu = { ...config.providers[0]!, displayName: "GPT_Edu" };
+    const pro = { ...edu, instanceId: ProviderInstanceId.make("work"), displayName: "Pro" };
+    expect(resolve({ ...config, providers: [edu, pro] }, null)).toEqual({
+      instanceId: pro.instanceId,
+      model: "catalog-default",
+    });
+    expect(resolve({ ...config, providers: [edu] }, null)).toBeNull();
+  });
   it("falls back to the environment default when the project provider is unavailable", () => {
     expect(
       resolve(config, {

@@ -185,48 +185,56 @@ describe("installLocalThreadNotifications", () => {
     uninstall = null;
   });
 
-  it("enriches completed iOS notifications with thread title subtitle and preview body", async () => {
-    mocks.runAtomCommand.mockResolvedValue({
-      _tag: "Success",
-      value: {
-        threadId: THREAD_ID,
-        projectId: "proj-1",
-        items: [
-          {
-            item: {
-              type: "assistant_message",
-              phase: "final_answer",
-              text: "Built macOS and Windows installers cleanly.",
+  it.each([false, true])(
+    "presents the right iOS completion for an Assistant project (%s)",
+    async (isAssistant) => {
+      if (isAssistant)
+        registry.set(projectsAtom, [{ environmentId: ENV_ID, id: "proj-1", isAssistant }]);
+      mocks.runAtomCommand.mockResolvedValue({
+        _tag: "Success",
+        value: {
+          threadId: THREAD_ID,
+          projectId: "proj-1",
+          items: [
+            {
+              item: {
+                type: "assistant_message",
+                phase: "final_answer",
+                text: "Built macOS and Windows installers cleanly.",
+              },
             },
-          },
-        ],
-      },
-    });
-    uninstall = installLocalThreadNotifications(registry);
+          ],
+        },
+      });
+      uninstall = installLocalThreadNotifications(registry);
 
-    registry.set(shellAtoms(ENV_ID), {
-      status: "live",
-      snapshot: Option.some({
-        threads: [
-          makeThread({
-            status: "completed",
-            latestRunCompletedAt: NOW,
-          }),
-        ],
-      }),
-    });
+      registry.set(shellAtoms(ENV_ID), {
+        status: "live",
+        snapshot: Option.some({
+          threads: [
+            makeThread({
+              status: "completed",
+              latestRunCompletedAt: NOW,
+            }),
+          ],
+        }),
+      });
 
-    await vi.waitFor(() => {
-      expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
-    });
-    expect(mocks.scheduleNotificationAsync.mock.calls[0]?.[0]).toMatchObject({
-      content: {
-        title: "Thread completed",
-        subtitle: "Deploy release",
-        body: "Built macOS and Windows installers cleanly.",
-      },
-    });
-  });
+      await vi.waitFor(() => {
+        expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+      });
+      const notification = mocks.scheduleNotificationAsync.mock.calls[0]?.[0];
+      if (isAssistant) expect(notification).not.toHaveProperty("content.subtitle");
+      expect(notification).toMatchObject({
+        content: {
+          ...(isAssistant
+            ? { title: "Assistant" }
+            : { title: "Thread completed", subtitle: "Deploy release" }),
+          body: "Built macOS and Windows installers cleanly.",
+        },
+      });
+    },
+  );
 
   it("enriches subagent approval alerts from the child thread's preview", async () => {
     const CHILD_ID = "child-1" as ThreadId;

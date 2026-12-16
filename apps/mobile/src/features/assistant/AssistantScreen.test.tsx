@@ -675,12 +675,6 @@ vi.mock("../../state/entities", () => ({
     return new Map([[EnvironmentId.make("mac"), config]]);
   },
 }));
-vi.mock("../../lib/assistantClaude", () => ({
-  assistantClaude: (config: { assistantWorkspaceRoot?: string } | null) =>
-    config?.assistantWorkspaceRoot
-      ? { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" }
-      : null,
-}));
 vi.mock("../../state/projects", () => ({
   projectEnvironment: { openAssistant: { label: "openAssistant" } },
 }));

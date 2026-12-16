@@ -32,15 +32,12 @@ import {
   type AssistantTaskUpdateInput,
   type ChatAttachment,
   type EnvironmentId,
-  type ModelSelection,
   type OrchestrationV2Subagent,
   type ProviderApprovalDecision,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
   type ScheduledTask,
   type ScopedThreadRef,
-  type ServerConfig,
-  type ServerProvider,
   type ThreadId,
   type UploadChatAttachment,
 } from "@t3tools/contracts";
@@ -50,7 +47,7 @@ import {
   buildAssistantRoutineUpsertInput,
   type AssistantRoutinePresetId,
 } from "@t3tools/shared/assistantRoutines";
-import { isAssistantOpus, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
+import { selectAssistantModel } from "@t3tools/client-runtime/assistant-model-picker";
 import {
   assistantTaskTitleCacheKey,
   parseAssistantTaskInputsFromText,
@@ -121,57 +118,6 @@ const EMPTY_CHILD_APPROVALS_ATOM = Atom.make<ReadonlyArray<ChildThreadApproval>>
   Atom.withLabel("web-assistant:empty-child-approvals"),
 );
 
-function selectAssistantClaudeModel(
-  config: Pick<ServerConfig, "assistantOpus"> | null | undefined,
-  providers: ReadonlyArray<ServerProvider> | undefined,
-): ModelSelection | null {
-  if (!config || !providers) return null;
-  const candidates: Array<{
-    readonly selection: ModelSelection;
-    readonly isPrimary: boolean;
-    readonly isDefault: boolean;
-  }> = [];
-
-  for (const provider of providers) {
-    if (
-      provider.driver !== "claudeAgent" ||
-      !provider.enabled ||
-      provider.availability === "unavailable" ||
-      provider.status === "error" ||
-      provider.supportsTextGeneration === false
-    ) {
-      continue;
-    }
-    const blocked = new Set(provider.updateRequiredModels?.map((m) => m.slug) ?? []);
-    const isPrimary = provider.instanceId === "claudeAgent";
-    for (const model of provider.models) {
-      if (
-        model.isLegacy ||
-        model.isCustom ||
-        model.supportsTextGeneration === false ||
-        blocked.has(model.slug)
-      ) {
-        continue;
-      }
-      candidates.push({
-        selection: { instanceId: provider.instanceId, model: model.slug },
-        isPrimary,
-        isDefault: Boolean(model.isDefault),
-      });
-    }
-  }
-
-  if (candidates.length === 0) return null;
-  const opus = config.assistantOpus
-    ? candidates.filter((c) => isAssistantOpus(c.selection.model))
-    : [];
-  const sonnet = candidates.filter((c) => isAssistantSonnet(c.selection.model));
-  const fits = opus.length > 0 ? opus : sonnet.length > 0 ? sonnet : candidates;
-  const primary = fits.filter((c) => c.isPrimary);
-  const pool = primary.length > 0 ? primary : fits;
-  return (pool.find((c) => c.isDefault) ?? pool[0])?.selection ?? null;
-}
-
 export function useWebPersistentAssistant() {
   const gt = useGT();
   const messages = useMessages();
@@ -214,7 +160,7 @@ export function useWebPersistentAssistant() {
     const config = configs.get(env.environmentId);
     return Boolean(
       config?.assistantWorkspaceRoot &&
-      selectAssistantClaudeModel(config, providersByEnvironment.get(env.environmentId)),
+      selectAssistantModel(config, providersByEnvironment.get(env.environmentId)),
     );
   });
   const hosts: ReadonlyArray<EnvironmentPresentation> = capable.filter(
@@ -247,7 +193,6 @@ export function useWebPersistentAssistant() {
   const draftKey = environmentId ?? "default";
   const serverConfig = environmentId ? (configs.get(environmentId) ?? null) : null;
   const hostProviders = environmentId ? providersByEnvironment.get(environmentId) : undefined;
-  const assistantModel = selectAssistantClaudeModel(serverConfig, hostProviders);
 
   const assistantProject = environmentId
     ? (projects.find(
@@ -257,6 +202,8 @@ export function useWebPersistentAssistant() {
           project.archivedAt == null,
       ) ?? null)
     : null;
+
+  const assistantModel = selectAssistantModel(serverConfig, hostProviders, assistantProject);
 
   // Proactive routines (ScheduledTaskService) scoped to the Assistant project.
   const scheduledQuery = useEnvironmentQuery(
@@ -642,7 +589,7 @@ export function useWebPersistentAssistant() {
     options: AssistantSendOptions = {},
   ): Promise<ThreadId | null> {
     if (!environmentId || !assistantModel) {
-      setError(gt("Connect a computer with the latest AgentDock and Claude."));
+      setError(gt("Connect a computer with AgentDock and GPT-6.3 Astra to use Assistant."));
       return null;
     }
     const text = rawText.trim();
@@ -995,7 +942,7 @@ export function useWebPersistentAssistant() {
     existing: ScheduledTask | null,
   ) {
     if (!environmentId || !assistantModel) {
-      setError(gt("Connect a computer with the latest AgentDock and Claude."));
+      setError(gt("Connect a computer with AgentDock and GPT-6.3 Astra to use Assistant."));
       return;
     }
     const preset = ASSISTANT_ROUTINE_PRESETS.find((item) => item.id === presetId);

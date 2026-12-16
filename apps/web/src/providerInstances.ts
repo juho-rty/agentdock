@@ -1,4 +1,5 @@
 import { pipe } from "effect/Function";
+import { isEduAccount } from "@t3tools/shared/model";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
@@ -226,9 +227,10 @@ export function resolveSelectableProviderInstanceEntry(
       return requested;
     }
   }
+  const defaults = entries.filter((entry) => !isEduAccount(entry.instanceId, entry.displayName));
   return (
-    entries.find(isProviderInstancePickerReady) ??
-    entries.find((entry) => isSelectableProviderInstanceEntry(entry) && entry.status !== "error")
+    defaults.find(isProviderInstancePickerReady) ??
+    defaults.find((entry) => isSelectableProviderInstanceEntry(entry) && entry.status !== "error")
   );
 }
 
@@ -243,8 +245,15 @@ export function resolveSelectableProviderInstance(
 export function resolveDefaultProviderModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   selection: ModelSelection | null | undefined,
+  explicit = false,
 ): ModelSelection | null {
-  const instanceId = resolveSelectableProviderInstance(providers, selection?.instanceId);
+  const selected = selection && providers.find((p) => p.instanceId === selection.instanceId);
+  const instanceId = resolveSelectableProviderInstance(
+    providers,
+    selected && !explicit && isEduAccount(selected.instanceId, selected.displayName)
+      ? undefined
+      : selection?.instanceId,
+  );
   if (instanceId === undefined) return null;
   if (selection?.instanceId === instanceId) return selection;
   const model = getDefaultProviderInstanceModel(providers, instanceId);

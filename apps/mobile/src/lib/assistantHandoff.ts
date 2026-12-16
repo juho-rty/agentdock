@@ -9,6 +9,7 @@ import {
   buildModelOptions,
   isModelSelectionUnavailable,
   resolveDefaultableModelSelection,
+  resolveNewTaskModelSelection,
   type ModelOption,
 } from "./modelOptions";
 
@@ -74,5 +75,10 @@ export function handoffModel(input: {
     const usable = resolveDefaultableModelSelection(input.config, fallback, input.projectId);
     if (offered(usable)) return usable;
   }
-  return (options.find((option) => option.isDefault) ?? options[0])?.selection ?? null;
+  return resolveNewTaskModelSelection({
+    draftSelection: null,
+    projectDefaultSelection: null,
+    stickySelection: null,
+    modelOptions: options,
+  });
 }

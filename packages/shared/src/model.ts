@@ -14,6 +14,12 @@ import { copySorted } from "./Array.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
+/** Edu accounts remain available for explicit picks, never for automatic routing. */
+export function isEduAccount(instanceId: string, displayName?: string | null) {
+  const edu = /(?:^|[^a-z0-9])edu(?:cation)?(?:$|[^a-z0-9])/i;
+  return edu.test(instanceId) || (displayName != null && edu.test(displayName));
+}
+
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,
   selection: ModelSelection,

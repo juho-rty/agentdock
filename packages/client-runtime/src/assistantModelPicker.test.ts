@@ -1,10 +1,17 @@
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   filterEnabledModelPickerProviders,
   resolveAssistantModelPickerEffortControl,
   resolveInitialAssistantModelPick,
+  selectAssistantModel,
   setAssistantModelPickOption,
   switchAssistantModelPickModel,
 } from "./assistantModelPicker.ts";
@@ -119,6 +126,83 @@ const DISABLED_CURSOR = makeProvider("cursor", "cursor", {
   models: [{ slug: "cursor-fast", name: "Cursor Fast", isCustom: false, capabilities: null }],
 });
 
+describe("selectAssistantModel", () => {
+  const astra = "gpt-6.3-astra";
+  const edu = {
+    ...CODEX_PROVIDER,
+    displayName: "GPT_Edu",
+    models: [{ slug: astra, name: "Astra", isCustom: false, capabilities: null }],
+  };
+  const pro = {
+    ...edu,
+    instanceId: ProviderInstanceId.make("codex-pro"),
+    displayName: "GPT_Pro_Lite",
+  };
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: {
+      ...DEFAULT_SERVER_SETTINGS.providerInstances,
+      [pro.instanceId]: { driver: pro.driver, enabled: true, config: {} },
+    },
+  };
+  const catalog = (...providers: ServerProvider[]) => ({
+    providers,
+    settings,
+    assistantOpus: true,
+  });
+
+  it("uses Astra on the non-Edu Codex account even when the built-in instance is Edu", () => {
+    const selection = { instanceId: pro.instanceId, model: astra };
+    const project = { id: ProjectId.make("assistant"), defaultModelSelection: selection };
+    const config = catalog(CLAUDE_PROVIDER, edu, pro);
+    expect(selectAssistantModel(config)).toEqual(selection);
+    expect(
+      selectAssistantModel(config, config.providers, {
+        ...project,
+        defaultModelSelection: { ...selection, instanceId: edu.instanceId },
+      }),
+    ).toEqual(selection);
+    expect(selectAssistantModel(config, [pro], project)).toEqual(selection);
+    expect(selectAssistantModel(config, [CLAUDE_PROVIDER], project)).toBeNull();
+    expect(selectAssistantModel(catalog(edu))).toBeNull();
+    expect(selectAssistantModel(catalog({ ...pro, displayName: "ChatGPT Edu" }))).toBeNull();
+    for (const change of [
+      { installed: false },
+      { enabled: false },
+      { availability: "unavailable" as const },
+      { auth: { status: "unauthenticated" as const } },
+      { status: "error" as const },
+      { models: [] },
+      { updateRequiredModels: [{ slug: astra, name: "Astra", minVersion: "2.0.0" }] },
+    ]) {
+      expect(
+        selectAssistantModel(catalog(edu, { ...pro, ...change })),
+        JSON.stringify(change),
+      ).toBeNull();
+    }
+  });
+
+  it("preserves Opus and Sonnet on older Claude-only hosts", () => {
+    const opus = CLAUDE_PROVIDER.models[0]!;
+    const sonnet = { ...opus, slug: "claude-sonnet-5-5" };
+    const config = catalog({ ...CLAUDE_PROVIDER, models: [sonnet, opus] });
+    expect(selectAssistantModel(config)?.model).toBe(opus.slug);
+    expect(selectAssistantModel({ ...config, assistantOpus: false })?.model).toBe(sonnet.slug);
+    expect(selectAssistantModel(catalog({ ...CLAUDE_PROVIDER, models: [sonnet] }))?.model).toBe(
+      sonnet.slug,
+    );
+    expect(
+      selectAssistantModel(catalog({ ...CLAUDE_PROVIDER, models: [{ ...opus, isCustom: true }] })),
+    ).toBeNull();
+    expect(
+      selectAssistantModel(
+        catalog({ ...CLAUDE_PROVIDER, driver: ProviderDriverKind.make("opencode") }),
+      ),
+    ).toBeNull();
+    expect(selectAssistantModel(catalog(CODEX_PROVIDER))).toBeNull();
+  });
+});
+
 describe("assistantModelPicker", () => {
   it("hides disabled, unauthenticated, and unavailable providers", () => {
     const unauth = makeProvider("grok", "grok", {
@@ -129,6 +213,23 @@ describe("assistantModelPicker", () => {
       providers: [CLAUDE_PROVIDER, CODEX_PROVIDER, ANTIGRAVITY_PROVIDER, DISABLED_CURSOR, unauth],
     });
     expect(enabled.map((p) => p.instanceId)).toEqual(["claudeAgent", "codex", "antigravity"]);
+  });
+
+  it("keeps Edu available for manual use but never preselects it", () => {
+    const edu = { ...CODEX_PROVIDER, displayName: "GPT_Edu" };
+    const pro = { ...CODEX_PROVIDER, instanceId: ProviderInstanceId.make("codex-pro") };
+    const providers = filterEnabledModelPickerProviders({ providers: [edu, pro] });
+    expect(providers).toEqual([edu, pro]);
+    const model = "gpt-6-codex";
+    for (const recommended of [null, { model }, { model, providerInstanceId: edu.instanceId }]) {
+      const pick = resolveInitialAssistantModelPick({
+        providers,
+        recommended,
+        defaultModelSelection: { instanceId: edu.instanceId, model },
+      });
+      expect(pick?.providerInstanceId).toBe(pro.instanceId);
+    }
+    expect(resolveInitialAssistantModelPick({ providers: [edu] })).toBeNull();
   });
 
   it("preselects the recommended provider, model, and real effort option, and swaps cleanly across providers", () => {

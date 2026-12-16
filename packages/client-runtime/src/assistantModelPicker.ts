@@ -13,10 +13,12 @@ import {
   type ServerProviderModel,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { isAssistantOpus, isAssistantSonnet } from "@t3tools/shared/assistantRouting";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
+  isEduAccount,
 } from "@t3tools/shared/model";
 
 import { isReasoningControl, selectableProviderOptionChoices } from "./modelTraits.ts";
@@ -85,6 +87,74 @@ export function filterEnabledModelPickerProviders(input: {
   });
 }
 
+const ASSISTANT_MODEL = "gpt-6.3-astra";
+
+export function selectAssistantModel(
+  config:
+    | (Pick<ServerConfig, "settings" | "managedPolicy" | "assistantOpus"> &
+        Partial<Pick<ServerConfig, "providers">>)
+    | null
+    | undefined,
+  providers = config?.providers,
+  project?: {
+    readonly id: ProjectId;
+    readonly defaultModelSelection?: ModelSelection | null;
+  } | null,
+): ModelSelection | null {
+  if (!config || !providers) return null;
+  const preferred = project?.defaultModelSelection;
+  const enabled = filterEnabledModelPickerProviders({
+    providers,
+    settings: config.settings,
+    managedPolicy: config.managedPolicy,
+    projectId: project?.id,
+  }).filter((p) => p.enabled && p.status !== "error" && !isEduAccount(p.instanceId, p.displayName));
+  const allowed = (provider: ServerProvider, model: ServerProviderModel) =>
+    !model.isLegacy &&
+    !model.isCustom &&
+    !provider.updateRequiredModels?.some((entry) => entry.slug === model.slug);
+  const astra = enabled.filter(
+    (p) =>
+      p.driver === "codex" && p.models.some((m) => m.slug === ASSISTANT_MODEL && allowed(p, m)),
+  );
+  if (
+    preferred?.model === ASSISTANT_MODEL &&
+    !isEduAccount(
+      preferred.instanceId,
+      providers.find((p) => p.instanceId === preferred.instanceId)?.displayName,
+    )
+  ) {
+    return astra.some((p) => p.instanceId === preferred.instanceId) ? preferred : null;
+  }
+  const codex = astra.find((p) => p.instanceId === "codex") ?? astra[0];
+  if (codex) return { instanceId: codex.instanceId, model: ASSISTANT_MODEL };
+  // Never switch providers when Astra is temporarily unavailable.
+  if (
+    providers.some((p) => p.driver === "codex" && p.models.some((m) => m.slug === ASSISTANT_MODEL))
+  )
+    return null;
+
+  // Older hosts may only offer the original Claude Assistant.
+  const claude = enabled.filter(
+    (p) => p.driver === "claudeAgent" && p.supportsTextGeneration !== false,
+  );
+  const families = config.assistantOpus
+    ? [isAssistantOpus, isAssistantSonnet]
+    : [isAssistantSonnet];
+  for (const matches of families) {
+    const candidates = claude.flatMap((p) =>
+      p.models
+        .filter((m) => matches(m.slug) && allowed(p, m) && m.supportsTextGeneration !== false)
+        .map((m) => ({ instanceId: p.instanceId, model: m })),
+    );
+    const main = candidates.filter((item) => item.instanceId === "claudeAgent");
+    const choices = main.length ? main : candidates;
+    const choice = choices.find((item) => item.model.isDefault) ?? choices[0];
+    if (choice) return { instanceId: choice.instanceId, model: choice.model.slug };
+  }
+  return null;
+}
+
 /**
  * Visible selectable models for a provider instance, respecting hidden-model settings and custom
  * order while keeping an explicitly recommended model selectable.
@@ -149,7 +219,8 @@ export function resolveInitialAssistantModelPick(input: {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly settings?: Pick<ServerSettings, "providerModelPreferences"> | null;
 }): AssistantModelPickSelection | null {
-  if (input.providers.length === 0) return null;
+  const providers = input.providers.filter((p) => !isEduAccount(p.instanceId, p.displayName));
+  if (providers.length === 0) return null;
 
   const pickFromProvider = (
     provider: ServerProvider,
@@ -185,7 +256,7 @@ export function resolveInitialAssistantModelPick(input: {
   const rec = input.recommended;
   if (rec) {
     if (rec.providerInstanceId) {
-      const exactProvider = input.providers.find((p) => p.instanceId === rec.providerInstanceId);
+      const exactProvider = providers.find((p) => p.instanceId === rec.providerInstanceId);
       if (exactProvider) {
         const picked = pickFromProvider(exactProvider, rec.model, rec.options);
         if (picked) return picked;
@@ -194,8 +265,8 @@ export function resolveInitialAssistantModelPick(input: {
     if (rec.model) {
       const lower = rec.model.trim().toLowerCase();
       const matchingProvider =
-        input.providers.find((p) => p.models.some((m) => m.slug.toLowerCase() === lower)) ??
-        input.providers.find((p) =>
+        providers.find((p) => p.models.some((m) => m.slug.toLowerCase() === lower)) ??
+        providers.find((p) =>
           p.models.some(
             (m) =>
               m.name.toLowerCase() === lower ||
@@ -211,7 +282,7 @@ export function resolveInitialAssistantModelPick(input: {
   }
 
   if (input.defaultModelSelection) {
-    const defaultProvider = input.providers.find(
+    const defaultProvider = providers.find(
       (p) => p.instanceId === input.defaultModelSelection?.instanceId,
     );
     if (defaultProvider) {
@@ -224,7 +295,7 @@ export function resolveInitialAssistantModelPick(input: {
     }
   }
 
-  for (const provider of input.providers) {
+  for (const provider of providers) {
     const picked = pickFromProvider(provider, undefined, undefined);
     if (picked) return picked;
   }

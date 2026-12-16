@@ -66,7 +66,11 @@ import {
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  isEduAccount,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -996,12 +1000,14 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  isAssistant: boolean,
 ): OrchestratorMcpThreadDetail {
   const latest = ThreadManagementService.latestRun(projection);
   const active = ThreadManagementService.latestActiveRun(projection);
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
+    ...(isAssistant ? { isAssistant } : {}),
     title: projection.thread.title,
     link: threadLinkFor(scope, projection.thread.id, projection.thread.title),
     createdBy: projection.thread.createdBy,
@@ -1593,7 +1599,15 @@ const make = Effect.gen(function* () {
     readonly skipProjectEnablementFilter?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
-    const requestedDriver = input.target?.driverKind;
+    const inheritedSelection = input.parent.thread.modelSelection;
+    const inherited = input.providers.find(
+      (candidate) => candidate.instanceId === inheritedSelection.instanceId,
+    );
+    const avoidEdu =
+      requestedInstanceId === undefined &&
+      input.target?.driverKind === undefined &&
+      isEduAccount(inheritedSelection.instanceId, inherited?.displayName);
+    const requestedDriver = input.target?.driverKind ?? (avoidEdu ? inherited?.driver : undefined);
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
     let instanceId = requestedInstanceId;
 
@@ -1610,7 +1624,9 @@ const make = Effect.gen(function* () {
         );
       }
       const healthyCandidates = candidates.filter(
-        (candidate) => providerConstraints(candidate, true).length === 0,
+        (candidate) =>
+          !isEduAccount(candidate.instanceId, candidate.displayName) &&
+          providerConstraints(candidate, true).length === 0,
       );
       const inheritedCandidate = healthyCandidates.find(
         (candidate) => candidate.instanceId === input.parent.thread.modelSelection.instanceId,
@@ -1666,8 +1682,7 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const inheritedSelection = input.parent.thread.modelSelection;
-    const requestedModel = input.target?.model;
+    const requestedModel = input.target?.model ?? (avoidEdu ? inheritedSelection.model : undefined);
     const model =
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
@@ -1694,7 +1709,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
-      instanceId === inheritedSelection.instanceId &&
+      (avoidEdu || instanceId === inheritedSelection.instanceId) &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
     let options = inheritsOptions
@@ -3466,6 +3481,7 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
           input.beforePosition === undefined &&
           input.itemId === undefined,
+        yield* isAssistantProject(shell.projectId),
       );
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)

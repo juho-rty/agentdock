@@ -18,6 +18,7 @@ import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3too
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   extractThreadNotificationDetail,
+  formatAssistantNotificationBody,
   formatThreadNotificationBody,
   notificationPlainExcerpt,
   type ThreadNotificationDetailKind,
@@ -104,15 +105,19 @@ export function observeThread(
   };
 }
 
-function notificationTitle(kind: ThreadNotificationKind, status: AttentionStatus | null): string {
-  if (kind === "completion") return m(msg("Thread completed"));
+function notificationStatus(
+  kind: ThreadNotificationKind,
+  status: AttentionStatus | null,
+  assistant: boolean,
+): string {
+  if (kind === "completion") return assistant ? m(msg("New reply")) : m(msg("Thread completed"));
   switch (status) {
     case "approval":
       return m(msg("Approval needed"));
     case "limited":
       return m(msg("Usage limit reached"));
     case "failed":
-      return m(msg("Thread failed"));
+      return assistant ? m(msg("Failed")) : m(msg("Thread failed"));
     case "request":
       return m(msg("Guest request"));
     default:
@@ -241,6 +246,10 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
     if (hidden.has(threadKey({ environmentId, threadId: state.thread.id }))) return;
 
     const detailKind = detailKindFor(kind, state.status);
+    const isAssistant = isAssistantThread(
+      state.thread,
+      assistantProjectKeys(registry.get(environmentProjects.projectsAtom)),
+    );
     let detail =
       (state.status === "failed" || state.status === "limited") && state.raw.lastError
         ? extractThreadNotificationDetail({ kind: state.status, lastError: state.raw.lastError })
@@ -259,12 +268,13 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
       if (items !== null) {
         detail = extractThreadNotificationDetail({
           kind: detailKind,
+          isAssistant,
           items,
           lastError: state.raw.lastError ?? null,
           runId: targetThread.latestRunId,
           requestId: targetThread.pendingRuntimeRequest?.id ?? null,
         });
-      } else if (state.raw.lastError) {
+      } else if (state.raw.lastError && detailKind !== "completed") {
         detail = extractThreadNotificationDetail({
           kind: detailKind,
           lastError: state.raw.lastError,
@@ -272,6 +282,7 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
       }
     }
 
+    if (isAssistant && kind === "completion" && !detail) return;
     if (!notificationsEnabled(registry) || isAlertedThroughApns(environmentId)) return;
     if (
       registry
@@ -281,31 +292,30 @@ export function installLocalThreadNotifications(registry: AtomRegistry.AtomRegis
       return;
     }
 
+    const label = notificationStatus(kind, state.status, isAssistant);
     const cleanTitle = state.thread.title.trim().replace(/\s+/g, " ") || "AgentDock";
     const cleanDetail = detail ? notificationPlainExcerpt(detail, 160) : "";
     const hasDistinctDetail =
       cleanDetail !== "" && cleanDetail.toLowerCase() !== cleanTitle.toLowerCase();
     const deepLink = threadDeepLink(environmentId, state.thread.id);
-    const content: Notifications.NotificationContentInput =
-      Platform.OS === "ios"
-        ? {
-            title: notificationTitle(kind, state.status),
-            ...(hasDistinctDetail
-              ? { subtitle: cleanTitle, body: cleanDetail }
-              : { body: cleanTitle }),
-            sound: "default",
-            data: { deepLink, environmentId, threadId: state.thread.id },
-            threadIdentifier: environmentId,
-          }
-        : {
-            title: notificationTitle(kind, state.status),
-            body: formatThreadNotificationBody({
-              threadTitle: cleanTitle,
-              detail: cleanDetail,
-            }),
-            sound: "default",
-            data: { deepLink, environmentId, threadId: state.thread.id },
-          };
+    const content: Notifications.NotificationContentInput = {
+      title: isAssistant
+        ? m(msg("Assistant", { $context: "Assistant notification title" }))
+        : label,
+      body: isAssistant
+        ? formatAssistantNotificationBody(detailKind, label, detail)
+        : Platform.OS === "ios"
+          ? hasDistinctDetail
+            ? cleanDetail
+            : cleanTitle
+          : formatThreadNotificationBody({ threadTitle: cleanTitle, detail: cleanDetail }),
+      ...(Platform.OS === "ios" && !isAssistant && hasDistinctDetail
+        ? { subtitle: cleanTitle }
+        : {}),
+      ...(Platform.OS === "ios" ? { threadIdentifier: environmentId } : {}),
+      sound: "default",
+      data: { deepLink, environmentId, threadId: state.thread.id },
+    };
 
     await Notifications.scheduleNotificationAsync({
       // One notification per thread: a newer one replaces what is still in the list.

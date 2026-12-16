@@ -15,8 +15,9 @@ const shortenText = (text: string, maxChars: number): string => {
   if (maxChars <= 0) return "";
   if (text.length <= maxChars) return text;
   if (maxChars === 1) return "…";
-  const slice = text.slice(0, maxChars - 1).trimEnd();
-  return `${slice || text.slice(0, maxChars - 1)}…`;
+  const end = maxChars - 1;
+  const slice = text.slice(0, /[\uD800-\uDBFF]/.test(text[end - 1] ?? "") ? end - 1 : end);
+  return `${slice.trimEnd()}…`;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -51,18 +52,62 @@ export function notificationPlainExcerpt(
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/gm, "")
+    .replace(/\b(?:sk-|ghp[-_]|gho[-_]|github_pat_|xoxb-|xoxp-)[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
     .replace(/[*_~]+/g, "")
     .replace(
-      /\b(token|secret|password|passwd|api[_-]?key|authorization)\s*[:=]\s*\S+/gi,
+      /\b(token|secret|password|passwd|api[_-]?key|authorization)\s*[:=]\s*(?:Bearer\s+)?\S+/gi,
       "$1 [redacted]",
     )
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [redacted]")
-    .replace(/\b(?:sk|ghp|gho|github_pat|xoxb|xoxp)-[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
     .replace(/\s+/g, " ")
     .trim();
 
   if (!cleaned) return "";
   return shortenText(cleaned, maxChars);
+}
+
+function assistantReplySummary(message: string, maxChars: number): string {
+  const { text, briefing } = splitAssistantBriefing(message);
+  const source = briefing
+    ? briefing.summary ||
+      briefing.suggestions
+        .slice(0, 2)
+        .map((suggestion) => suggestion.title)
+        .join(" · ")
+    : text;
+  const prose = source
+    .split(/<oai-mem-citation>|```agentdock-briefing/, 1)[0]!
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+    .trim();
+  const content = prose.replace(/^\s{0,3}#{1,6}\s+[^\n]+\n/gm, "").trim() || prose;
+  const cleaned = notificationPlainExcerpt(content, maxChars + 120)
+    .replace(
+      /^(?:안녕하세요|안녕하십니까|반갑습니다)(?:[,，]?\s*[^.!?\s,，]{1,24}님)?[.!?。！\s]+/u,
+      "",
+    )
+    .replace(/^(?:hello|hi|hey)(?:,\s*[\p{L} '-]{1,32})?[!.]+\s*/iu, "")
+    .replace(
+      /^(?:(?:오늘은?\s*)?(?:무엇을|어떻게|뭘)\s*도와드릴까요|how (?:can|may) I help(?: you)?(?: today)?)[?？!.\s]*$/iu,
+      "",
+    )
+    .trim();
+  const sentences = cleaned.split(/(?<=[.!?。！？])\s+|(?<=[。！？])(?=\S)/u, 2);
+  const first = sentences[0] ?? "";
+  if (sentences.length > 1 && sentences.join(" ").length > maxChars)
+    return shortenText(first, maxChars);
+  return shortenText(sentences.join(" "), maxChars);
+}
+
+export function formatAssistantNotificationBody(
+  kind: ThreadNotificationDetailKind,
+  label: string,
+  detail: string | null | undefined,
+): string {
+  const excerpt = notificationPlainExcerpt(detail ?? "");
+  if (!excerpt || excerpt === label) return label;
+  return kind === "completed"
+    ? excerpt
+    : shortenText(`${label} · ${excerpt}`, DEFAULT_DETAIL_MAX_CHARS);
 }
 
 const unwrapTurnItem = (entry: unknown): Record<string, unknown> | null => {
@@ -223,6 +268,7 @@ const dynamicToolInputDetail = (item: Record<string, unknown>): string | null =>
  */
 export function extractThreadNotificationDetail(input: {
   readonly kind: ThreadNotificationDetailKind;
+  readonly isAssistant?: boolean | undefined;
   readonly items?: ReadonlyArray<unknown> | null | undefined;
   readonly lastMessage?: string | null | undefined;
   readonly lastError?: string | null | undefined;
@@ -321,6 +367,12 @@ export function extractThreadNotificationDetail(input: {
         ["dynamic_tool", dynamicToolInputDetail],
         ["approval_request", approvalItemDetail],
       ]) ?? nonEmptyString(input.lastMessage);
+  } else if (input.isAssistant) {
+    const final = pickByType(scopedReversed, ["assistant_message"], (item) =>
+      item.phase === "commentary" || isThinkingItem(item) ? null : nonEmptyString(item.text),
+    );
+    const reply = final ?? nonEmptyString(input.lastMessage);
+    return reply ? assistantReplySummary(reply, maxChars) || null : null;
   } else {
     const pickCompletedFrom = (source: ReadonlyArray<Record<string, unknown>>): string | null =>
       pickByType(source, ["assistant_message"], (item) =>

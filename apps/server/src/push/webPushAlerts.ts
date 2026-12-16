@@ -3,7 +3,10 @@
  * orchestration runtime; WebPushNotifier feeds it thread snapshots.
  */
 import type { AgentAwarenessPhase } from "@t3tools/shared/agentAwareness";
-import { notificationPlainExcerpt } from "@t3tools/shared/threadNotificationText";
+import {
+  formatAssistantNotificationBody,
+  notificationPlainExcerpt,
+} from "@t3tools/shared/threadNotificationText";
 
 export type WebPushAlertKind = "approval" | "input" | "completed" | "failed";
 
@@ -135,6 +138,7 @@ const shorten = (text: string, max: number): string =>
  */
 export function webPushMessage(input: {
   readonly kind: WebPushAlertKind;
+  readonly isAssistant?: boolean;
   readonly environmentId: string;
   readonly threadId: string;
   readonly threadTitle: string;
@@ -145,8 +149,14 @@ export function webPushMessage(input: {
   const threadTitle = input.threadTitle.trim().replace(/\s+/g, " ");
   const excerpt = notificationPlainExcerpt(input.lastMessage ?? "", BODY_MAX_LENGTH);
   return {
-    title: threadTitle === "" ? "AgentDock" : shorten(threadTitle, TITLE_MAX_LENGTH),
-    body: shorten(excerpt === "" ? label : `${label} · ${excerpt}`, BODY_MAX_LENGTH),
+    title: input.isAssistant
+      ? "Assistant"
+      : threadTitle === ""
+        ? "AgentDock"
+        : shorten(threadTitle, TITLE_MAX_LENGTH),
+    body: input.isAssistant
+      ? formatAssistantNotificationBody(input.kind, label, excerpt)
+      : shorten(excerpt === "" ? label : `${label} · ${excerpt}`, BODY_MAX_LENGTH),
     url: `/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`,
     tag: `thread:${input.threadId}`,
   };

@@ -63,7 +63,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardController } from "react-native-keyboard-controller";
 
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
-import { assistantClaude } from "../../lib/assistantClaude";
+import { selectAssistantModel } from "@t3tools/client-runtime/assistant-model-picker";
 import { handoffRuntimeMode } from "../../lib/assistantHandoff";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -199,7 +199,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         }
         const config = configs.get(env.environmentId);
         if (config?.settings.assistantEnabled === false) return false;
-        if (config?.assistantWorkspaceRoot && assistantClaude(config)) return true;
+        if (config?.assistantWorkspaceRoot && selectAssistantModel(config)) return true;
         return projects.some(
           (project) =>
             project.environmentId === env.environmentId &&
@@ -264,10 +264,6 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     selectedHost?.connectionState ?? "available";
   const isHostConnected = hostConnectionState === "connected";
   const config = environmentId ? (configs.get(environmentId) ?? null) : null;
-  const assistantModel = useMemo(() => assistantClaude(config), [config]);
-  const canSend = Boolean(environmentId && assistantModel && hostConnectionState !== "unsupported");
-  const canOperate = Boolean(canSend && isHostConnected);
-
   const assistantProject = useMemo(
     () =>
       environmentId
@@ -280,6 +276,13 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         : null,
     [projects, environmentId],
   );
+
+  const assistantModel = useMemo(
+    () => selectAssistantModel(config, config?.providers, assistantProject),
+    [config, assistantProject],
+  );
+  const canSend = Boolean(environmentId && assistantModel && hostConnectionState !== "unsupported");
+  const canOperate = Boolean(canSend && isHostConnected);
 
   // Scheduled tasks / proactive routines on the host computer.
   const scheduledQuery = useEnvironmentQuery(
@@ -748,7 +751,10 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   }
 
   function showView(next: AssistantMainView) {
-    if (next !== view) collapseComposer();
+    if (next !== view) {
+      if (KeyboardController.isVisible()) void KeyboardController.dismiss({ animated: false });
+      else blurComposer();
+    }
     setTaskTarget(null);
     setMainView(next);
   }
@@ -784,7 +790,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
     fromComposer = false,
   ): Promise<{ readonly messageId: MessageId; readonly threadId: ThreadId } | null> {
     if (!environmentId || !assistantModel || hostConnectionState === "unsupported") {
-      setError(gt("Connect a computer with the latest AgentDock and Claude."));
+      setError(gt("Connect a computer with AgentDock and GPT-6.3 Astra to use Assistant."));
       return null;
     }
     const snapshot = fromComposer ? getComposerDraftSnapshot(draftKey) : null;
@@ -855,6 +861,7 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
         commandId,
         messageId,
         text: finalText,
+        modelSelection: assistantModel,
         attachments,
         ...(context ? { context } : {}),
         dispatchMode: "auto",
@@ -1245,7 +1252,9 @@ export function usePersistentAssistant(_workspace: boolean, initialSource?: Scop
   } else if (hasOlderConnectedServer) {
     immediateStatusNotice = gt("Update AgentDock on your Mac to enable the always-on Assistant.");
   } else {
-    immediateStatusNotice = gt("Connect a computer with AgentDock and Claude to use Assistant.");
+    immediateStatusNotice = gt(
+      "Connect a computer with AgentDock and GPT-6.3 Astra to use Assistant.",
+    );
   }
 
   const delayedStatusNotice = useDelayedStatus(

@@ -821,6 +821,9 @@ function AssistantMainPane({
           ) : (
             <Animated.View className="flex-1" style={emptyStateBottomStyle}>
               <NativeScrollView
+                scrollEnabled={view === "chat"}
+                scrollsToTop={false}
+                contentInsetAdjustmentBehavior="never"
                 keyboardShouldPersistTaps="handled"
                 contentContainerClassName="gap-3 px-4 pb-4"
                 contentContainerStyle={{
@@ -887,7 +890,11 @@ function AssistantMainPane({
 
             {activeApproval || activeQuestion || activeModelPick ? (
               <Animated.View style={approvalPanelStyle} className="px-4 pb-2">
-                <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  nestedScrollEnabled
+                  scrollsToTop={false}
+                >
                   <View className="gap-2">
                     {activeApproval ? (
                       <AssistantApprovalCard
